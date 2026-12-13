@@ -1,0 +1,17 @@
+description: Weekdays at 5pm, summarize PRs opened and merged today
+trigger:
+  type: cron
+  schedule: "0 17 * * 1-5"
+vars:
+  repos: [mlloyd5/mola]
+steps:
+  gather:
+    shell: scripts/pr_activity.sh {{ join " " .Vars.repos }}
+    output: json
+    next: summarize
+  summarize:
+    agent: writer
+    prompt_file: prompts/digest.md.tmpl
+    next: save
+  save:
+    shell: mkdir -p digests && cp "$MOLA_LAST_OUTPUT_FILE" digests/{{ now "2006-01-02" }}.md && echo digests/{{ now "2006-01-02" }}.md

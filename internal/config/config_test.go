@@ -1,0 +1,46 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func load(t *testing.T, flow string) (*Project, error) {
+	t.Helper()
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "flows"), 0o755)
+	os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte("agents:\n  a: {harness: echo}\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), []byte(flow), 0o644)
+	return Load(dir)
+}
+
+func TestStepOrderAndStart(t *testing.T) {
+	p, err := load(t, "steps:\n  z: {shell: 'true', next: a}\n  a: {shell: 'true'}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := p.Flows["f"]
+	if fl.Start != "z" || fl.Steps[1].ID != "a" || fl.Steps[0].Kind != KindShell {
+		t.Fatalf("start=%s steps=%v", fl.Start, fl.Steps)
+	}
+}
+
+func TestValidationErrors(t *testing.T) {
+	cases := map[string]string{
+		"steps:\n  a: {shell: 'true', next: nope}\n":                           "unknown step",
+		"steps:\n  a: {shell: 'true', gate: 'true'}\n":                         "exactly one",
+		"steps:\n  a: {agent: missing, prompt: hi}\n":                          "unknown agent",
+		"steps:\n  a: {gate: 'true', then: done}\n":                            "else is required",
+		"steps:\n  a: {score: 'echo 1', goal: '~1', then: done, else: done}\n": "goal",
+		"steps:\n  a: {shell: 'true', bogus: 1}\n":                             "bogus",
+		"trigger: {type: cron}\nsteps:\n  a: {shell: 'true'}\n":                "schedule",
+	}
+	for flow, want := range cases {
+		_, err := load(t, flow)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("flow %q: want error containing %q, got %v", flow, want, err)
+		}
+	}
+}

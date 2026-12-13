@@ -1,0 +1,470 @@
+// Package engine executes a flow for one event: it walks steps along their
+// edges (cycles allowed), renders templates, calls harnesses and scripts, and
+// enforces run limits.
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/event"
+	"github.com/mlloyd5/mola/internal/harness"
+	"github.com/mlloyd5/mola/internal/proc"
+	"github.com/mlloyd5/mola/internal/store"
+)
+
+const defaultStepTimeout = 30 * time.Minute
+
+type Engine struct {
+	Project *config.Project
+	Store   *store.Store
+	Log     *slog.Logger
+}
+
+// StepState is what templates see under .Steps.<id> and .Last.
+type StepState struct {
+	ID     string
+	Output string
+	JSON   any // parsed output when the step has output: json
+	Exit   int
+	Score  float64
+	Visits int
+	Cost   float64
+}
+
+// String makes {{.Steps.foo}} print the output.
+func (s *StepState) String() string { return s.Output }
+
+// Context is the data available to every template.
+type Context struct {
+	Flow      string
+	RunID     string
+	RunDir    string
+	Event     map[string]any
+	EventID   string
+	Vars      map[string]any
+	Steps     map[string]*StepState
+	Last      *StepState
+	Iteration int // steps executed so far in this run
+	Cost      float64
+	// Hill-climbing state (from score steps).
+	Scores  []float64
+	Best    float64
+	HasBest bool
+}
+
+type stepResult struct {
+	output string
+	exit   int
+	cost   float64
+	score  *float64
+	next   string
+	status string // set to end the run with a specific status (plateau)
+}
+
+type runState struct {
+	ctx      *Context
+	noImprov map[string]int // per score step
+}
+
+// Run executes flow for ev and returns the finished run record.
+func (e *Engine) Run(ctx context.Context, fl *config.Flow, ev event.Event) (*store.Run, error) {
+	if ev.Data == nil {
+		ev.Data = map[string]any{}
+	}
+	evJSON, _ := json.Marshal(ev.Data)
+	run := &store.Run{ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: string(evJSON),
+		Status: store.StatusRunning, StartedAt: time.Now()}
+	runDir := filepath.Join(e.Project.Settings.StateDir, "runs", run.ID)
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "event.json"), evJSON, 0o644); err != nil {
+		return nil, err
+	}
+	if err := e.Store.CreateRun(ctx, run); err != nil {
+		return nil, err
+	}
+	log := e.Log.With("flow", fl.Name, "run", run.ID)
+	log.Info("run started", "event", ev.ID)
+
+	rs := &runState{
+		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: ev.Data, EventID: ev.ID,
+			Vars: fl.Vars, Steps: map[string]*StepState{}},
+		noImprov: map[string]int{},
+	}
+
+	runCtx := ctx
+	if d := fl.Limits.MaxDuration.D(); d > 0 {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
+
+	status, runErr := e.loop(runCtx, fl, rs, run, log)
+	if runErr != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		status, runErr = store.StatusLimit, fmt.Errorf("max_duration %s exceeded", fl.Limits.MaxDuration.D())
+	}
+	run.Status = status
+	if runErr != nil {
+		run.Error = runErr.Error()
+	}
+	run.CostUSD = rs.ctx.Cost
+	run.Steps = rs.ctx.Iteration
+	fin := time.Now()
+	run.FinishedAt = &fin
+	// Record the outcome even if the parent context was cancelled.
+	if err := e.Store.FinishRun(context.WithoutCancel(ctx), run); err != nil {
+		return run, err
+	}
+	log.Info("run finished", "status", run.Status, "steps", run.Steps, "cost_usd", run.CostUSD, "error", run.Error)
+	return run, nil
+}
+
+func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *store.Run, log *slog.Logger) (string, error) {
+	cur := fl.Start
+	lim := fl.Limits
+	for {
+		switch cur {
+		case config.Done, "":
+			return store.StatusSucceeded, nil
+		case config.Fail:
+			return store.StatusFailed, fmt.Errorf("flow reached fail")
+		}
+		if lim.MaxSteps > 0 && rs.ctx.Iteration >= lim.MaxSteps {
+			return store.StatusLimit, fmt.Errorf("max_steps %d reached before step %s", lim.MaxSteps, cur)
+		}
+		if lim.MaxCostUSD > 0 && rs.ctx.Cost >= lim.MaxCostUSD {
+			return store.StatusLimit, fmt.Errorf("max_cost_usd %.2f reached (spent %.4f) before step %s", lim.MaxCostUSD, rs.ctx.Cost, cur)
+		}
+		if err := ctx.Err(); err != nil {
+			return store.StatusFailed, err
+		}
+		st := fl.Step(cur)
+		state := rs.ctx.Steps[st.ID]
+		if state == nil {
+			state = &StepState{ID: st.ID}
+			rs.ctx.Steps[st.ID] = state
+		}
+		if st.MaxVisits > 0 && state.Visits >= st.MaxVisits {
+			return store.StatusLimit, fmt.Errorf("step %s hit max_visits %d", st.ID, st.MaxVisits)
+		}
+		state.Visits++
+		rs.ctx.Iteration++
+
+		started := time.Now()
+		log.Info("step", "step", st.ID, "kind", st.Kind, "visit", state.Visits)
+		res, err := e.exec(ctx, fl, st, rs)
+		rec := &store.StepRecord{RunID: run.ID, Seq: rs.ctx.Iteration, Step: st.ID, Kind: st.Kind, Status: "ok",
+			Next: res.next, Output: res.output, Score: res.score, CostUSD: res.cost, StartedAt: started, FinishedAt: time.Now()}
+		if err != nil {
+			rec.Status, rec.Error = "error", err.Error()
+		}
+		rs.ctx.Cost += res.cost
+		state.Output, state.Exit, state.Cost = res.output, res.exit, state.Cost+res.cost
+		state.JSON = nil
+		if st.Output == "json" && err == nil {
+			v, perr := extractJSON(res.output)
+			if perr != nil {
+				err = fmt.Errorf("step %s: output is not JSON: %w", st.ID, perr)
+				rec.Status, rec.Error = "error", err.Error()
+			}
+			state.JSON = v
+		}
+		if res.score != nil {
+			state.Score = *res.score
+		}
+		rs.ctx.Last = state
+		_ = os.WriteFile(filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.out", rs.ctx.Iteration, st.ID)), []byte(res.output), 0o644)
+		if serr := e.Store.AddStep(context.WithoutCancel(ctx), rec); serr != nil {
+			return store.StatusFailed, serr
+		}
+		if err != nil {
+			return store.StatusFailed, err
+		}
+		if res.status != "" {
+			return res.status, fmt.Errorf("step %s: %s", st.ID, res.status)
+		}
+		cur = res.next
+	}
+}
+
+func (e *Engine) exec(ctx context.Context, fl *config.Flow, st *config.Step, rs *runState) (stepResult, error) {
+	timeout := st.Timeout.D()
+	switch st.Kind {
+	case config.KindPrompt:
+		return e.execPrompt(ctx, st, rs, timeout)
+	case config.KindShell:
+		r, err := e.script(ctx, st.ID, st.Shell, rs, timeout)
+		if err != nil {
+			return stepResult{output: r.Stdout}, err
+		}
+		if r.ExitCode != 0 {
+			return stepResult{output: r.Stdout, exit: r.ExitCode},
+				fmt.Errorf("step %s: shell exited %d: %s", st.ID, r.ExitCode, tail(r.Stderr))
+		}
+		return stepResult{output: r.Stdout, next: st.Next}, nil
+	case config.KindGate:
+		r, err := e.script(ctx, st.ID, st.Gate, rs, timeout)
+		if err != nil {
+			return stepResult{output: r.Stdout}, err
+		}
+		res := stepResult{output: r.Stdout, exit: r.ExitCode}
+		switch r.ExitCode {
+		case 0:
+			res.next = st.Then
+		case 1:
+			res.next = st.Else
+		default:
+			return res, fmt.Errorf("step %s: gate exited %d (0=then, 1=else): %s", st.ID, r.ExitCode, tail(r.Stderr))
+		}
+		return res, nil
+	case config.KindScore:
+		return e.execScore(ctx, st, rs, timeout)
+	}
+	return stepResult{}, fmt.Errorf("step %s: unknown kind %q", st.ID, st.Kind)
+}
+
+func (e *Engine) execPrompt(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {
+	agent := e.Project.Agents[st.Agent]
+	src, name := st.Prompt, st.ID
+	if st.PromptFile != "" {
+		b, err := os.ReadFile(filepath.Join(e.Project.Dir, st.PromptFile))
+		if err != nil {
+			return stepResult{}, err
+		}
+		src, name = string(b), st.PromptFile
+	}
+	prompt, err := render(name, src, rs.ctx)
+	if err != nil {
+		return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
+	}
+	workdir := e.Project.Dir
+	wdTmpl := agent.Workdir
+	if st.Workdir != "" {
+		wdTmpl = st.Workdir
+	}
+	if wdTmpl != "" {
+		wd, err := render(st.ID+".workdir", wdTmpl, rs.ctx)
+		if err != nil {
+			return stepResult{}, fmt.Errorf("step %s: workdir: %w", st.ID, err)
+		}
+		if wd = expandHome(strings.TrimSpace(wd)); !filepath.IsAbs(wd) {
+			wd = filepath.Join(e.Project.Dir, wd)
+		}
+		workdir = wd
+	}
+	if timeout == 0 {
+		timeout = agent.Timeout.D()
+	}
+	if timeout == 0 {
+		timeout = defaultStepTimeout
+	}
+	custom := map[string][]string{}
+	for k, v := range e.Project.Harnesses {
+		custom[k] = v.Command
+	}
+	h, err := harness.New(agent.Harness, custom)
+	if err != nil {
+		return stepResult{}, err
+	}
+	env := e.env(st.ID, rs)
+	for k, v := range agent.Env {
+		env = append(env, k+"="+v)
+	}
+	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Env: env, Timeout: timeout})
+	res := stepResult{output: r.Text, cost: r.CostUSD, next: st.Next}
+	if err != nil {
+		return res, fmt.Errorf("step %s: %w", st.ID, err)
+	}
+	return res, nil
+}
+
+func (e *Engine) execScore(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {
+	r, err := e.script(ctx, st.ID, st.Score, rs, timeout)
+	res := stepResult{output: r.Stdout, exit: r.ExitCode}
+	if err != nil {
+		return res, err
+	}
+	if r.ExitCode != 0 {
+		return res, fmt.Errorf("step %s: score exited %d: %s", st.ID, r.ExitCode, tail(r.Stderr))
+	}
+	score, err := parseScore(r.Stdout)
+	if err != nil {
+		return res, fmt.Errorf("step %s: %w", st.ID, err)
+	}
+	res.score = &score
+	c := rs.ctx
+	better := func(a, b float64) bool {
+		if st.Minimize {
+			return a < b
+		}
+		return a > b
+	}
+	improved := !c.HasBest || better(score, c.Best)
+	regressed := c.HasBest && better(c.Best, score)
+	c.Scores = append(c.Scores, score)
+	if improved {
+		c.Best, c.HasBest = score, true
+		rs.noImprov[st.ID] = 0
+	} else {
+		rs.noImprov[st.ID]++
+	}
+	if st.Goal != "" {
+		op, target, _ := config.ParseGoal(st.Goal)
+		if meets(score, op, target) {
+			res.next = st.Then
+			return res, nil
+		}
+	}
+	if st.Patience > 0 && rs.noImprov[st.ID] >= st.Patience {
+		if st.Plateau != "" {
+			res.next = st.Plateau
+		} else {
+			res.status = store.StatusPlateau
+		}
+		return res, nil
+	}
+	if regressed && st.Regress != "" {
+		res.next = st.Regress
+		return res, nil
+	}
+	res.next = st.Else
+	return res, nil
+}
+
+// script renders cmd and runs it via sh -c in the project dir.
+func (e *Engine) script(ctx context.Context, stepID, cmdTmpl string, rs *runState, timeout time.Duration) (proc.Result, error) {
+	cmd, err := render(stepID, cmdTmpl, rs.ctx)
+	if err != nil {
+		return proc.Result{}, fmt.Errorf("step %s: %w", stepID, err)
+	}
+	if timeout == 0 {
+		timeout = defaultStepTimeout
+	}
+	r, err := proc.Run(ctx, proc.Cmd{Name: "sh", Args: []string{"-c", cmd}, Dir: e.Project.Dir, Env: e.env(stepID, rs), Timeout: timeout})
+	if err != nil {
+		return r, fmt.Errorf("step %s: %w", stepID, err)
+	}
+	return r, nil
+}
+
+// env exposes run state to scripts and agents.
+func (e *Engine) env(stepID string, rs *runState) []string {
+	c := rs.ctx
+	ev, _ := json.Marshal(c.Event)
+	env := []string{
+		"MOLA_FLOW=" + c.Flow,
+		"MOLA_RUN_ID=" + c.RunID,
+		"MOLA_RUN_DIR=" + c.RunDir,
+		"MOLA_STEP=" + stepID,
+		"MOLA_EVENT_ID=" + c.EventID,
+		"MOLA_EVENT=" + string(ev),
+		"MOLA_EVENT_FILE=" + filepath.Join(c.RunDir, "event.json"),
+		"MOLA_ITERATION=" + strconv.Itoa(c.Iteration),
+		"MOLA_COST_USD=" + strconv.FormatFloat(c.Cost, 'f', -1, 64),
+	}
+	if c.Last != nil {
+		f := filepath.Join(c.RunDir, "last_output")
+		_ = os.WriteFile(f, []byte(c.Last.Output), 0o644)
+		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+f)
+	}
+	if c.HasBest {
+		env = append(env, "MOLA_BEST_SCORE="+strconv.FormatFloat(c.Best, 'f', -1, 64))
+	}
+	return env
+}
+
+func meets(v float64, op string, t float64) bool {
+	switch op {
+	case ">=":
+		return v >= t
+	case "<=":
+		return v <= t
+	case ">":
+		return v > t
+	case "<":
+		return v < t
+	case "==":
+		return v == t
+	}
+	return false
+}
+
+// parseScore accepts a bare number on the last non-empty line or a JSON
+// object with a "score" field.
+func parseScore(out string) (float64, error) {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if v, err := strconv.ParseFloat(last, 64); err == nil {
+		return v, nil
+	}
+	var obj struct {
+		Score *float64 `json:"score"`
+	}
+	if err := json.Unmarshal([]byte(last), &obj); err == nil && obj.Score != nil {
+		return *obj.Score, nil
+	}
+	return 0, fmt.Errorf("score output must end with a number or {\"score\": n}, got %q", last)
+}
+
+// extractJSON parses s as JSON, falling back to a ```json fenced block or the
+// outermost {...} / [...] span (agents like to wrap JSON in prose).
+func extractJSON(s string) (any, error) {
+	var v any
+	t := strings.TrimSpace(s)
+	if err := json.Unmarshal([]byte(t), &v); err == nil {
+		return v, nil
+	}
+	if i := strings.Index(t, "```json"); i >= 0 {
+		rest := t[i+7:]
+		if j := strings.Index(rest, "```"); j >= 0 {
+			if err := json.Unmarshal([]byte(strings.TrimSpace(rest[:j])), &v); err == nil {
+				return v, nil
+			}
+		}
+	}
+	for _, p := range [][2]string{{"{", "}"}, {"[", "]"}} {
+		i, j := strings.Index(t, p[0]), strings.LastIndex(t, p[1])
+		if i >= 0 && j > i {
+			if err := json.Unmarshal([]byte(t[i:j+1]), &v); err == nil {
+				return v, nil
+			}
+		}
+	}
+	return nil, errors.New("no JSON value found")
+}
+
+func tail(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 1000 {
+		return "…" + s[len(s)-1000:]
+	}
+	return s
+}
+
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	return p
+}
+
+func newRunID() string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return time.Now().UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b)
+}

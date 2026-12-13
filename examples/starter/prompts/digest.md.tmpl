@@ -1,0 +1,10 @@
+Write a short end-of-day digest of pull request activity since {{ .Steps.gather.JSON.since }}.
+
+Group by repository. For each repo list PRs **merged** and PRs **opened**, one line each:
+`#number title (author)`. Then add a 2–3 sentence summary of themes and anything that looks
+risky or stuck. If there was no activity, say so in one line. Output markdown only.
+
+Data:
+```json
+{{ prettyjson .Steps.gather.JSON }}
+```

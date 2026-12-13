@@ -1,0 +1,19 @@
+description: Offline hill-climbing demo (echo harness, fake score)
+# A real version: attempt = agent edits code, score = run a benchmark/eval.
+limits:
+  max_steps: 20
+  max_cost_usd: 2
+steps:
+  attempt:
+    agent: dry
+    prompt: |
+      Attempt {{ .Steps.attempt.Visits }} at improving the thing.
+      {{ if .HasBest }}Best so far: {{ .Best }}. History: {{ .Scores }}{{ else }}No score yet.{{ end }}
+      Try something different from previous attempts.
+    next: score
+  score:
+    score: scripts/demo_score.sh   # prints a number (or {"score": n})
+    goal: ">= 0.8"                 # met → then
+    patience: 3                    # 3 non-improving scores in a row → plateau
+    then: done
+    else: attempt                  # loop

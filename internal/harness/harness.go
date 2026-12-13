@@ -1,0 +1,165 @@
+// Package harness adapts agent CLIs (Claude Code, Codex, anything that reads
+// a prompt on stdin) to one interface.
+package harness
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"text/template"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/proc"
+)
+
+// Request is one prompt invocation.
+type Request struct {
+	Prompt  string
+	Model   string
+	Args    []string
+	Workdir string
+	Env     []string
+	Timeout time.Duration
+}
+
+// Result is what the agent produced.
+type Result struct {
+	Text      string
+	CostUSD   float64
+	SessionID string
+}
+
+type Harness interface {
+	Run(ctx context.Context, req Request) (Result, error)
+}
+
+// New returns the harness with the given name. custom maps names to command
+// templates for user-defined harnesses.
+func New(name string, custom map[string][]string) (Harness, error) {
+	if cmd, ok := custom[name]; ok {
+		return Command{Argv: cmd}, nil
+	}
+	switch name {
+	case "claude-code":
+		return ClaudeCode{}, nil
+	case "codex":
+		return Codex{}, nil
+	case "echo":
+		return Echo{}, nil
+	}
+	return nil, fmt.Errorf("unknown harness %q", name)
+}
+
+func errWithOutput(what string, r proc.Result) error {
+	msg := strings.TrimSpace(r.Stderr)
+	if msg == "" {
+		msg = strings.TrimSpace(r.Stdout)
+	}
+	if len(msg) > 2000 {
+		msg = msg[len(msg)-2000:]
+	}
+	return fmt.Errorf("%s exited %d: %s", what, r.ExitCode, msg)
+}
+
+// ClaudeCode runs `claude -p --output-format json` with the prompt on stdin.
+type ClaudeCode struct{}
+
+func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
+	args := []string{"-p", "--output-format", "json"}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
+	args = append(args, req.Args...)
+	r, err := proc.Run(ctx, proc.Cmd{Name: "claude", Args: args, Dir: req.Workdir, Env: req.Env,
+		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
+	if err != nil {
+		return Result{}, fmt.Errorf("claude: %w", err)
+	}
+	var out struct {
+		Result    string  `json:"result"`
+		IsError   bool    `json:"is_error"`
+		CostUSD   float64 `json:"total_cost_usd"`
+		SessionID string  `json:"session_id"`
+	}
+	if jerr := json.Unmarshal([]byte(r.Stdout), &out); jerr != nil {
+		if r.ExitCode != 0 {
+			return Result{}, errWithOutput("claude", r)
+		}
+		return Result{}, fmt.Errorf("claude: parse json output: %w", jerr)
+	}
+	res := Result{Text: out.Result, CostUSD: out.CostUSD, SessionID: out.SessionID}
+	if out.IsError || r.ExitCode != 0 {
+		return res, fmt.Errorf("claude reported an error: %s", strings.TrimSpace(out.Result))
+	}
+	return res, nil
+}
+
+// Codex runs `codex exec` and reads the final message from a temp file.
+type Codex struct{}
+
+func (Codex) Run(ctx context.Context, req Request) (Result, error) {
+	f, err := os.CreateTemp("", "mola-codex-*.txt")
+	if err != nil {
+		return Result{}, err
+	}
+	f.Close()
+	defer os.Remove(f.Name())
+	args := []string{"exec", "--output-last-message", f.Name()}
+	if req.Model != "" {
+		args = append(args, "--model", req.Model)
+	}
+	args = append(args, req.Args...)
+	args = append(args, "-") // prompt from stdin
+	r, err := proc.Run(ctx, proc.Cmd{Name: "codex", Args: args, Dir: req.Workdir, Env: req.Env,
+		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
+	if err != nil {
+		return Result{}, fmt.Errorf("codex: %w", err)
+	}
+	if r.ExitCode != 0 {
+		return Result{}, errWithOutput("codex", r)
+	}
+	b, err := os.ReadFile(f.Name())
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Text: string(b)}, nil
+}
+
+// Command is a user-defined harness: argv templates (may use {{.Model}}),
+// prompt on stdin, stdout is the result.
+type Command struct{ Argv []string }
+
+func (c Command) Run(ctx context.Context, req Request) (Result, error) {
+	argv := make([]string, 0, len(c.Argv)+len(req.Args))
+	for _, a := range c.Argv {
+		t, err := template.New("arg").Parse(a)
+		if err != nil {
+			return Result{}, err
+		}
+		var b bytes.Buffer
+		if err := t.Execute(&b, req); err != nil {
+			return Result{}, err
+		}
+		argv = append(argv, b.String())
+	}
+	argv = append(argv, req.Args...)
+	r, err := proc.Run(ctx, proc.Cmd{Name: argv[0], Args: argv[1:], Dir: req.Workdir, Env: req.Env,
+		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
+	if err != nil {
+		return Result{}, fmt.Errorf("%s: %w", argv[0], err)
+	}
+	if r.ExitCode != 0 {
+		return Result{}, errWithOutput(argv[0], r)
+	}
+	return Result{Text: r.Stdout}, nil
+}
+
+// Echo returns the rendered prompt. Useful for dry runs and tests.
+type Echo struct{}
+
+func (Echo) Run(_ context.Context, req Request) (Result, error) {
+	return Result{Text: req.Prompt}, nil
+}

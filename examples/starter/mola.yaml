@@ -1,0 +1,30 @@
+# Project settings, agents and custom harnesses.
+settings:
+  state_dir: .mola          # sqlite db + per-run working files
+  poll_interval: 1m         # default for triggers without `every`
+  limits:                   # defaults for every flow; flows can override
+    max_steps: 50
+    max_cost_usd: 10
+    max_duration: 2h
+
+agents:
+  writer:
+    harness: claude-code
+    model: claude-sonnet-5-5
+    args: [--permission-mode, plan]   # read-only: it only writes text back
+  reviewer:
+    harness: claude-code
+    model: claude-opus-5-5
+    args: [--permission-mode, plan]
+  fixer:
+    harness: claude-code
+    model: claude-opus-5-5
+    args: [--permission-mode, acceptEdits]
+    timeout: 45m
+  dry:
+    harness: echo                     # returns the rendered prompt; no model call
+
+# Any CLI that reads a prompt on stdin can be a harness.
+harnesses:
+  llm:
+    command: [llm, -m, "{{.Model}}"]

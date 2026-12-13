@@ -1,0 +1,7 @@
+You are in a checkout of {{ .Event.repo }}. Check out PR #{{ .Event.number }} with
+`gh pr checkout {{ .Event.number }}`, fix these blocking review issues, run the tests,
+commit and push to the PR branch.
+
+{{ prettyjson .Steps.review.JSON.issues }}
+
+Reply with a one-paragraph summary of what you changed.
