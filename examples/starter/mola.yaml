@@ -21,8 +21,23 @@ agents:
     model: claude-opus-5-5
     args: [--permission-mode, acceptEdits]
     timeout: 45m
+  # Three models for the best-of-models example; `quick` is a pool over them.
+  quick-opus:   {harness: claude-code, model: claude-opus-5-5, args: [--permission-mode, plan]}
+  quick-sonnet: {harness: claude-code, model: claude-sonnet-5-5, args: [--permission-mode, plan]}
+  quick-haiku:  {harness: claude-code, model: claude-haiku-5-5, args: [--permission-mode, plan]}
+  quick:
+    pool: [quick-opus, quick-sonnet, quick-haiku]
+    strategy: thompson
+    reward: run
+    cost_weight: 2                    # each $0.10 spent costs 0.2 reward: prefer cheap arms that still win
   dry:
     harness: echo                     # returns the rendered prompt; no model call
+  dry2:
+    harness: echo                     # a second offline agent
+  dry-pool:                           # a pool: a bandit picks one member per run
+    pool: [dry, dry2]
+    strategy: thompson                # thompson | ucb | epsilon | round_robin
+    reward: run                       # 1 if the run succeeded, else 0
 
 # Any CLI that reads a prompt on stdin can be a harness.
 harnesses:

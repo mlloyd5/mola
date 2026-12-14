@@ -1,0 +1,231 @@
+package engine
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/event"
+	"github.com/mlloyd5/mola/internal/store"
+)
+
+// setupPool writes a project with echo agents a and b, pool p over them and
+// one flow, and returns an engine for it.
+func setupPool(t *testing.T, pool, flowYAML string) (*Engine, *config.Flow) {
+	t.Helper()
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "flows"), 0o755))
+	agents := "agents:\n  a: {harness: echo}\n  b: {harness: echo}\n  p: " + pool + "\n" +
+		"  env-agent: {harness: show-env}\n  q: {pool: [env-agent]}\n" +
+		"harnesses:\n  show-env: {command: [sh, -c, 'echo $MOLA_AGENT']}\n"
+	must(t, os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte(agents), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), []byte(flowYAML), 0o644))
+	p, err := config.Load(dir)
+	must(t, err)
+	st, err := store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
+	must(t, err)
+	t.Cleanup(func() { st.Close() })
+	return &Engine{Project: p, Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Rand: rand.New(rand.NewSource(1))}, p.Flows["f"]
+}
+
+const rewardBFlow = `
+steps:
+  x:
+    agent: p
+    prompt: hi
+    next: check
+  check:
+    gate: test "{{ .Steps.x.Agent }}" = b
+    then: done
+    else: fail
+`
+
+func pulls(t *testing.T, e *Engine, runID string) []store.ArmPull {
+	t.Helper()
+	ps, err := e.Store.RunPulls(context.Background(), runID)
+	must(t, err)
+	return ps
+}
+
+func TestPoolLearnsBestArm(t *testing.T) {
+	e, fl := setupPool(t, "{pool: [a, b], strategy: round_robin}", rewardBFlow)
+	for i := 0; i < 6; i++ {
+		r, _ := runFlow(t, e, fl, nil)
+		ps := pulls(t, e, r.ID)
+		if len(ps) != 1 || ps[0].Reward == nil {
+			t.Fatalf("run %d: pulls %+v", i, ps)
+		}
+		want := map[string]float64{"a": 0, "b": 1}[ps[0].Arm]
+		if *ps[0].Reward != want {
+			t.Fatalf("run %d: arm %s reward %v, want %v (status %s)", i, ps[0].Arm, *ps[0].Reward, want, r.Status)
+		}
+		wantArm := []string{"a", "b"}[i%2] // round robin alternates
+		if ps[0].Arm != wantArm {
+			t.Fatalf("run %d: arm %s, want %s", i, ps[0].Arm, wantArm)
+		}
+	}
+	stats, _, err := e.PoolStats(context.Background(), "p")
+	must(t, err)
+	if stats[0].Pulls != 3 || stats[0].RewardSum != 0 || stats[1].Pulls != 3 || stats[1].RewardSum != 3 {
+		t.Fatalf("stats %+v", stats)
+	}
+
+	// Switch to Thompson: b should dominate.
+	pool := e.Project.Agents["p"]
+	pool.Strategy = "thompson"
+	e.Project.Agents["p"] = pool
+	e.Rand = rand.New(rand.NewSource(7))
+	nb := 0
+	for i := 0; i < 20; i++ {
+		r, _ := runFlow(t, e, fl, nil)
+		if r.Status == store.StatusSucceeded {
+			nb++
+		}
+	}
+	if nb <= 10 {
+		t.Fatalf("thompson chose b in %d/20 runs", nb)
+	}
+}
+
+const twoVisitFlow = `
+steps:
+  x: {agent: p, prompt: one, next: y}
+  y: {agent: p, prompt: two, next: check}
+  check:
+    gate: echo "{{ .Steps.x.Agent }} {{ .Steps.y.Agent }}"
+    then: done
+    else: done
+`
+
+func TestPoolSticky(t *testing.T) {
+	e, fl := setupPool(t, "{pool: [a, b], strategy: round_robin}", twoVisitFlow)
+	r, steps := runFlow(t, e, fl, nil)
+	if got := steps[2].Output; got != "a a\n" {
+		t.Fatalf("sticky arms: %q", got)
+	}
+	ps := pulls(t, e, r.ID)
+	if len(ps) != 2 || ps[0].Arm != "a" || ps[1].Arm != "a" || ps[0].Step != "x" || ps[1].Step != "y" {
+		t.Fatalf("pulls %+v", ps)
+	}
+	stats, _, _ := e.PoolStats(context.Background(), "p")
+	if stats[0].Pulls != 1 || stats[0].RewardSum != 1 {
+		t.Fatalf("sticky run should count once: %+v", stats)
+	}
+}
+
+func TestPoolNonSticky(t *testing.T) {
+	e, fl := setupPool(t, "{pool: [a, b], strategy: round_robin, sticky: false}", twoVisitFlow)
+	r, steps := runFlow(t, e, fl, nil)
+	if got := steps[2].Output; got != "a b\n" {
+		t.Fatalf("non-sticky arms: %q", got)
+	}
+	stats, _, _ := e.PoolStats(context.Background(), "p")
+	if stats[0].Pulls != 1 || stats[1].Pulls != 1 || stats[0].RewardSum != 1 || stats[1].RewardSum != 1 {
+		t.Fatalf("stats %+v", stats)
+	}
+	if ps := pulls(t, e, r.ID); len(ps) != 2 {
+		t.Fatalf("pulls %+v", ps)
+	}
+}
+
+func TestPoolScoreRewardAndCostWeight(t *testing.T) {
+	e, fl := setupPool(t, "{pool: [a, b], reward: score, cost_weight: 2}", `
+steps:
+  x: {agent: p, prompt: hi, next: s}
+  s: {score: echo 0.7, then: done, else: done}
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	ps := pulls(t, e, r.ID)
+	if len(ps) != 1 || ps[0].Reward == nil || *ps[0].Reward != 0.7 {
+		t.Fatalf("pulls %+v", ps)
+	}
+	// Cost attribution (echo is free, so feed a cost directly).
+	rs := &runState{ctx: &Context{RunID: "r2", Flow: "f", Steps: map[string]*StepState{}}}
+	_, arm, err := e.resolveAgent(context.Background(), "x", "p", rs, true)
+	must(t, err)
+	e.addPoolCost(context.Background(), rs, "p", arm, 0.1)
+	rs.ctx.HasBest, rs.ctx.Best = true, 1.5 // clamps to 1
+	e.settlePools(context.Background(), rs, store.StatusSucceeded, e.Log)
+	ps = pulls(t, e, "r2")
+	if len(ps) != 1 || ps[0].CostUSD != 0.1 || ps[0].Reward == nil || *ps[0].Reward != 0.8 {
+		t.Fatalf("pulls %+v reward %v", ps, *ps[0].Reward)
+	}
+}
+
+func TestPoolCancelledRunUnsettled(t *testing.T) {
+	e, fl := setupPool(t, "{pool: [a, b]}", `
+steps:
+  x: {agent: p, prompt: hi, next: wait}
+  wait: {shell: sleep 10}
+`)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	r, err := e.Run(ctx, fl, event.Event{ID: "e1"})
+	must(t, err)
+	if r.Status != store.StatusFailed {
+		t.Fatalf("status %s", r.Status)
+	}
+	ps := pulls(t, e, r.ID)
+	if len(ps) != 1 || ps[0].Reward != nil {
+		t.Fatalf("cancelled run should stay unsettled: %+v", ps)
+	}
+	stats, sums, _ := e.PoolStats(context.Background(), "p")
+	if stats[0].Pulls+stats[1].Pulls != 0 || sums[0].Pending+sums[1].Pending != 0 {
+		t.Fatalf("stats %+v sums %+v", stats, sums)
+	}
+}
+
+func TestConcreteAgentName(t *testing.T) {
+	e, fl := setupPool(t, "{pool: [a]}", `
+steps:
+  x: {agent: b, prompt: hi, next: check}
+  check: {gate: 'test "{{ .Steps.x.Agent }}" = b', then: done, else: fail}
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	if r.Status != store.StatusSucceeded {
+		t.Fatalf("status %s %s", r.Status, r.Error)
+	}
+}
+
+func TestPoolAgentEnv(t *testing.T) {
+	e, fl := setupPool(t, "{pool: [a]}", "steps:\n  x: {agent: q, prompt: hi}\n")
+	_, steps := runFlow(t, e, fl, nil)
+	if steps[0].Output != "env-agent\n" {
+		t.Fatalf("MOLA_AGENT: %q", steps[0].Output)
+	}
+}
+
+// Parallel branches resolve a (sticky) pool independently and concurrently;
+// round robin spreads them across arms and every arm used is settled.
+func TestParallelBranchesUsePool(t *testing.T) {
+	e, fl := setupPool(t, "{pool: [a, b], strategy: round_robin}", `
+steps:
+  fan:
+    parallel:
+      count: 4
+      agent: p
+      prompt: "branch {{ .Branch.Index }}"
+      select: all
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	if r.Status != store.StatusSucceeded {
+		t.Fatalf("status=%s err=%s", r.Status, r.Error)
+	}
+	used := map[string]int{}
+	for _, p := range pulls(t, e, r.ID) {
+		used[p.Arm]++
+		if p.Reward == nil || *p.Reward != 1 {
+			t.Fatalf("pull not settled: %+v", p)
+		}
+	}
+	if used["a"] == 0 || used["b"] == 0 {
+		t.Fatalf("want both arms used across branches, got %v", used)
+	}
+}

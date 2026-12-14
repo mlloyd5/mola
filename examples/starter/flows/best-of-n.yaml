@@ -1,0 +1,19 @@
+description: Offline best-of-N demo (parallel branches, scored, best one wins)
+# A real version: point the branches at code-writing agents with worktree: true,
+# score each worktree with your test suite, then merge .Steps.attempts.WinnerBranch.
+steps:
+  attempts:
+    parallel:
+      branches:
+        - {agent: dry}
+        - {agent: dry2}
+        - {agent: dry, prompt: "Attempt {{ .Branch.Index }} by {{ .Branch.Agent }}: a much longer and more thorough answer."}
+      prompt: "Attempt {{ .Branch.Index }} by {{ .Branch.Agent }}: short answer."
+      select: best
+      score: scripts/length_score.sh   # longest output wins
+      concurrency: 2
+    next: report
+  report:
+    shell: |
+      echo "winner: branch {{ .Steps.attempts.Winner }} ({{ (index .Steps.attempts.Branches .Steps.attempts.Winner).Agent }}), score {{ .Steps.attempts.Score }}"
+      echo "output: {{ .Steps.attempts.Output }}"

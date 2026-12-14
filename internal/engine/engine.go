@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mrand "math/rand"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -30,6 +31,7 @@ type Engine struct {
 	Project *config.Project
 	Store   *store.Store
 	Log     *slog.Logger
+	Rand    *mrand.Rand // agent pool sampling; nil = seeded from time
 }
 
 // StepState is what templates see under .Steps.<id> and .Last.
@@ -41,6 +43,12 @@ type StepState struct {
 	Score  float64
 	Visits int
 	Cost   float64
+	Agent  string // concrete agent a prompt step ran (a pool's chosen arm)
+	// Parallel steps (see parallel.go).
+	Branches      []BranchResult
+	Winner        int // -1 if none
+	WinnerWorkdir string
+	WinnerBranch  string
 }
 
 // String makes {{.Steps.foo}} print the output.
@@ -62,6 +70,9 @@ type Context struct {
 	Scores  []float64
 	Best    float64
 	HasBest bool
+	// Parallel steps: set only inside a branch / judge prompt.
+	Branch     *BranchInfo
+	Candidates []BranchResult
 }
 
 type stepResult struct {
@@ -76,6 +87,7 @@ type stepResult struct {
 type runState struct {
 	ctx      *Context
 	noImprov map[string]int // per score step
+	pools    poolRun        // agent pool choices (pool.go)
 }
 
 // Run executes flow for ev and returns the finished run record.
@@ -117,6 +129,7 @@ func (e *Engine) Run(ctx context.Context, fl *config.Flow, ev event.Event) (*sto
 		status, runErr = store.StatusLimit, fmt.Errorf("max_duration %s exceeded", fl.Limits.MaxDuration.D())
 	}
 	run.Status = status
+	e.settlePools(ctx, rs, status, log)
 	if runErr != nil {
 		run.Error = runErr.Error()
 	}
@@ -154,7 +167,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		st := fl.Step(cur)
 		state := rs.ctx.Steps[st.ID]
 		if state == nil {
-			state = &StepState{ID: st.ID}
+			state = &StepState{ID: st.ID, Winner: -1}
 			rs.ctx.Steps[st.ID] = state
 		}
 		if st.MaxVisits > 0 && state.Visits >= st.MaxVisits {
@@ -232,38 +245,62 @@ func (e *Engine) exec(ctx context.Context, fl *config.Flow, st *config.Step, rs 
 		return res, nil
 	case config.KindScore:
 		return e.execScore(ctx, st, rs, timeout)
+	case config.KindParallel:
+		return e.execParallel(ctx, st, rs, timeout)
 	}
 	return stepResult{}, fmt.Errorf("step %s: unknown kind %q", st.ID, st.Kind)
 }
 
 func (e *Engine) execPrompt(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {
-	agent := e.Project.Agents[st.Agent]
-	src, name := st.Prompt, st.ID
-	if st.PromptFile != "" {
-		b, err := os.ReadFile(filepath.Join(e.Project.Dir, st.PromptFile))
-		if err != nil {
-			return stepResult{}, err
-		}
-		src, name = string(b), st.PromptFile
-	}
-	prompt, err := render(name, src, rs.ctx)
+	src, name, err := e.promptSource(st.ID, st.Prompt, st.PromptFile)
 	if err != nil {
-		return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
+		return stepResult{}, err
 	}
-	workdir := e.Project.Dir
+	r, agentName, err := e.runPrompt(ctx, rs, true, st.ID, st.Agent, src, name, st.Workdir, rs.ctx, e.env(st.ID, rs), timeout)
+	if agentName != "" {
+		rs.ctx.Steps[st.ID].Agent = agentName
+	}
+	res := stepResult{output: r.Text, cost: r.CostUSD, next: st.Next}
+	if err != nil {
+		return res, fmt.Errorf("step %s: %w", st.ID, err)
+	}
+	return res, nil
+}
+
+// promptSource returns the template source and name for an inline prompt or
+// a prompt file (relative to the project dir).
+func (e *Engine) promptSource(stepID, prompt, promptFile string) (src, name string, err error) {
+	if promptFile == "" {
+		return prompt, stepID, nil
+	}
+	b, err := os.ReadFile(filepath.Join(e.Project.Dir, promptFile))
+	if err != nil {
+		return "", "", err
+	}
+	return string(b), promptFile, nil
+}
+
+// runPrompt renders promptSrc against tctx and runs it with the named agent.
+// workdirTmpl overrides the agent's workdir; env is extended with the agent's
+// env. Pools are resolved to a concrete agent here (sticky reuses the run's
+// arm; parallel branches pass sticky=false to pick independently). It returns
+// the harness result and the name of the concrete agent that ran.
+func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepID, poolOrAgent, promptSrc, promptName, workdirTmpl string, tctx *Context, env []string, timeout time.Duration) (harness.Result, string, error) {
+	agent, agentName, err := e.resolveAgent(ctx, stepID, poolOrAgent, rs, sticky)
+	if err != nil {
+		return harness.Result{}, "", err
+	}
+	prompt, err := render(promptName, promptSrc, tctx)
+	if err != nil {
+		return harness.Result{}, agentName, err
+	}
 	wdTmpl := agent.Workdir
-	if st.Workdir != "" {
-		wdTmpl = st.Workdir
+	if workdirTmpl != "" {
+		wdTmpl = workdirTmpl
 	}
-	if wdTmpl != "" {
-		wd, err := render(st.ID+".workdir", wdTmpl, rs.ctx)
-		if err != nil {
-			return stepResult{}, fmt.Errorf("step %s: workdir: %w", st.ID, err)
-		}
-		if wd = expandHome(strings.TrimSpace(wd)); !filepath.IsAbs(wd) {
-			wd = filepath.Join(e.Project.Dir, wd)
-		}
-		workdir = wd
+	workdir, err := e.resolveWorkdir(stepID, wdTmpl, tctx)
+	if err != nil {
+		return harness.Result{}, agentName, err
 	}
 	if timeout == 0 {
 		timeout = agent.Timeout.D()
@@ -277,18 +314,37 @@ func (e *Engine) execPrompt(ctx context.Context, st *config.Step, rs *runState, 
 	}
 	h, err := harness.New(agent.Harness, custom)
 	if err != nil {
-		return stepResult{}, err
+		return harness.Result{}, agentName, err
 	}
-	env := e.env(st.ID, rs)
-	for k, v := range agent.Env {
+	env = append(env[:len(env):len(env)], "MOLA_AGENT="+agentName)
+	env = append(env, agentEnv(agent)...)
+	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Env: env, Timeout: timeout})
+	e.addPoolCost(ctx, rs, poolOrAgent, agentName, r.CostUSD)
+	return r, agentName, err
+}
+
+func agentEnv(a config.Agent) []string {
+	var env []string
+	for k, v := range a.Env {
 		env = append(env, k+"="+v)
 	}
-	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Env: env, Timeout: timeout})
-	res := stepResult{output: r.Text, cost: r.CostUSD, next: st.Next}
-	if err != nil {
-		return res, fmt.Errorf("step %s: %w", st.ID, err)
+	return env
+}
+
+// resolveWorkdir renders a workdir template; empty means the project dir and
+// relative paths are relative to it.
+func (e *Engine) resolveWorkdir(stepID, wdTmpl string, tctx *Context) (string, error) {
+	if wdTmpl == "" {
+		return e.Project.Dir, nil
 	}
-	return res, nil
+	wd, err := render(stepID+".workdir", wdTmpl, tctx)
+	if err != nil {
+		return "", fmt.Errorf("workdir: %w", err)
+	}
+	if wd = expandHome(strings.TrimSpace(wd)); !filepath.IsAbs(wd) {
+		wd = filepath.Join(e.Project.Dir, wd)
+	}
+	return wd, nil
 }
 
 func (e *Engine) execScore(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {

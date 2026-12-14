@@ -39,6 +39,7 @@ Commands:
   serve                  poll all triggered flows forever
   runs [-flow f] [-n N]  list recent runs
   show <run-id>          show a run and its steps (id prefix ok)
+  arms [pool]            show agent pool (bandit) statistics
 
 The project dir defaults to $MOLA_DIR or the current directory.
 `
@@ -154,6 +155,8 @@ func run(args []string) error {
 			return fmt.Errorf("usage: mola show <run-id>")
 		}
 		return cmdShow(ctx, st, cargs[0])
+	case "arms":
+		return cmdArms(ctx, eng, cargs)
 	}
 	return fmt.Errorf("unknown command %q (try mola help)", cmd)
 }
@@ -257,6 +260,36 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		}
 	}
 	return nil
+}
+
+func cmdArms(ctx context.Context, eng *engine.Engine, args []string) error {
+	var pools []string
+	for name, a := range eng.Project.Agents {
+		if a.IsPool() && (len(args) == 0 || args[0] == name) {
+			pools = append(pools, name)
+		}
+	}
+	if len(args) > 0 && len(pools) == 0 {
+		return fmt.Errorf("%q is not a pool", args[0])
+	}
+	sort.Strings(pools)
+	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "POOL\tSTRATEGY\tARM\tPULLS\tPENDING\tMEAN\tPOSTERIOR\tCOST")
+	for _, name := range pools {
+		stats, sums, err := eng.PoolStats(ctx, name)
+		if err != nil {
+			return err
+		}
+		strategy := eng.Project.Agents[name].PoolStrategy()
+		for i, a := range stats {
+			post := "-"
+			if strategy == "thompson" {
+				post = fmt.Sprintf("%.3f", a.PosteriorMean())
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%.3f\t%s\t$%.4f\n", name, strategy, a.Arm, a.Pulls, sums[i].Pending, a.Mean(), post, sums[i].CostUSD)
+		}
+	}
+	return w.Flush()
 }
 
 func listFlows(p *config.Project) error {

@@ -1,0 +1,290 @@
+package engine
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/store"
+)
+
+// setupProject is like setup but takes the mola.yaml too.
+func setupProject(t *testing.T, molaYAML, flowYAML string) (*Engine, *config.Flow) {
+	t.Helper()
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "flows"), 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte(molaYAML), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), []byte(flowYAML), 0o644))
+	p, err := config.Load(dir)
+	must(t, err)
+	st, err := store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
+	must(t, err)
+	t.Cleanup(func() { st.Close() })
+	return &Engine{Project: p, Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}, p.Flows["f"]
+}
+
+func wantSucceeded(t *testing.T, r *store.Run) {
+	t.Helper()
+	if r.Status != store.StatusSucceeded {
+		t.Fatalf("status=%s err=%s", r.Status, r.Error)
+	}
+}
+
+func TestParallelBestOfN(t *testing.T) {
+	e, fl := setup(t, `
+steps:
+  attempts:
+    parallel:
+      count: 3
+      agent: dry
+      prompt: 'branch {{ .Branch.Index }} of {{ .Flow }}'
+      select: best
+      score: echo $MOLA_BRANCH_INDEX
+    next: check
+  check:
+    gate: test "{{ .Steps.attempts.Winner }} {{ .Steps.attempts.Output }} {{ len .Steps.attempts.Branches }} {{ .Steps.attempts.Score }}" = "2 branch 2 of f 3 2"
+    then: done
+    else: fail
+`)
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	if steps[0].Output != "branch 2 of f" || steps[0].Score == nil || *steps[0].Score != 2 || steps[0].CostUSD != 0 {
+		t.Fatalf("unexpected step record: %+v", steps[0])
+	}
+	for i := range 3 {
+		b, err := os.ReadFile(filepath.Join(e.Project.Settings.StateDir, "runs", r.ID, "001-attempts-b"+string(rune('0'+i))+".out"))
+		must(t, err)
+		if !strings.HasPrefix(string(b), "branch ") {
+			t.Fatalf("branch %d output file: %q", i, b)
+		}
+	}
+}
+
+func TestParallelMinimizeAndAll(t *testing.T) {
+	e, fl := setup(t, `
+steps:
+  best:
+    parallel:
+      count: 3
+      agent: dry
+      prompt: 'b{{ .Branch.Index }}'
+      select: best
+      minimize: true
+      score: 'cat "$MOLA_BRANCH_OUTPUT_FILE" >/dev/null && echo "{\"score\": $((5 - MOLA_BRANCH_INDEX))}"'
+    next: all
+  all:
+    parallel:
+      branches:
+        - {prompt: '{"x": 1}'}
+        - {}
+      agent: dry
+      prompt: plain
+    output: json
+    next: check
+  check:
+    gate: test "{{ .Steps.best.Output }} {{ .Steps.all.Winner }} {{ (index .Steps.all.JSON 1).output }}" = "b2 -1 plain"
+    then: done
+    else: fail
+`)
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	var arr []BranchResult
+	must(t, json.Unmarshal([]byte(steps[1].Output), &arr))
+	if len(arr) != 2 || arr[0].Output != `{"x": 1}` || arr[1].Agent != "dry" {
+		t.Fatalf("all output: %s", steps[1].Output)
+	}
+}
+
+const twoAgents = "agents:\n  dry: {harness: echo}\n  dry2: {harness: echo}\n"
+
+func TestParallelVote(t *testing.T) {
+	e, fl := setupProject(t, twoAgents, `
+steps:
+  classify:
+    parallel:
+      branches:
+        - {agent: dry, prompt: 'no'}
+        - {agent: dry2, prompt: '{"label": "bug", "n": 1}'}
+        - {agent: dry, prompt: ' { "n": 1, "label":"bug" } '}
+      select: vote
+    output: json
+    next: check
+  check:
+    gate: test "{{ .Steps.classify.Winner }} {{ .Steps.classify.JSON.label }} {{ (index .Steps.classify.Branches 1).Agent }}" = "1 bug dry2"
+    then: done
+    else: fail
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+}
+
+func TestParallelJudge(t *testing.T) {
+	e, fl := setupProject(t, twoAgents+"  judge: {harness: echo}\n", `
+steps:
+  attempts:
+    parallel:
+      branches: [{agent: dry}, {agent: dry2}, {}]
+      agent: dry
+      prompt: 'answer from {{ .Branch.Agent }} n{{ .Branch.Index }}'
+      select: judge
+      judge: judge
+      judge_prompt: '{{ range .Candidates }}{{ end }}{"winner": 1}'
+    next: check
+  check:
+    gate: test "{{ .Steps.attempts.Winner }}|{{ .Steps.attempts.Output }}" = "1|answer from dry2 n1"
+    then: done
+    else: fail
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+}
+
+func TestParallelAllBranchesFail(t *testing.T) {
+	e, fl := setupProject(t, `
+agents:
+  bad: {harness: boom}
+harnesses:
+  boom: {command: [sh, -c, "cat >/dev/null; echo nope >&2; exit 1"]}
+`, `
+steps:
+  attempts:
+    parallel: {count: 2, agent: bad, prompt: x, select: vote}
+`)
+	r, steps := runFlow(t, e, fl, nil)
+	if r.Status != store.StatusFailed || len(steps) != 1 || steps[0].Status != "error" ||
+		!strings.Contains(steps[0].Error, "all 2 parallel branches failed") {
+		t.Fatalf("status=%s err=%s steps=%+v", r.Status, r.Error, steps)
+	}
+}
+
+func TestParallelPartialFailure(t *testing.T) {
+	e, fl := setupProject(t, `
+agents:
+  dry: {harness: echo}
+  flaky: {harness: flaky}
+harnesses:
+  flaky: {command: [sh, -c, "cat >/dev/null; [ $MOLA_BRANCH_INDEX = 0 ] && exit 1; echo ok-$MOLA_BRANCH_INDEX"]}
+`, `
+steps:
+  attempts:
+    parallel: {count: 3, agent: flaky, prompt: x, select: vote}
+    next: check
+  check:
+    gate: test "{{ .Steps.attempts.Winner }}" = 1 -a -n "{{ (index .Steps.attempts.Branches 0).Error }}"
+    then: done
+    else: fail
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+}
+
+func gitT(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+func TestParallelWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q")
+	must(t, os.WriteFile(filepath.Join(repo, "README"), []byte("hi\n"), 0o644))
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+
+	e, fl := setupProject(t, `
+agents:
+  sh: {harness: sh}
+harnesses:
+  sh: {command: [sh, -c, "cat > /dev/null; echo hi > out-$MOLA_BRANCH_INDEX.txt; echo ok"]}
+`, `
+steps:
+  attempts:
+    parallel:
+      count: 3
+      agent: sh
+      prompt: go
+      workdir: `+repo+`
+      worktree: true
+      select: best
+      score: 'test -f README && test -f out-$MOLA_BRANCH_INDEX.txt && echo $MOLA_BRANCH_INDEX'
+    next: check
+  check:
+    gate: test -f "{{ .Steps.attempts.WinnerWorkdir }}/out-2.txt" -a "{{ .Steps.attempts.WinnerBranch }}" = "mola/{{ .RunID }}/attempts-2"
+    then: done
+    else: fail
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	wt := filepath.Join(e.Project.Settings.StateDir, "runs", r.ID, "worktrees")
+	if _, err := os.Stat(filepath.Join(wt, "attempts-2", "out-2.txt")); err != nil {
+		t.Fatalf("winner worktree missing: %v", err)
+	}
+	for _, loser := range []string{"attempts-0", "attempts-1"} {
+		if _, err := os.Stat(filepath.Join(wt, loser)); !os.IsNotExist(err) {
+			t.Fatalf("loser worktree %s not removed: %v", loser, err)
+		}
+	}
+	branches := gitT(t, repo, "branch", "--list", "mola/*")
+	for i := range 3 {
+		if !strings.Contains(branches, "mola/"+r.ID+"/attempts-"+string(rune('0'+i))) {
+			t.Fatalf("branch %d missing from:\n%s", i, branches)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(repo, "out-0.txt")); !os.IsNotExist(err) {
+		t.Fatalf("branch wrote into the main checkout")
+	}
+}
+
+func TestParallelValidation(t *testing.T) {
+	for name, steps := range map[string]string{
+		"step agent":    "a: {agent: dry, parallel: {count: 2, agent: dry, prompt: x}}",
+		"no branches":   "a: {parallel: {agent: dry, prompt: x}}",
+		"no agent":      "a: {parallel: {count: 2, prompt: x}}",
+		"unknown agent": "a: {parallel: {count: 1, agent: nope, prompt: x}}",
+		"no prompt":     "a: {parallel: {count: 1, agent: dry}}",
+		"best no score": "a: {parallel: {count: 1, agent: dry, prompt: x, select: best}}",
+		"judge none":    "a: {parallel: {count: 1, agent: dry, prompt: x, select: judge}}",
+		"bad select":    "a: {parallel: {count: 1, agent: dry, prompt: x, select: max}}",
+		"count < list":  "a: {parallel: {count: 1, branches: [{}, {}], agent: dry, prompt: x}}",
+	} {
+		dir := t.TempDir()
+		must(t, os.MkdirAll(filepath.Join(dir, "flows"), 0o755))
+		must(t, os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte("agents:\n  dry: {harness: echo}\n"), 0o644))
+		must(t, os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), []byte("steps:\n  "+steps+"\n"), 0o644))
+		if _, err := config.Load(dir); err == nil {
+			t.Errorf("%s: expected a validation error", name)
+		} else {
+			t.Logf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestParallelCostSummed(t *testing.T) {
+	// A fake claude CLI that reports $0.25 per call and answers {"winner": 0}.
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "claude"),
+		[]byte("#!/bin/sh\ncat >/dev/null\necho '{\"result\": \"{\\\"winner\\\": 0}\", \"total_cost_usd\": 0.25}'\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	e, fl := setupProject(t, "agents:\n  fake: {harness: claude-code}\n", `
+steps:
+  attempts:
+    parallel: {count: 3, agent: fake, prompt: x, select: judge, judge: fake}
+`)
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	if r.CostUSD != 1.0 || steps[0].CostUSD != 1.0 {
+		t.Fatalf("want cost 1.0 (3 branches + judge), got run=%v step=%v", r.CostUSD, steps[0].CostUSD)
+	}
+}

@@ -35,7 +35,8 @@ type Settings struct {
 	Limits       Limits   `yaml:"limits"`        // defaults applied to every flow
 }
 
-// Agent binds a harness, a model and harness flags under one name.
+// Agent binds a harness, a model and harness flags under one name. An agent
+// with Pool set is instead a bandit over concrete agents (see pool.go).
 type Agent struct {
 	Harness string            `yaml:"harness"`
 	Model   string            `yaml:"model"`
@@ -43,6 +44,15 @@ type Agent struct {
 	Workdir string            `yaml:"workdir"` // template, relative to project dir
 	Env     map[string]string `yaml:"env"`
 	Timeout Duration          `yaml:"timeout"`
+
+	// pool
+	Pool       []string `yaml:"pool"`        // concrete agent names
+	Strategy   string   `yaml:"strategy"`    // thompson (default) | ucb | epsilon | round_robin
+	Epsilon    float64  `yaml:"epsilon"`     // epsilon-greedy exploration rate
+	Sticky     *bool    `yaml:"sticky"`      // default true: one arm per run
+	Reward     string   `yaml:"reward"`      // run (default) | score
+	CostWeight float64  `yaml:"cost_weight"` // reward -= cost_weight * arm cost (USD)
+	MinPulls   int      `yaml:"min_pulls"`   // default 1
 }
 
 // HarnessDef declares a custom command harness. The prompt is sent on stdin;
@@ -123,6 +133,9 @@ type Step struct {
 	Shell string `yaml:"shell"`
 	Gate  string `yaml:"gate"`
 	Score string `yaml:"score"`
+
+	// parallel: fan a prompt out to several branches (see parallel.go)
+	Parallel *Parallel `yaml:"parallel"`
 
 	// score
 	Goal     string `yaml:"goal"`     // e.g. ">= 0.9"; met → then
@@ -277,6 +290,15 @@ func loadFlow(path string) (*Flow, error) {
 func (p *Project) validate() error {
 	builtins := map[string]bool{"claude-code": true, "codex": true, "echo": true}
 	for name, a := range p.Agents {
+		if a.IsPool() {
+			if err := p.validatePool(name, a); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := a.checkNotPool(name); err != nil {
+			return err
+		}
 		if a.Harness == "" {
 			return fmt.Errorf("agent %s: harness is required", name)
 		}
@@ -348,8 +370,12 @@ func (p *Project) validateFlow(fl *Flow) error {
 			kinds++
 			st.Kind = KindScore
 		}
+		if st.Parallel != nil {
+			kinds++
+			st.Kind = KindParallel
+		}
 		if kinds != 1 {
-			return fmt.Errorf("step %s: needs exactly one of agent+prompt, shell, gate or score", st.ID)
+			return fmt.Errorf("step %s: needs exactly one of agent+prompt, shell, gate, score or parallel", st.ID)
 		}
 		if st.Output != "" && st.Output != "text" && st.Output != "json" {
 			return fmt.Errorf("step %s: output must be text or json", st.ID)
@@ -374,6 +400,10 @@ func (p *Project) validateFlow(fl *Flow) error {
 			err = edge(st, "next", st.Next, false)
 		case KindShell:
 			err = edge(st, "next", st.Next, false)
+		case KindParallel:
+			if err = p.validateParallel(st); err == nil {
+				err = edge(st, "next", st.Next, false)
+			}
 		case KindGate:
 			if err = edge(st, "then", st.Then, true); err == nil {
 				err = edge(st, "else", st.Else, true)

@@ -1,0 +1,12 @@
+description: Offline agent-pool demo (the gate only passes for dry2)
+# Run it a few times, then `mola arms`: the pool learns to prefer dry2.
+# A real version: a pool of models, and a gate that runs the tests.
+steps:
+  attempt:
+    agent: dry-pool
+    prompt: Fix the thing.
+    next: check
+  check:
+    gate: test "{{ .Steps.attempt.Agent }}" = dry2
+    then: done
+    else: fail

@@ -1,0 +1,24 @@
+description: Three agents answer in parallel, an Opus judge picks the best
+# mola run best-of-models -set task="Name a CLI that runs AI flows; give 3 options"
+limits:
+  max_cost_usd: 1
+steps:
+  answers:
+    parallel:
+      prompt: |
+        {{ default "Write a one-line tagline for a small Go tool that chains AI agents into flows." .Event.task }}
+        Reply with the answer only, no preamble.
+      branches:
+        - {agent: quick-sonnet}
+        - {agent: quick-haiku}
+        - {agent: quick}           # pool: a bandit picks a model per branch
+      select: judge
+      judge: quick-opus
+    next: report
+  report:
+    shell: |
+      cat <<'MOLA_EOF'
+      {{ range .Steps.answers.Branches }}[{{ .Index }}] {{ .Agent }} (${{ printf "%.4f" .Cost }}): {{ trim .Output }}
+      {{ end }}
+      winner: {{ .Steps.answers.Winner }}
+      MOLA_EOF
