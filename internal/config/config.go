@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mlloyd5/mola/internal/harness"
+	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 // Edge targets with special meaning.
@@ -30,6 +33,9 @@ type Project struct {
 
 // Settings are project-wide knobs from mola.yaml.
 type Settings struct {
+	Workspace struct {
+		Backend string `yaml:"backend"`
+	} `yaml:"workspace"`
 	StateDir     string   `yaml:"state_dir"`     // default .mola
 	PollInterval Duration `yaml:"poll_interval"` // default poll cadence for triggers without `every`
 	Limits       Limits   `yaml:"limits"`        // defaults applied to every flow
@@ -202,6 +208,13 @@ func Load(dir string) (*Project, error) {
 		return nil, err
 	}
 	p.Settings = pf.Settings
+	switch p.Settings.Workspace.Backend {
+	case "":
+		p.Settings.Workspace.Backend = workspace.Git
+	case workspace.Git, workspace.Worktrunk:
+	default:
+		return nil, fmt.Errorf("unknown workspace backend %q (want git or worktrunk)", p.Settings.Workspace.Backend)
+	}
 	if p.Settings.StateDir == "" {
 		p.Settings.StateDir = ".mola"
 	}
@@ -288,7 +301,6 @@ func loadFlow(path string) (*Flow, error) {
 }
 
 func (p *Project) validate() error {
-	builtins := map[string]bool{"claude-code": true, "codex": true, "echo": true}
 	for name, a := range p.Agents {
 		if a.IsPool() {
 			if err := p.validatePool(name, a); err != nil {
@@ -302,7 +314,7 @@ func (p *Project) validate() error {
 		if a.Harness == "" {
 			return fmt.Errorf("agent %s: harness is required", name)
 		}
-		if _, ok := p.Harnesses[a.Harness]; !ok && !builtins[a.Harness] {
+		if _, ok := p.Harnesses[a.Harness]; !ok && !harness.IsBuiltin(a.Harness) {
 			return fmt.Errorf("agent %s: unknown harness %q", name, a.Harness)
 		}
 	}

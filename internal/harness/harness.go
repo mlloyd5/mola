@@ -36,19 +36,25 @@ type Harness interface {
 	Run(ctx context.Context, req Request) (Result, error)
 }
 
+// The built-in adapters are stateless; custom commands may shadow them.
+var builtins = map[string]Harness{
+	"claude-code": ClaudeCode{},
+	"codex":       Codex{},
+	"echo":        Echo{},
+	"pi":          Pi{},
+	"opencode":    OpenCode{},
+}
+
+func IsBuiltin(name string) bool { return builtins[name] != nil }
+
 // New returns the harness with the given name. custom maps names to command
 // templates for user-defined harnesses.
 func New(name string, custom map[string][]string) (Harness, error) {
 	if cmd, ok := custom[name]; ok {
 		return Command{Argv: cmd}, nil
 	}
-	switch name {
-	case "claude-code":
-		return ClaudeCode{}, nil
-	case "codex":
-		return Codex{}, nil
-	case "echo":
-		return Echo{}, nil
+	if h := builtins[name]; h != nil {
+		return h, nil
 	}
 	return nil, fmt.Errorf("unknown harness %q", name)
 }

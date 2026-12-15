@@ -1,0 +1,134 @@
+// Package workspace manages isolated checkouts for a parallel competition.
+package workspace
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/proc"
+)
+
+const (
+	Git       = "git"
+	Worktrunk = "worktrunk"
+)
+
+// Batch is used serially during setup. All branches from the same source
+// checkout start at the same commit even if HEAD moves during provisioning.
+type Batch struct {
+	Backend string
+	bases   map[string]string
+}
+
+type Checkout struct {
+	Backend, Repo, Root, Dir, Branch, Base string
+}
+
+func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*Checkout, error) {
+	if filepath.Base(name) != name || name == "." || name == ".." {
+		return nil, fmt.Errorf("invalid workspace name %q", name)
+	}
+	repo, err := command(ctx, dir, Git, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, err
+	}
+	prefix, err := command(ctx, dir, Git, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil, err
+	}
+	if b.bases == nil {
+		b.bases = make(map[string]string)
+	}
+	if b.bases[repo] == "" {
+		base, err := command(ctx, repo, Git, "rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			return nil, err
+		}
+		b.bases[repo] = base
+	}
+	w := &Checkout{Backend: b.Backend, Repo: repo, Root: filepath.Join(runDir, "worktrees", name),
+		Branch: "mola/" + runID + "/" + name, Base: b.bases[repo]}
+	w.Dir = filepath.Join(w.Root, prefix)
+	if _, err := os.Lstat(w.Root); !os.IsNotExist(err) {
+		return nil, fmt.Errorf("workspace path unavailable: %s", w.Root)
+	}
+	switch b.Backend {
+	case Git:
+		_, err = command(ctx, repo, Git, "worktree", "add", "-b", w.Branch, w.Root, w.Base)
+	case Worktrunk:
+		_, err = command(ctx, repo, "wt", "switch", "--create", w.Branch, "--base", w.Base, "--path", w.Root, "--no-cd", "--no-hooks")
+	default:
+		return nil, fmt.Errorf("unknown workspace backend %q", b.Backend)
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Never run an agent in a checkout the backend silently redirected.
+	head, err := w.head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if head != w.Base {
+		return nil, fmt.Errorf("workspace %s: expected base %s, got %s", w.Root, w.Base, head)
+	}
+	return w, nil
+}
+
+func (w *Checkout) head(ctx context.Context) (string, error) {
+	top, err := command(ctx, w.Root, Git, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	root, err := filepath.EvalSymlinks(w.Root)
+	if err != nil || root != top {
+		return "", fmt.Errorf("unexpected workspace root %q (wanted %q)", top, w.Root)
+	}
+	ref, err := command(ctx, w.Root, Git, "symbolic-ref", "HEAD")
+	if err != nil || ref != "refs/heads/"+w.Branch {
+		return "", fmt.Errorf("workspace %s no longer on branch %s", w.Root, w.Branch)
+	}
+	return command(ctx, w.Root, Git, "rev-parse", "HEAD")
+}
+
+// Inspect includes ignored files: even a normal git worktree remove can discard them.
+func (w *Checkout) Inspect(ctx context.Context) (head string, dirty bool, err error) {
+	head, err = w.head(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	status, err := command(ctx, w.Root, Git, "status", "--porcelain", "--untracked-files=normal", "--ignored", "--ignore-submodules=none")
+	return head, status != "", err
+}
+
+// Remove only retires an unchanged, clean checkout. Neither backend may
+// force-remove files or delete the candidate branch.
+func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
+	head, dirty, err := w.Inspect(ctx)
+	if err != nil {
+		return err
+	}
+	if dirty || head != recordedHead {
+		return fmt.Errorf("workspace changed since evaluation")
+	}
+	if w.Backend == Worktrunk {
+		_, err = command(ctx, w.Repo, "wt", "remove", "--no-delete-branch", "--foreground", "--no-hooks", w.Root)
+	} else {
+		_, err = command(ctx, w.Repo, Git, "worktree", "remove", w.Root)
+	}
+	return err
+}
+
+func command(ctx context.Context, dir, name string, args ...string) (string, error) {
+	r, err := proc.Run(ctx, proc.Cmd{Name: name, Args: args, Dir: dir, Timeout: 2 * time.Minute})
+	if err != nil {
+		return "", err
+	}
+	if r.ExitCode != 0 {
+		return "", fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), strings.TrimSpace(r.Stderr))
+	}
+	return strings.TrimRight(r.Stdout, "\r\n"), nil
+}

@@ -1,0 +1,5 @@
+description: Ask Pi or OpenCode via the assistant pool (real model call)
+steps:
+  answer:
+    agent: assistant
+    prompt: '{{ default "In one sentence, what is a git worktree?" .Event.task }}'

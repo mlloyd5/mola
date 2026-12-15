@@ -200,9 +200,13 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		}
 		rs.ctx.Last = state
 		_ = os.WriteFile(filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.out", rs.ctx.Iteration, st.ID)), []byte(res.output), 0o644)
-		if serr := e.Store.AddStep(context.WithoutCancel(ctx), rec); serr != nil {
+		recordCtx := context.WithoutCancel(ctx)
+		candidates := e.candidates(ctx, st, state)
+		if serr := e.Store.AddStep(recordCtx, rec, candidates...); serr != nil {
 			return store.StatusFailed, serr
 		}
+		// A persistence failure must never discard the only copy of a candidate.
+		e.retireLosers(ctx, state, candidates)
 		if err != nil {
 			return store.StatusFailed, err
 		}

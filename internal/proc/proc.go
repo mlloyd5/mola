@@ -20,6 +20,7 @@ type Cmd struct {
 	Env     []string // appended to os.Environ()
 	Stdin   io.Reader
 	Timeout time.Duration
+	Stdout  io.Writer // optional streaming destination instead of buffering Result.Stdout
 	Stderr  io.Writer // optional tee for stderr (e.g. logs)
 }
 
@@ -53,7 +54,10 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	cmd.WaitDelay = 5 * time.Second
 	var out, errb bytes.Buffer
-	cmd.Stdout = &out
+	cmd.Stdout = c.Stdout
+	if cmd.Stdout == nil {
+		cmd.Stdout = &out
+	}
 	if c.Stderr != nil {
 		cmd.Stderr = io.MultiWriter(&errb, c.Stderr)
 	} else {

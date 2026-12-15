@@ -104,7 +104,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + candidateSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -159,12 +159,24 @@ func (s *Store) FinishRun(ctx context.Context, r *Run) error {
 	return err
 }
 
-func (s *Store) AddStep(ctx context.Context, st *StepRecord) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO steps(run_id, seq, step, kind, status, next, output, score, cost_usd, error, started_at, finished_at)
+// AddStep commits a step and all its candidate evidence together.
+func (s *Store) AddStep(ctx context.Context, st *StepRecord, candidates ...Candidate) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO steps(run_id, seq, step, kind, status, next, output, score, cost_usd, error, started_at, finished_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
 		st.RunID, st.Seq, st.Step, st.Kind, st.Status, st.Next, st.Output, st.Score, st.CostUSD, st.Error,
 		st.StartedAt.UTC().Format(ts), st.FinishedAt.UTC().Format(ts))
-	return err
+	if err != nil {
+		return err
+	}
+	if err := insertCandidates(ctx, tx, st, candidates); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ListRuns returns the most recent runs, optionally filtered by flow.
@@ -193,30 +205,41 @@ func (s *Store) ListRuns(ctx context.Context, flow string, limit int) ([]Run, er
 	return out, rows.Err()
 }
 
-// GetRun returns a run (by full id or unique prefix) and its steps.
-func (s *Store) GetRun(ctx context.Context, id string) (*Run, []StepRecord, error) {
+// LookupRun resolves a full id or unique prefix without loading step outputs.
+func (s *Store) LookupRun(ctx context.Context, id string) (*Run, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, flow, event_id, event, status, error, cost_usd, steps, started_at, finished_at
 		FROM runs WHERE id LIKE ? || '%' LIMIT 2`, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var runs []*Run
 	for rows.Next() {
 		r, err := scanRun(rows)
 		if err != nil {
 			rows.Close()
-			return nil, nil, err
+			return nil, err
 		}
 		runs = append(runs, r)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	switch len(runs) {
 	case 0:
-		return nil, nil, fmt.Errorf("run %q not found", id)
+		return nil, fmt.Errorf("run %q not found", id)
 	case 2:
-		return nil, nil, fmt.Errorf("run id %q is ambiguous", id)
+		return nil, fmt.Errorf("run id %q is ambiguous", id)
 	}
-	r := runs[0]
+	return runs[0], nil
+}
+
+// GetRun returns a run (by full id or unique prefix) and its steps.
+func (s *Store) GetRun(ctx context.Context, id string) (*Run, []StepRecord, error) {
+	r, err := s.LookupRun(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
 	srows, err := s.db.QueryContext(ctx, `SELECT run_id, seq, step, kind, status, next, output, score, cost_usd, error, started_at, finished_at
 		FROM steps WHERE run_id = ? ORDER BY seq`, r.ID)
 	if err != nil {

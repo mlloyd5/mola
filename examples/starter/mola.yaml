@@ -1,5 +1,7 @@
 # Project settings, agents and custom harnesses.
 settings:
+  workspace:
+    backend: git            # or worktrunk (requires wt); only for worktree: true
   state_dir: .mola          # sqlite db + per-run working files
   poll_interval: 1m         # default for triggers without `every`
   limits:                   # defaults for every flow; flows can override
@@ -8,6 +10,11 @@ settings:
     max_duration: 2h
 
 agents:
+  # The manual ask flow uses the selected CLI's default model. Set model
+  # on each member to compare the same provider/model across harnesses.
+  pi:       {harness: pi, args: [--no-tools]}
+  opencode: {harness: opencode, args: [--agent, plan]}
+  assistant: {pool: [pi, opencode], strategy: round_robin}
   writer:
     harness: claude-code
     model: claude-sonnet-5-5

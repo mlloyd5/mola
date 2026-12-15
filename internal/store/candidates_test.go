@@ -1,0 +1,43 @@
+package store
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestCandidateAtomicityAndReopen(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run := &Run{ID: "run1", StartedAt: time.Now(), Status: StatusRunning}
+	if err := db.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	step := &StepRecord{RunID: run.ID, Seq: 1, Step: "answers", Kind: "parallel"}
+	c := Candidate{Index: 0, Output: "ok", CostUSD: 0.25, Model: "test", Winner: true}
+	if err := db.AddStep(ctx, step, c, c); err == nil {
+		t.Fatal("duplicate branch index accepted")
+	}
+	// The same sequence must still be available after rollback.
+	if err := db.AddStep(ctx, step, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	cs, err := db.RunCandidates(ctx, run.ID)
+	c.RunID, c.Seq, c.Step = run.ID, step.Seq, step.Step
+	if err != nil || len(cs) != 1 || cs[0] != c {
+		t.Fatalf("reopened candidates: %+v, %v", cs, err)
+	}
+}

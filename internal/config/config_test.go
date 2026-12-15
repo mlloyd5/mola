@@ -27,6 +27,23 @@ func TestStepOrderAndStart(t *testing.T) {
 	}
 }
 
+func TestWorkspaceBackend(t *testing.T) {
+	dir := t.TempDir()
+	for _, backend := range []string{"git", "worktrunk", "unknown"} {
+		if err := os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte("settings:\n  workspace: {backend: "+backend+"}\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		p, err := Load(dir)
+		if backend == "unknown" {
+			if err == nil || !strings.Contains(err.Error(), "workspace backend") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		} else if err != nil || p.Settings.Workspace.Backend != backend {
+			t.Fatalf("load %q: %v", backend, err)
+		}
+	}
+}
+
 func TestValidationErrors(t *testing.T) {
 	cases := map[string]string{
 		"steps:\n  a: {shell: 'true', next: nope}\n":                           "unknown step",

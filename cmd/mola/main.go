@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -35,10 +37,12 @@ Commands:
   validate               load and check the project
   flows                  list flows and their triggers
   run <flow>             run a flow once (-event file.json | -data '{...}' | -set k=v)
+    -pin pool=agent      force a configured pool member for this run (repeatable)
   poll <flow>            poll the flow's trigger once and run new events
   serve                  poll all triggered flows forever
   runs [-flow f] [-n N]  list recent runs
   show <run-id>          show a run and its steps (id prefix ok)
+  experiments <run-id>   print parallel candidates as JSON (id prefix ok)
   arms [pool]            show agent pool (bandit) statistics
 
 The project dir defaults to $MOLA_DIR or the current directory.
@@ -155,6 +159,21 @@ func run(args []string) error {
 			return fmt.Errorf("usage: mola show <run-id>")
 		}
 		return cmdShow(ctx, st, cargs[0])
+	case "experiments":
+		if len(cargs) != 1 {
+			return fmt.Errorf("usage: mola experiments <run-id>")
+		}
+		r, err := st.LookupRun(ctx, cargs[0])
+		if err != nil {
+			return err
+		}
+		candidates, err := st.RunCandidates(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(candidates)
 	case "arms":
 		return cmdArms(ctx, eng, cargs)
 	}
@@ -166,7 +185,8 @@ func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {
 	evFile := fs.String("event", "", "event JSON file ('-' for stdin)")
 	data := fs.String("data", "", "event JSON inline")
 	id := fs.String("id", "", "event id (default manual:<time>)")
-	var sets multi
+	var sets, pins multi
+	fs.Var(&pins, "pin", "force pool=agent for this run (repeatable)")
 	fs.Var(&sets, "set", "event field k=v (repeatable)")
 	// Allow `mola run <flow> -flags` as well as `mola run -flags <flow>`.
 	var flowName string
@@ -178,13 +198,31 @@ func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {
 	}
 	if flowName == "" {
 		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: mola run <flow> [-event file] [-data json] [-set k=v]")
+			return fmt.Errorf("usage: mola run <flow> [-event file] [-data json] [-set k=v] [-pin pool=agent]")
 		}
 		flowName = fs.Arg(0)
 	}
 	fl, err := flowArg(eng.Project, []string{flowName})
 	if err != nil {
 		return err
+	}
+	// Narrow only this invocation's pools. Use normal selection and settlement
+	// so visits, parallel branches and reward accounting stay consistent.
+	if len(pins) > 0 {
+		project := *eng.Project
+		project.Agents = maps.Clone(project.Agents)
+		for _, pin := range pins {
+			name, arm, ok := strings.Cut(pin, "=")
+			pool := project.Agents[name]
+			if !ok || !slices.Contains(pool.Pool, arm) {
+				return fmt.Errorf("invalid -pin %q: expected pool=agent with a configured pool member", pin)
+			}
+			pool.Pool = []string{arm}
+			project.Agents[name] = pool
+		}
+		one := *eng
+		one.Project = &project
+		eng = &one
 	}
 	ev := event.Event{ID: *id, Data: map[string]any{}}
 	var raw []byte

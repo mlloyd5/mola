@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/proc"
+	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 // BranchInfo is available to branch templates as .Branch.
@@ -36,7 +36,7 @@ type BranchResult struct {
 	Workdir  string   `json:"workdir,omitempty"`  // where the agent ran
 	Branch   string   `json:"branch,omitempty"`   // git branch (worktree: true)
 	Worktree string   `json:"worktree,omitempty"` // worktree root (worktree: true)
-	repo     string   // main checkout the worktree belongs to
+	checkout *workspace.Checkout
 }
 
 const defaultJudgePrompt = `You are judging {{ len .Candidates }} candidate answers to the same task and must pick the best one.
@@ -60,6 +60,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	specs := pa.Resolved()
 	results := make([]BranchResult, len(specs))
 	infos := make([]*BranchInfo, len(specs))
+	batch := workspace.Batch{Backend: e.Project.Settings.Workspace.Backend}
 	for i, b := range specs {
 		results[i] = BranchResult{Index: i, Agent: b.Agent}
 		info := &BranchInfo{Index: i, Agent: b.Agent}
@@ -81,13 +82,13 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			if visit > 1 {
 				name = fmt.Sprintf("%s-v%d-%d", st.ID, visit, i)
 			}
-			repo, root, sub, gitBranch, err := addWorktree(ctx, wd, rs.ctx.RunDir, rs.ctx.RunID, name)
+			checkout, err := batch.Create(ctx, wd, rs.ctx.RunDir, rs.ctx.RunID, name)
 			if err != nil {
 				results[i].Error = err.Error()
 				continue
 			}
-			info.Workdir, info.Branch = sub, gitBranch
-			results[i].Worktree, results[i].Branch, results[i].repo = root, gitBranch, repo
+			info.Workdir, info.Branch = checkout.Dir, checkout.Branch
+			results[i].Worktree, results[i].Branch, results[i].checkout = checkout.Root, checkout.Branch, checkout
 		}
 		results[i].Workdir = info.Workdir
 	}
@@ -123,7 +124,6 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	}
 	fail := func(err error) (stepResult, error) {
 		state.Branches = results
-		e.cleanupWorktrees(results, -1, true)
 		return res, fmt.Errorf("step %s: %w", st.ID, err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -171,7 +171,6 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		res.output = w.Output
 		state.WinnerWorkdir, state.WinnerBranch = w.Workdir, w.Branch
 	}
-	e.cleanupWorktrees(results, winner, mode != config.SelectAll)
 	return res, nil
 }
 
@@ -198,8 +197,10 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 		"MOLA_BRANCH_WORKDIR="+info.Workdir,
 		"MOLA_BRANCH="+info.Branch)
 	hr, agent, err := e.runPrompt(ctx, rs, false, st.ID, b.Agent, src, name, info.Workdir, tctx, env, timeout)
-	r.Agent, r.Output, r.Cost = agent, hr.Text, hr.CostUSD
-	info.Agent = agent
+	r.Output, r.Cost = hr.Text, hr.CostUSD
+	if agent != "" {
+		r.Agent, info.Agent = agent, agent
+	}
 	outFile := filepath.Join(c.RunDir, fmt.Sprintf("%03d-%s-b%d.out", c.Iteration, st.ID, i))
 	_ = os.WriteFile(outFile, []byte(hr.Text), 0o644)
 	if err != nil {
@@ -294,61 +295,6 @@ func voteKey(out string) string {
 		}
 	}
 	return "text:" + t
-}
-
-// addWorktree creates a git worktree for the repo containing dir at
-// <runDir>/worktrees/<name> on a new branch mola/<runID>/<name>. It returns
-// the repo top level, the worktree root, the path in it corresponding to dir,
-// and the branch.
-func addWorktree(ctx context.Context, dir, runDir, runID, name string) (top, root, sub, branch string, err error) {
-	top, err = git(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return "", "", "", "", fmt.Errorf("worktree: %s is not in a git repo: %w", dir, err)
-	}
-	rel, err := filepath.Rel(evalSymlinks(top), evalSymlinks(dir))
-	if err != nil || strings.HasPrefix(rel, "..") {
-		rel = "."
-	}
-	root = filepath.Join(runDir, "worktrees", name)
-	branch = "mola/" + runID + "/" + name
-	if _, err := git(ctx, top, "worktree", "add", "-b", branch, root, "HEAD"); err != nil {
-		return "", "", "", "", fmt.Errorf("worktree: %w", err)
-	}
-	return top, root, filepath.Join(root, rel), branch, nil
-}
-
-// cleanupWorktrees removes the worktrees of every branch except keep (their
-// git branches stay). With removeLosers false nothing is removed.
-func (e *Engine) cleanupWorktrees(results []BranchResult, keep int, removeLosers bool) {
-	if !removeLosers {
-		return
-	}
-	for _, r := range results {
-		if r.Worktree == "" || r.Index == keep {
-			continue
-		}
-		if _, err := git(context.Background(), r.repo, "worktree", "remove", "--force", r.Worktree); err != nil {
-			e.Log.Warn("remove worktree", "path", r.Worktree, "error", err)
-		}
-	}
-}
-
-func git(ctx context.Context, dir string, args ...string) (string, error) {
-	r, err := proc.Run(ctx, proc.Cmd{Name: "git", Args: append([]string{"-C", dir}, args...), Timeout: 2 * time.Minute})
-	if err != nil {
-		return "", err
-	}
-	if r.ExitCode != 0 {
-		return "", errors.New("git " + strings.Join(args, " ") + ": " + tail(r.Stderr))
-	}
-	return strings.TrimSpace(r.Stdout), nil
-}
-
-func evalSymlinks(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	return p
 }
 
 func truncateStr(s string, n int) string {

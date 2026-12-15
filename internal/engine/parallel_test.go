@@ -161,6 +161,11 @@ steps:
 		!strings.Contains(steps[0].Error, "all 2 parallel branches failed") {
 		t.Fatalf("status=%s err=%s steps=%+v", r.Status, r.Error, steps)
 	}
+	cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+	must(t, err)
+	if len(cs) != 2 || cs[0].Error == "" || cs[1].Error == "" || cs[0].Winner || cs[1].Winner {
+		t.Fatalf("failed candidates: %+v", cs)
+	}
 }
 
 func TestParallelPartialFailure(t *testing.T) {
@@ -207,7 +212,7 @@ func TestParallelWorktrees(t *testing.T) {
 agents:
   sh: {harness: sh}
 harnesses:
-  sh: {command: [sh, -c, "cat > /dev/null; echo hi > out-$MOLA_BRANCH_INDEX.txt; echo ok"]}
+  sh: {command: [sh, -c, "cat > /dev/null; if test $MOLA_BRANCH_INDEX != 0; then echo hi > out-$MOLA_BRANCH_INDEX.txt; fi; echo ok"]}
 `, `
 steps:
   attempts:
@@ -218,7 +223,7 @@ steps:
       workdir: `+repo+`
       worktree: true
       select: best
-      score: 'test -f README && test -f out-$MOLA_BRANCH_INDEX.txt && echo $MOLA_BRANCH_INDEX'
+      score: 'test -f README && echo $MOLA_BRANCH_INDEX'
     next: check
   check:
     gate: test -f "{{ .Steps.attempts.WinnerWorkdir }}/out-2.txt" -a "{{ .Steps.attempts.WinnerBranch }}" = "mola/{{ .RunID }}/attempts-2"
@@ -231,9 +236,21 @@ steps:
 	if _, err := os.Stat(filepath.Join(wt, "attempts-2", "out-2.txt")); err != nil {
 		t.Fatalf("winner worktree missing: %v", err)
 	}
-	for _, loser := range []string{"attempts-0", "attempts-1"} {
-		if _, err := os.Stat(filepath.Join(wt, loser)); !os.IsNotExist(err) {
-			t.Fatalf("loser worktree %s not removed: %v", loser, err)
+	if _, err := os.Stat(filepath.Join(wt, "attempts-0")); !os.IsNotExist(err) {
+		t.Fatalf("clean loser not removed: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(wt, "attempts-1", "out-1.txt")); err != nil || string(data) != "hi\n" {
+		t.Fatalf("lost uncommitted edits: %q %v", data, err)
+	}
+	cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+	must(t, err)
+	base := strings.TrimSpace(gitT(t, repo, "rev-parse", "HEAD"))
+	if len(cs) != 3 || cs[0].State != "clean" || cs[1].State != "dirty" || cs[2].State != "dirty" {
+		t.Fatalf("unexpected checkout states: %+v", cs)
+	}
+	for i, c := range cs {
+		if c.Winner != (i == 2) || c.Index != i || c.Base != base || c.Head != base || c.Harness != "sh" || c.Backend != "git" || c.Score == nil || *c.Score != float64(i) {
+			t.Fatalf("bad candidate %d: %+v", i, c)
 		}
 	}
 	branches := gitT(t, repo, "branch", "--list", "mola/*")
@@ -242,8 +259,28 @@ steps:
 			t.Fatalf("branch %d missing from:\n%s", i, branches)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(repo, "out-0.txt")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(repo, "out-1.txt")); !os.IsNotExist(err) {
 		t.Fatalf("branch wrote into the main checkout")
+	}
+}
+
+func TestCandidateVisits(t *testing.T) {
+	e, fl := setup(t, `
+steps:
+  attempt:
+    parallel: {count: 2, agent: dry, prompt: 'visit {{ .Steps.attempt.Visits }}', select: all}
+    next: again
+  again:
+    gate: 'test {{ .Steps.attempt.Visits }} -lt 2'
+    then: attempt
+    else: done
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+	must(t, err)
+	if len(cs) != 4 || cs[0].Seq != 1 || cs[2].Seq != 3 || cs[2].Step != "attempt" || cs[2].Output != "visit 2" || cs[2].Winner || cs[2].Score != nil {
+		t.Fatalf("unexpected candidates: %+v", cs)
 	}
 }
 

@@ -20,6 +20,7 @@ go build -o mola ./cmd/mola
 ./mola -C examples/starter run pr-digest       # real Claude call
 ./mola -C examples/starter runs
 ./mola -C examples/starter show <run-id>
+./mola -C examples/starter experiments <run-id>  # parallel candidates as JSON
 ./mola -C examples/starter serve               # poll every triggered flow
 ```
 
@@ -38,7 +39,7 @@ scripts/           gate / score / shell / trigger scripts
 ```yaml
 agents:
   reviewer:
-    harness: claude-code          # claude-code | codex | echo | <custom>
+    harness: claude-code          # claude-code | codex | pi | opencode | echo | <custom>
     model: claude-opus-5-5
     args: [--permission-mode, plan]
     workdir: ~/src/{{ base .Event.repo }}   # template; a step can override it
@@ -51,6 +52,31 @@ harnesses:                        # any CLI that reads the prompt on stdin
 ```
 
 `claude-code` runs `claude -p --output-format json` and records `total_cost_usd`, so cost limits work. `codex` runs `codex exec` (it has not been tested yet). Custom harnesses don't report cost.
+
+### Switching between Pi and OpenCode
+
+Give the flow a stable agent name (`agent: assistant`) and configure its members in `mola.yaml`:
+
+```yaml
+agents:
+  pi:        {harness: pi, args: [--no-tools]}
+  opencode:  {harness: opencode, args: [--agent, plan]}
+  assistant: {pool: [pi, opencode], strategy: round_robin}
+```
+
+Try the manual starter flow (real model calls; install and authenticate the CLI you choose):
+
+```bash
+./mola -C examples/starter run ask -pin assistant=pi -set task="Explain a git worktree"
+./mola -C examples/starter run ask -pin assistant=opencode -set task="Explain a git worktree"
+./mola -C examples/starter run ask    # let the pool choose
+./mola -C examples/starter arms assistant
+./mola -C examples/starter show <run-id>
+```
+
+`-pin pool=member` applies to every use of that pool in **one manual run**, including parallel branches. Repeat it for other pools. Members must already belong to the pool. Pinned runs count in pool history. Without a pin, the configured strategy selects a member; it doesn't automatically retry a failed task on another CLI.
+
+Each prompt starts a new conversation. Mola pipes the prompt to `pi --mode json --no-session` or `opencode run --standalone --format json` (OpenCode 2.x with standalone support). Steps get the final assistant text, not the event stream. Mola sums costs reported by completed assistant turns/steps; missing prices count as zero. Use `model: provider/model` on each member to override its CLI default. Keep flags and permissions specific to each CLI; the example modes are not equivalent sandboxes. To permanently switch a single agent, change its `harness` and any CLI-specific options instead of using a pool.
 
 ## Agent pools
 
@@ -132,9 +158,29 @@ steps:
 - **vote** takes the most common output (JSON compared structurally; ties go to the lowest index). Good for classification.
 - **judge** shows the judge agent every successful output as `.Candidates` and parses `{"winner": n}` from its reply.
 
-Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` the branch's workdir (which must be in a git repo) is checked out with `git worktree add` on a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/`. The winner's worktree is kept and the others are removed; every git branch is kept. Failed branches are left out of the selection; the step fails only if every branch fails. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir` and `.WinnerBranch`. Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.
+Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` Mola creates a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/` and preserves the workdir's relative location inside the checkout. Repeated visits add a visit suffix. Each source checkout's committed HEAD is pinned once per parallel step visit; uncommitted source edits are not copied. Failed branches are excluded from selection. If every branch fails, the step fails. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir` and `.WinnerBranch`. Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.
 
 **Pools in branches.** A branch's agent can be a pool. Each branch picks its own arm, ignoring `sticky`, so a parallel step can sample several models from one pool. The pool's reward is still based on how the whole run ended, not on whether its branch won. `examples/starter/flows/best-of-models.yaml` does this for real: Sonnet, Haiku and a `quick` pool branch answer, and an Opus judge picks the winner. That costs about $0.50 per run.
+
+### Inspect parallel experiments
+
+Run `./mola -C examples/starter run best-of-n` offline, then pass its run ID or a unique prefix to `./mola -C examples/starter experiments <run-id>`. The JSON array contains **all candidates**, not just the winner. SQLite saves them atomically with the step, ordered by step sequence and branch index. It records the selection mode, winner, agent, configured harness/model, output, error, score and branch cost. Judge cost belongs to the step. Runs without recorded parallel attempts return `[]`; older runs aren't backfilled.
+
+For isolated branches the record also includes the source repository, path, branch, base and observed HEAD when available. `checkout_state` describes the checkout at inspection, not whether the path still exists. **The commit SHA doesn't capture uncommitted edits.** Inspect dirty worktrees before removing them.
+
+After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup. Mola doesn't automatically stage, commit, merge or publish changes.
+
+### Optional Worktrunk backend
+
+Native Git is the default. To use [Worktrunk](https://worktrunk.dev/) for `parallel.worktree: true`, install `wt` on the worker's PATH and add this to `mola.yaml`:
+
+```yaml
+settings:
+  workspace:
+    backend: worktrunk  # git | worktrunk
+```
+
+The experimental adapter requires `wt switch` with `--base`, `--path`, `--no-cd`, and `wt remove` with `--foreground --no-delete-branch`. Both use `--no-hooks` to skip Worktrunk hooks. Mola checks the checkout branch and revision before launching a worker. A missing or incompatible binary fails the branch rather than silently switching backends. Worktrees are not security sandboxes.
 
 ## Limits
 
@@ -159,7 +205,9 @@ Functions: `json`, `prettyjson`, `quote` (sh single-quote), `join`, `default`, `
 
 Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD` and `MOLA_BEST_SCORE`. Agents also receive `MOLA_AGENT`.
 
-## Roadmap ideas
+## Roadmap
+
+See [PLAN.md](PLAN.md) for the architecture, milestones and verification criteria. Other ideas:
 
 - A native Slack trigger (channel or thread watch)
 - A beads trigger and sink: run on newly ready issues, and let agents file follow-ups
