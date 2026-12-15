@@ -3,8 +3,8 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,30 +18,38 @@ import (
 
 // BranchInfo is available to branch templates as .Branch.
 type BranchInfo struct {
-	Index   int
-	Agent   string
-	Workdir string
-	Branch  string // git branch name when worktree: true, else ""
+	pull          *pull
+	Experiment    string
+	Parent        string
+	BaselineScore *float64
+	promptHash    string
+	Index         int
+	Agent         string
+	Workdir       string
+	Branch        string // git branch name when worktree: true, else ""
 }
 
 // BranchResult records one branch of a parallel step. It is visible as
 // .Steps.<id>.Branches and, for judge prompts, .Candidates.
 type BranchResult struct {
-	Index    int      `json:"index"`
-	Agent    string   `json:"agent"`
-	Output   string   `json:"output"`
-	Score    *float64 `json:"score,omitempty"`
-	Cost     float64  `json:"cost,omitempty"`
-	Error    string   `json:"error,omitempty"`
-	Workdir  string   `json:"workdir,omitempty"`  // where the agent ran
-	Branch   string   `json:"branch,omitempty"`   // git branch (worktree: true)
-	Worktree string   `json:"worktree,omitempty"` // worktree root (worktree: true)
-	checkout *workspace.Checkout
+	Index       int      `json:"index"`
+	Agent       string   `json:"agent"`
+	Output      string   `json:"output"`
+	Score       *float64 `json:"score,omitempty"`
+	Cost        float64  `json:"cost,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	Workdir     string   `json:"workdir,omitempty"`  // where the agent ran
+	Branch      string   `json:"branch,omitempty"`   // git branch (worktree: true)
+	Worktree    string   `json:"worktree,omitempty"` // worktree root (worktree: true)
+	Patch       string   `json:"patch,omitempty"`
+	PatchSHA256 string   `json:"patch_sha256,omitempty"`
+	promptHash  string
+	checkout    *workspace.Checkout
 }
 
 const defaultJudgePrompt = `You are judging {{ len .Candidates }} candidate answers to the same task and must pick the best one.
 {{ range .Candidates }}
-=== Candidate {{ .Index }} (agent {{ .Agent }}) ===
+=== Candidate {{ .Index }} {{ if .Agent }}(agent {{ .Agent }}){{ end }} ===
 {{ .Output }}
 {{ end }}
 Reply with only a JSON object: {"winner": <candidate index>, "reason": "<one sentence>"}
@@ -53,6 +61,8 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	state := rs.ctx.Steps[st.ID]
 	visit := state.Visits
 	state.Branches, state.Winner, state.WinnerWorkdir, state.WinnerBranch = nil, -1, "", ""
+	state.experiment = nil
+	state.Judgment = ""
 
 	// Everything derived from shared run state is prepared here, before any
 	// goroutine starts; branches only read their own copies.
@@ -61,14 +71,25 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	results := make([]BranchResult, len(specs))
 	infos := make([]*BranchInfo, len(specs))
 	batch := workspace.Batch{Backend: e.Project.Settings.Workspace.Backend}
+	var patch []byte
+	if pa.Experiment != "" {
+		var err error
+		patch, err = e.prepareExperiment(ctx, st, rs, &batch)
+		if err != nil {
+			return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
+		}
+	}
 	for i, b := range specs {
 		results[i] = BranchResult{Index: i, Agent: b.Agent}
 		info := &BranchInfo{Index: i, Agent: b.Agent}
+		if x := state.experiment; x != nil {
+			info.Experiment, info.Parent, info.BaselineScore = x.Name, x.Accepted, x.Score
+		}
 		infos[i] = info
 		tctx := e.branchContext(rs.ctx, info)
 		// Base workdir: branch/step template, else the agent's own workdir.
 		wdTmpl := b.Workdir
-		if wdTmpl == "" {
+		if wdTmpl == "" && pa.Experiment == "" {
 			wdTmpl = e.Project.Agents[b.Agent].Workdir
 		}
 		wd, err := e.resolveWorkdir(st.ID, wdTmpl, tctx)
@@ -89,6 +110,9 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			}
 			info.Workdir, info.Branch = checkout.Dir, checkout.Branch
 			results[i].Worktree, results[i].Branch, results[i].checkout = checkout.Root, checkout.Branch, checkout
+			if err := workspace.Apply(ctx, checkout.Root, patch); err != nil {
+				results[i].Error = err.Error()
+			}
 		}
 		results[i].Workdir = info.Workdir
 	}
@@ -154,6 +178,9 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			}
 		}
 		res.score = results[winner].Score
+		if !pa.MeetsThreshold(*res.score) {
+			return fail(fmt.Errorf("best score %g misses threshold %g", *res.score, *pa.Threshold))
+		}
 	case config.SelectVote:
 		winner = vote(ok)
 	case config.SelectJudge:
@@ -165,6 +192,11 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		winner = w
 	}
 
+	for i, info := range infos {
+		if p := info.pull; p != nil {
+			p.won, p.score, p.minimize = i == winner, results[i].Score, pa.Minimize
+		}
+	}
 	state.Branches, state.Winner = results, winner
 	if winner >= 0 {
 		w := results[winner]
@@ -196,16 +228,41 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 		"MOLA_BRANCH_INDEX="+strconv.Itoa(i),
 		"MOLA_BRANCH_WORKDIR="+info.Workdir,
 		"MOLA_BRANCH="+info.Branch)
+	if info.Experiment != "" {
+		baseScore := ""
+		if info.BaselineScore != nil {
+			baseScore = strconv.FormatFloat(*info.BaselineScore, 'g', -1, 64)
+		}
+		env = append(env, "MOLA_EXPERIMENT="+info.Experiment, "MOLA_PARENT_ATTEMPT="+info.Parent, "MOLA_BASELINE_SCORE="+baseScore)
+	}
 	hr, agent, err := e.runPrompt(ctx, rs, false, st.ID, b.Agent, src, name, info.Workdir, tctx, env, timeout)
 	r.Output, r.Cost = hr.Text, hr.CostUSD
+	r.promptHash = info.promptHash
 	if agent != "" {
 		r.Agent, info.Agent = agent, agent
 	}
 	outFile := filepath.Join(c.RunDir, fmt.Sprintf("%03d-%s-b%d.out", c.Iteration, st.ID, i))
-	_ = os.WriteFile(outFile, []byte(hr.Text), 0o644)
+	if writeErr := writeArtifact(outFile, hr.Text); writeErr != nil {
+		r.Error = fmt.Sprintf("branch output: %v", writeErr)
+		return
+	}
 	if err != nil {
 		r.Error = err.Error()
 		return
+	}
+	if st.Parallel.Checkpoint == "tracked" {
+		path := strings.TrimSuffix(outFile, ".out") + ".patch"
+		digest, err := r.checkout.Checkpoint(ctx, path)
+		if err != nil {
+			r.Error = "checkpoint: " + err.Error()
+			return
+		}
+		r.Patch, r.PatchSHA256 = path, digest
+		src := workspace.Source{Commit: r.checkout.Base, EvaluationFiles: st.Parallel.EvaluationFiles}
+		if err := src.CheckEvaluator(ctx, r.checkout.Root); err != nil {
+			r.Error = err.Error()
+			return
+		}
 	}
 	if st.Parallel.SelectMode() != config.SelectBest {
 		return
@@ -220,6 +277,9 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 	}
 	pr, err := proc.Run(ctx, proc.Cmd{Name: "sh", Args: []string{"-c", cmd}, Dir: info.Workdir,
 		Env: append(env, "MOLA_BRANCH_OUTPUT_FILE="+outFile), Timeout: timeout})
+	if errors.Is(err, proc.ErrTimeout) {
+		rs.timedOut.Store(true)
+	}
 	if err == nil && pr.ExitCode != 0 {
 		err = fmt.Errorf("exited %d: %s", pr.ExitCode, tail(pr.Stderr))
 	}
@@ -238,11 +298,18 @@ func (e *Engine) judge(ctx context.Context, rs *runState, st *config.Step, c *Co
 	pa := st.Parallel
 	tctx := e.branchContext(c, nil)
 	tctx.Candidates = ok
+	if pa.Blind {
+		tctx.Candidates = make([]BranchResult, len(ok))
+		for i, b := range ok {
+			tctx.Candidates[i] = BranchResult{Index: b.Index, Output: b.Output}
+		}
+	}
 	src := pa.JudgePrompt
 	if src == "" {
 		src = defaultJudgePrompt
 	}
 	hr, _, err := e.runPrompt(ctx, rs, true, st.ID, pa.Judge, src, st.ID+".judge", "", tctx, env, timeout)
+	c.Steps[st.ID].Judgment = hr.Text
 	if err != nil {
 		return -1, hr.CostUSD, err
 	}

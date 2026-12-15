@@ -167,46 +167,124 @@ type GitHubPR struct {
 
 func (g *GitHubPR) Interval() time.Duration { return g.Every }
 
-const prFields = "number,title,url,state,author,isDraft,headRefName,baseRefName,createdAt,updatedAt,mergedAt,body"
+// The end cursor is opaque. Stop only below the previous timestamp, never
+// between equal timestamps, including ties that straddle pages.
+const prQuery = `query($owner:String!,$name:String!,$after:String){
+ repository(owner:$owner,name:$name){
+ pullRequests(first:100,after:$after,states:[STATES],orderBy:{field:UPDATED_AT,direction:DESC}){
+ nodes{number title url state author{login} isDraft headRefName headRefOid baseRefName createdAt updatedAt mergedAt body}
+ pageInfo{hasNextPage endCursor}
+ }}}`
+
+type prPage struct {
+	Nodes    []map[string]any
+	PageInfo struct {
+		HasNextPage bool
+		EndCursor   string
+	}
+}
+
+func (g *GitHubPR) page(ctx context.Context, repo, after string) (*prPage, error) {
+	owner, name, ok := strings.Cut(repo, "/")
+	states := map[string]string{"": "OPEN", "open": "OPEN", "merged": "MERGED", "closed": "CLOSED,MERGED", "all": "OPEN,CLOSED,MERGED"}[g.State]
+	if !ok || owner == "" || name == "" || states == "" {
+		return nil, fmt.Errorf("invalid repository or state")
+	}
+	args := []string{"api", "graphql", "-f", "query=" + strings.Replace(prQuery, "STATES", states, 1), "-f", "owner=" + owner, "-f", "name=" + name}
+	if after != "" {
+		args = append(args, "-f", "after="+after)
+	}
+	r, err := proc.Run(ctx, proc.Cmd{Name: "gh", Args: args, Dir: g.Dir, Timeout: time.Minute})
+	if err != nil {
+		return nil, err
+	}
+	if r.ExitCode != 0 {
+		return nil, fmt.Errorf("gh api: %s", strings.TrimSpace(r.Stderr))
+	}
+	var response struct {
+		Data struct {
+			Repository struct{ PullRequests *prPage }
+		}
+		Errors []json.RawMessage
+	}
+	if err = json.Unmarshal([]byte(r.Stdout), &response); err != nil {
+		return nil, err
+	}
+	page := response.Data.Repository.PullRequests
+	if len(response.Errors) > 0 || page == nil || page.Nodes == nil {
+		return nil, fmt.Errorf("incomplete GitHub response")
+	}
+	return page, nil
+}
 
 func (g *GitHubPR) Poll(ctx context.Context, cursor string) ([]event.Event, string, error) {
-	cur := map[string]string{} // repo -> max updatedAt seen
+	// Preserve legacy repo -> timestamp cursors. The additional key records
+	// boundary IDs even when the first poll intentionally skipped backfill.
+	cur := map[string]string{}
 	if cursor != "" {
-		if err := json.Unmarshal([]byte(cursor), &cur); err != nil {
-			return nil, cursor, fmt.Errorf("bad github_pr cursor: %w", err)
+		if err := json.Unmarshal([]byte(cursor), &cur); err != nil || cur == nil {
+			return nil, cursor, fmt.Errorf("invalid github_pr cursor")
 		}
 	}
 	var evs []event.Event
 	for _, repo := range g.Repos {
-		r, err := proc.Run(ctx, proc.Cmd{Name: "gh", Args: []string{"pr", "list", "--repo", repo, "--state", g.State,
-			"--limit", "50", "--search", "sort:updated-desc", "--json", prFields}, Dir: g.Dir, Timeout: time.Minute})
-		if err != nil {
-			return nil, cursor, fmt.Errorf("gh pr list %s: %w", repo, err)
-		}
-		if r.ExitCode != 0 {
-			return nil, cursor, fmt.Errorf("gh pr list %s: %s", repo, strings.TrimSpace(r.Stderr))
-		}
-		var prs []map[string]any
-		if err := json.Unmarshal([]byte(r.Stdout), &prs); err != nil {
-			return nil, cursor, fmt.Errorf("gh pr list %s: %w", repo, err)
-		}
 		since, known := cur[repo]
+		boundary := map[string]bool{}
+		key := "boundary:" + repo
+		if cur[key] != "" {
+			if err := json.Unmarshal([]byte(cur[key]), &boundary); err != nil || boundary == nil {
+				return nil, cursor, fmt.Errorf("bad github_pr boundary")
+			}
+		}
 		maxSeen := since
-		for _, pr := range prs {
-			upd, _ := pr["updatedAt"].(string)
-			if upd > maxSeen {
-				maxSeen = upd
+		latest := boundary
+		seen := map[string]bool{}
+		after := ""
+		for {
+			page, err := g.page(ctx, repo, after)
+			if err != nil {
+				return nil, cursor, fmt.Errorf("github_pr %s: %w", repo, err)
 			}
-			if (!known && !g.Backfill) || upd <= since {
-				continue
+			stop := false
+			for _, pr := range page.Nodes {
+				upd, _ := pr["updatedAt"].(string)
+				if _, err = time.Parse(time.RFC3339, upd); err != nil || pr["number"] == nil {
+					return nil, cursor, fmt.Errorf("invalid GitHub PR")
+				}
+				if upd < since {
+					stop = true
+					break
+				}
+				id := fmt.Sprintf("%s#%v@%s", repo, pr["number"], upd)
+				if upd > maxSeen {
+					maxSeen = upd
+					latest = map[string]bool{}
+				}
+				skip := seen[id] || (upd == since && boundary[id]) || (!known && !g.Backfill)
+				seen[id] = true
+				if upd == maxSeen {
+					latest[id] = true
+				}
+				if skip {
+					continue
+				}
+				pr["repo"] = repo
+				evs = append(evs, event.Event{ID: id, Data: pr})
 			}
-			pr["repo"] = repo
-			evs = append(evs, event.Event{ID: fmt.Sprintf("%s#%v@%s", repo, pr["number"], upd), Data: pr})
+			if stop || !page.PageInfo.HasNextPage {
+				break
+			}
+			next := page.PageInfo.EndCursor
+			if next == "" || next == after {
+				return nil, cursor, fmt.Errorf("GitHub pagination stalled")
+			}
+			after = next
 		}
 		if maxSeen == "" {
 			maxSeen = time.Now().UTC().Format(time.RFC3339)
 		}
-		cur[repo] = maxSeen
+		b, _ := json.Marshal(latest)
+		cur[repo], cur[key] = maxSeen, string(b)
 	}
 	b, _ := json.Marshal(cur)
 	return evs, string(b), nil

@@ -7,7 +7,7 @@ Mola should be able to answer three questions after a run: **What did we try? Di
 Keep the orchestration engine in Go. Mola owns the outer loop: acquire work, select a strategy, isolate the attempt, measure it, decide whether to retry or promote, and record the evidence. A harness owns the inner loop: model requests, context, tools and immediate reasoning. A successful CLI exit is not evidence of a successful change.
 
 ```text
-manual / cron / GitHub / script / future Beads
+manual / cron / GitHub / script (including Beads)
                    ↓
        durable inbox → bounded flow → candidate workspaces
                             ↑           ↓
@@ -28,14 +28,14 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 | Pi, OpenCode, Claude Code, Codex, echo, custom commands | Replaceable workers with per-member model, flags, environment, timeout and tool policy | No implicit fallback that could repeat side effects. Keep prompts and artifacts portable. |
 | Optional Beads | Ready issues, dependencies, blockers, durable handoffs and discovered work | Use the CLI/API, not Beads' internal tables. Mola owns execution and verification. |
 | Optional Dolt | Versioned datasets and policy comparisons if needed | Defer until SQL snapshots + Git cannot meet a concrete branch/merge requirement. |
-| Future Charm/Bubble Tea TUI | Observe and control runs, inspired by Crush | Use the same engine as the CLI, not a second agent loop. |
+| Charm/Bubble Tea TUI | Observe and control runs, inspired by Crush | Use the same engine as the CLI, not a second agent loop. |
 
 ## Feedback loops and failure modes
 
 | Loop | Existing behavior | Next invariant |
 |---|---|---|
-| Events | Poll and mark events seen before running | Acknowledging a cursor must not lose unstarted work after interruption. |
-| Review → fix → verify | Gate and visit limits within a run | Validate structured output, use named artifacts and isolate edits. Bound self-triggering pushes across runs. |
+| Events | Durable inbox with fenced delivery claims | Acknowledging a cursor must not lose unstarted work after interruption. |
+| Review → fix → verify | Validated local review, no automatic push | Validate structured output, use named artifacts and isolate edits. Bound self-triggering pushes across runs. |
 | Hill climbing | Goals, minimize, patience, regression and plateau | Keep independent objective histories. Restore the best verified **revision**, not just a number. |
 | Parallel competition | `all`, `best`, `vote`, `judge` | Record every candidate, including losers and failures. Allow rejection of all candidates. |
 | Agent routing | Thompson, UCB, epsilon, round robin, sticky pools | Reward attributable outcomes, not the success of an unrelated branch. Normalize direction and scale. |
@@ -47,7 +47,8 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 
 - [x] Add Pi JSON and OpenCode standalone JSON adapters. Parse final answers, costs and session identifiers. Keep CLI-specific flags on members.
 - [x] Allow `mola run ask -pin assistant=pi` or `-pin assistant=opencode` for a single run; otherwise use the configured pool. Include pinned results in history.
-- [ ] Persist comparable usage, timing, model/config fingerprints and failure categories. Distinguish unknown from zero cost. Add Pi RPC only for explicit session continuity or steering. Reviewers should normally get fresh contexts.
+- [x] Persist per-invocation timing, agent/config and prompt fingerprints, reported Pi/OpenCode input/output tokens, failure categories and explicit cost coverage. Inspect via `mola calls`.
+- [ ] Add Pi RPC only for explicit session continuity or steering. Reviewers should normally get fresh contexts.
 
 ### 1. Recoverable parallel experiments (first implementation slice)
 
@@ -55,37 +56,82 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 - [x] Extract native Git workspace operations. Pin one starting commit per source checkout for a competition. Keep the current Git default, subdirectory behavior and per-visit names.
 - [x] Prevent destructive cleanup of unrecorded edits. Keep dirty worktrees for inspection until a recoverable checkpoint exists; never force-delete on failure. Preserve winners and `all` mode. Verify this with real local Git repositories.
 - [x] Add opt-in Worktrunk creation and removal, using explicit base and path, no shell directory changes, no blanket hook approval, and foreground cleanup. Test command contracts with a stub.
-- [ ] Verify Worktrunk with a real installed version before recommending it for unattended use. The local environment has Git but no `wt`.
+- [x] Test creation and foreground removal with the real Worktrunk CLI (v0.85.1), verifying branch retention. Keep the stub test for hosts without `wt`.
 
 ### 2. Checkpoints, ancestry and promotion
 
-- [ ] Introduce named experiments spanning runs. Link parent attempt, immutable base, candidate commit or patch, evaluator version, task, prompt hash, parameters and environment. Capture what was evaluated, not modifications made by the evaluator.
-- [ ] Define a policy for tracked, new, ignored, binary and sensitive files. Verify restoration in a clean checkout before retiring a dirty workspace. Keep failed evidence; garbage-collect only owned, recoverable candidates using explicit retention rules.
-- [ ] Start each round from a pinned accepted baseline. Require constraints and independent tests before promotion. Reject stale promotions if the baseline moved. Never confuse winning a round with permission to publish.
-- [ ] Project IDs and summaries into Worktrunk branch variables and `wt list` for inspection. Use trusted blocking setup hooks for prerequisites; keep background hooks out of timed measurements. Do not copy credentials or mutable state into candidates.
+- [x] Opt-in tracked patches before scoring, SHA-256 metadata and replay test with a staged binary. Reject untracked additions instead of implicitly staging files.
+
+- [x] Named experiments spanning runs. Link parent attempt, pinned base, cumulative patch, run/event, prompt and worker hashes and evaluator command fingerprint. See `examples/experiment`.
+- [x] Fingerprint a declared task/dependency/environment version and measure the untouched seed before automatic decisions.
+- [x] Protect declared evaluation files/directories against the pinned Git tree at selection and replay. Record automatic and manual review outcomes and rejection stages.
+- [x] Hash declared external evaluation files (including fixture or dependency manifests) and recheck those fingerprints before promotion.
+- [x] Refuse common credential paths, keep ignored and dirty files, verify checkpoint recovery before removing clean checkouts. Explicit `keep-dirty` or `all` retention and previewable `cleanup` for owned successful losers.
+- [ ] Only consider retiring dirty trees with complete, independently restorable contents and explicit consent; tracked patches alone do not qualify.
+- [x] Start each round from the pinned base plus accepted patch. Manual `mola promote` requires independent verification on replay, strict improvement over prior accepted scores and an atomic parent check. No automatic merge or push.
+- [x] Rollback as a new, audited generation (including A→B→A protection). Optional automatic promotion after success requires a measured seed, evaluator version, independent verification and strict improvement on replay.
+- [x] Record three samples and median for measured seeds and replayed winners, serialized across Mola processes sharing a state directory.
+- [x] Opt-in ID and summary projection into Worktrunk branch variables usable in `wt list`. Verified on installed CLI.
+- [ ] Add allowlisted blocking setup hooks only when prerequisites need them. Keep hook approval off by default.
 
 ### 3. Reliability before unattended use
 
-- [ ] Atomically persist event payloads, deduplication keys and next cursor. Add claims, leases, recovery, bounded retries and a manual reconciliation state for ambiguous external side effects. Page GitHub results and handle equal timestamps.
-- [ ] Bind work and spend to a logical objective across retries, PR updates and spawned issues. Document soft limits, flag final-step overruns, reserve parallel budgets when possible, and fail closed when a hard limit cannot be enforced.
-- [ ] Save the PR review from the review step, not the empty gate output. Validate its schema. Pass untrusted text via data files rather than shell source. Separate testing from privileged publishing, require explicit approval and suppress self-trigger loops.
-- [ ] Reconcile interrupted runs, worktrees and unsettled rewards at startup. Keep run finalization and reward settlement consistent.
+- [x] Apply shared subprocess telemetry opt-outs, strip exporter settings and disable known background update requests. Preserve intentional provider access. Recheck telemetry defaults whenever adding or upgrading dependencies.
+- [x] Add fail-closed `scripts/offline` launcher; test denial against a real loopback listener on macOS. Linux requires working unprivileged network namespaces.
+- [ ] Exercise Linux namespace enforcement in CI and qualify stricter deployments that also isolate filesystem, brokers and inherited capabilities.
+
+- [x] Atomically persist event payloads, deduplication keys and next cursor. Add claims, leases, recovery, bounded retries and a manual reconciliation state for ambiguous external side effects. Page GitHub results and handle equal timestamps.
+- [x] Bound work per flow and stable objective fields across runs, including PR updates. Flag final-step overruns, reserve parallel estimates atomically and reject unpriced work under an objective spend policy.
+- [x] Share admissions and reservations using an explicit objective group and stable root identifiers across flows. Require provider enforcement for hard caps; local limits are soft.
+- [x] Save and validate the PR review directly, never injecting its content into shell source. No privileged publisher in the starter.
+- [ ] Build an isolated opt-in repair/test flow and a separate operator-approved publisher with idempotency keys.
+- [x] Finalize status, ordinary rewards and inbox state in one transaction. Recover expired delivery leases on poll. Ambiguous effects require operator review.
+- [x] Operator-confirmed stale manual run reconciliation, interrupted invocation accounting and non-destructive inspection of retained worktrees.
 
 ### 4. Evaluation and learning
 
-- [ ] Separate objective histories and normalization. Record repeated measurements and noise, trade off cost only when known, and serialize measurements that compete for the same hardware.
-- [ ] Add opt-in branch winner, verified score and improvement rewards alongside run-level rewards. Attribute costs to the actual invocation; don't reward losing candidates just because the overall run succeeded. Track task categories before adopting contextual bandits.
-- [ ] Support blinded judging, deterministic tie rules, judge evidence and acceptance thresholds. Compare Pi and OpenCode on the same task, base, model and tool permissions, measuring completion, quality, time, tokens and cost. Keep exploration and holdout tasks distinct.
+- [x] Per-step score histories and direction-aware normalization with optional ranges. Skip cost-weighted learning on incomplete pricing.
+- [x] Add minimum median improvement and optional strict sample-range separation.
+- [x] Allow cooperating projects to share a measurement lock per device. Scope: controlled replays, not other processes or initial branch-selection timings.
+- [x] Per-invocation cost attribution, opt-in candidate winner, normalized branch score and promotion rewards. Keep legacy run-level policy selectable.
+- [x] Capture task class, original reward bounds and normalized verified or improvement rewards. Keep holdouts out of pool learning.
+- [x] Optional pool routing by declared task class and `arms -class` inspection. No contextual model dependency.
+- [x] Optional metadata-blind judge prompts, deterministic ties, persisted judge output and absolute score thresholds.
+- [x] Offline paired Pi/OpenCode holdout fixture checks identical prompts, model, pinned checkout, scoring, timings, token counts, known zero and unknown pricing with simulated text-only CLIs.
+- [ ] Qualify real harness comparisons with equivalent permissions, identical model and representative held-out tasks. A simulated fixture isn't model-performance evidence.
 
 ### 5. Portable memory and operator experience
 
-- [ ] Prototype Beads via the existing script trigger, then add explicit claim/release, updates, dependencies and completion. Cap duplicate follow-ups, task depth and total spend. Test that two workers cannot both claim the same task.
-- [ ] Generate compact handoffs with objective, constraints, accepted baseline, failed attempts, decisions, artifact references and remaining budget. Resume Pi work with OpenCode without requiring Pi's transcript.
-- [ ] Add a Go TUI for queues, flow graphs, live events, diffs, experiments, approvals, model costs and pool statistics. Prefer Worktrunk's existing picker for workspace browsing.
+- [x] Optional Beads script project: dependency-aware ready work, revision-guarded claims, status/owner-guarded notes, release and completion. Test competing workers with installed Beads 1.4.0. No follow-up creation.
+- [x] Compact JSON handoffs with flow description, candidate outcomes and digests, current baselines and objective budget. Consume as an event without requiring a harness transcript.
+- [x] Include declared task constraints and decision stages in handoffs. Do not export raw events, transcripts, verifier errors or free-text judge rationales.
+- [x] Show unfinished flows, steps, visits, elapsed time, completed costs and stale heartbeats in `mola status -watch` or JSON.
+- [x] Bubble Tea v2 TUI for live worker calls and costs, flow edges, recent runs, queue review, candidate diffs, approval and pool statistics.
+- [x] Per-run timeline with metadata-only step and call details, measured scores, winners, cost coverage and timings. Leave workspace browsing to Git/Worktrunk.
 - [ ] Evaluate Dolt only against a real dataset-versioning need. Consider containers/remote workers and additional harnesses only behind demonstrated interfaces.
+
+## Implementation decisions and deviations
+
+- **Operator controls:** reconcile manually after stopping the worker. Do not clean up on startup: an old heartbeat cannot distinguish a crash from sleep. Never force-delete evidence. Worktrunk labels are opt-in and exclude outputs. The TUI refreshes SQLite snapshots rather than opening a network service. Bubble Tea and Lip Gloss v2 replace the deprecated v1 APIs. No analytics or HTTP client appeared in the CLI dependency scan.
+- **Budgets:** estimates reduce concurrent overcommit, but a single call can overrun them. An unpriced call blocks objective spending; it does not prove the call was free. Keys are typed and flow-scoped unless an objective group is configured; select stable identifiers rather than arbitrary model output.
+- **Beads:** keep writes out of the trigger itself. Use conditional `bd update` instead of claiming during discovery; only explicit operator actions release or complete. Don't synthesize follow-ups yet. The demonstration plans with echo to avoid unintended inference costs.
+- **Trigger safety:** only pre-start leases retry automatically (three claims). A started run may already have affected a remote service, so a timeout/cancellation or expired lease goes to manual review, not automatic replay. Recovery happens during polling, not by watching status. A subsequent queued event may proceed. No exactly-once claim for external systems.
+- **PR automation:** removed the starter's autonomous checkout/fix/push loop rather than giving a model write access to a developer checkout. Save one local schema-checked report per run; publication and fixes remain human decisions. GitHub PR trigger uses paginated GraphQL; equal times use a boundary ID set. The separate digest search script is still bounded.
+- **Learning:** keep `reward: run` for compatibility. Winner and promoted modes are opt-in, count individual branch pulls and avoid assigning the full successful run to every arm. An unpromoted winner in promoted mode has no positive reward; only a recorded decision can grant it.
+- **Review evidence:** the review journal records pending, rejected (stage only) and accepted outcomes. Accepting the baseline, recording acceptance and settling decision rewards share a transaction. A pending record isn't permission to re-run a verifier. Handoffs reference immutable run metadata and the current accepted baseline, not full database snapshots.
+- **Reproducibility:** use an operator-declared `evaluation_version` in the fingerprint, not a dump of environment variables, tool paths or secrets. Declared extra scripts/manifests can be hashed, but a version is not proof the environment was identical. Median-of-three is a starting policy, not a significance test. Only controlled replays are serialized; initial selection remains parallel. Shared hardware requires a configured lock file on a filesystem supporting advisory locks.
+- **Promotion:** success and promotion are separate decisions. A failed or interrupted post-run promotion leaves the prior baseline intact; review logs/history and explicitly retry. Rollback verifies the target under the same constraints, even for the seed. No automatic Git publication, dirty-worktree deletion or change to global tool settings.
 
 ## Verification and release criteria
 
 Use temporary projects, local Git repos and simulated CLIs by default. Run `go test ./...`, `go test -race ./...`, `go vet ./...` and validate `examples/starter`. Keep existing YAML working without optional binaries. Each milestone needs negative tests (interruption, malformed output, dirty checkout, failed evaluation or missing tool) and a documented way to inspect the result. Live model calls, pushes, merges and deleting user work are never prerequisites for CI.
+
+### Offline verification record
+
+- A process-level interruption probe killed a poller after the first of two events started. After simulated lease expiry the next process ran the second exactly once, left the first in review, and accepted an operator acknowledgement. In-tree tests cover transaction rollback, duplicate claims from two connections, lease fencing, restart with an unavailable trigger, timeout review, retries and late settlement.
+- The installed Worktrunk backend ran two measured automatic rounds in a disposable Git repository (seed 0 → 2 → 4), projected the winning branch label and rolled back to 2 at generation 3. The original checkout stayed unchanged. Tests also exercise invalid digests, generation reuse, incomplete measurements, changed manifests and advisory-lock contention.
+- A pseudo-terminal smoke test opened the dashboard, browsed experiments, inspected a verified diff and quit. In-tree UI tests exercise live calls, timeline, tab data, escaping, digest mismatch and explicit approval.
+- `MOLA_TEST_BEADS=1 go test ./cmd/mola -run TestBeadsClaim -count=1` exercised dependency ordering, a two-worker race and guarded release/completion with an embedded database, temporary HOME and no model. The optional example is not a replacement for the scheduler.
+- `scripts/offline` ran the offline Git example on macOS; a separate test used a real listening loopback socket to distinguish enforced denial from an unreachable server. No claim about Linux without a successful namespace test. New Bubble Tea/Lip Gloss dependencies were checked with `go mod verify` and a dependency scan, not a proof that arbitrary subprocesses are safe.
 
 References: [Worktrunk switch](https://worktrunk.dev/switch/), [remove](https://worktrunk.dev/remove/), [hooks](https://worktrunk.dev/hook/), [branch variables](https://worktrunk.dev/config/#wt-config-state-vars), [Beads](https://github.com/steveyegge/beads), [Dolt](https://github.com/dolthub/dolt).

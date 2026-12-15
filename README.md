@@ -24,6 +24,42 @@ go build -o mola ./cmd/mola
 ./mola -C examples/starter serve               # poll every triggered flow
 ```
 
+## Monitoring active flows
+
+In another terminal pointing to the same project, run:
+
+```bash
+./mola -C examples/starter ui               # interactive terminal dashboard
+./mola -C examples/starter status           # one snapshot
+./mola -C examples/starter status -watch    # refresh every second; Ctrl-C stops only the viewer
+./mola -C examples/starter status -json     # combine with -watch for one JSON array per line
+```
+
+**Mission control.** `mola ui` is a Go/Bubble Tea terminal application, not a chat or web service. It reads the project's local database about once a second. Use **1–6** or **←/→** for Live, Flows, Runs, Inbox, Experiments and Pools, **↑/↓** to navigate, and **q** to quit. Live shows current agent calls (including parallel branches and judges), not just finished steps. Flows shows edges and active nodes. Runs shows the most recent 40 runs. Press **Enter** on Live or Runs for a step and call timeline with timings, scores and winners; **Esc** returns. Experiments shows up to 20 recent candidates per name; **d** opens a digest-checked local patch, **Esc** closes it. **p** then **y** requests the same verification and promotion as the CLI. Verification runs trusted project commands. No TUI is required for scheduling.
+
+For scripting, `status` shows run-level progress. Each unfinished run gets its own row with flow, run ID, current step, kind, visit, elapsed times, completed step count and cost **from completed steps**. A parallel step is one row, not live branch-level progress. The view excludes event data, prompts and outputs. Use `runs`, `show` and `experiments` for history.
+
+Workers send a local SQLite heartbeat every 10 seconds. `stale` means no heartbeat for over 30 seconds, not proof the worker is dead. `unverified` means no step heartbeat yet (including pre-upgrade runs). `finishing` means the displayed step has been recorded. Monitoring does not reclaim, retry or cancel work. Idle trigger polling isn't an executing flow.
+
+## Telemetry and network access
+
+Mola has no analytics service or external monitoring dependency. It keeps run data locally. The shared subprocess launcher applies the following defaults **after** inherited and per-agent environment settings, including for scripts and triggers:
+
+- Strip inherited OpenTelemetry configuration and trace context, disable SDK/exporters, remove Sentry DSNs and set `DO_NOT_TRACK=1`. OpenCode reads the OTLP endpoint directly, so an SDK opt-out alone isn't sufficient.
+- Force Beads usage metrics and OTEL off (`BD_DISABLE_METRICS=1`, `BD_OTEL_ENABLED=false`); suppress automatic Dolt event flushing, not local event files. To opt out of Beads usage metrics outside Mola too, run `bd metrics off` yourself.
+- Use `PI_OFFLINE=1` for Pi startup traffic and disable OpenCode updates and model catalog fetching. These do not disable model requests. Worktrunk [reports no analytics](https://worktrunk.dev/code-signing/); Mola skips Worktrunk hooks.
+- Disable Claude Code nonessential traffic/error reporting, GitHub CLI update notices and, for the built-in Codex adapter, analytics, feedback, updates and OTLP exporters via CLI config.
+
+New database and artifact files are created owner-only. Mola doesn't change permissions on existing state; check those separately. These controls apply to Mola-launched processes, not your global configuration. They are **not an outbound firewall**. Providers, session sharing, credentials, plugins, MCP, remote triggers and arbitrary scripts can still send data or override settings themselves. For confidential workloads use trusted local providers, disable external integrations, restrict network egress at the OS/container level and protect the state directory: events, outputs, errors and patches can contain sensitive data.
+
+For a directly network-restricted process tree, run a built binary through the included launcher:
+
+```bash
+scripts/offline ./mola -C examples/starter run best-of-n
+```
+
+On macOS it invokes the system `sandbox-exec` with network operations denied. On Linux it requires unprivileged user and network namespaces via `unshare`. Unsupported configurations fail rather than rerunning normally. This blocks direct remote provider calls and access to host loopback services. It isn't a full sandbox: filesystem access, inherited descriptors, local service brokers and Unix sockets can provide other channels. Don't expose secrets or privileged host services to untrusted code. Build dependencies must already be available for offline builds.
+
 ## Project layout
 
 ```
@@ -76,7 +112,7 @@ Try the manual starter flow (real model calls; install and authenticate the CLI 
 
 `-pin pool=member` applies to every use of that pool in **one manual run**, including parallel branches. Repeat it for other pools. Members must already belong to the pool. Pinned runs count in pool history. Without a pin, the configured strategy selects a member; it doesn't automatically retry a failed task on another CLI.
 
-Each prompt starts a new conversation. Mola pipes the prompt to `pi --mode json --no-session` or `opencode run --standalone --format json` (OpenCode 2.x with standalone support). Steps get the final assistant text, not the event stream. Mola sums costs reported by completed assistant turns/steps; missing prices count as zero. Use `model: provider/model` on each member to override its CLI default. Keep flags and permissions specific to each CLI; the example modes are not equivalent sandboxes. To permanently switch a single agent, change its `harness` and any CLI-specific options instead of using a pool.
+Each prompt starts a new conversation. Mola pipes the prompt to `pi --mode json --no-session` or `opencode run --standalone --format json` (OpenCode 2.x with standalone support). Steps get the final assistant text, not the event stream. Mola sums costs reported by completed assistant turns/steps; a missing price makes that invocation's total incomplete. `mola calls <run-id>` shows `cost_known`, reported tokens where available, start/finish timestamps, outcome and configuration fingerprints. Branch −1 means ordinary prompt; −2 means judge. Run totals are reported amounts, **not proof that an unpriced call was free**. Use `model: provider/model` on each member to override its CLI default. Keep flags and permissions specific to each CLI; the example modes are not equivalent sandboxes. To permanently switch a single agent, change its `harness` and any CLI-specific options instead of using a pool.
 
 ## Agent pools
 
@@ -92,12 +128,25 @@ agents:
     epsilon: 0.1                  # for epsilon
     sticky: true                  # default: one arm for the whole run; false re-picks on each visit
     reward: run                   # run (default): 1 if the run succeeded, else 0
-                                  # score: the run's best score, clamped to [0,1]
+                                  # also: score, winner, promoted
     cost_weight: 0                # reward -= cost_weight * USD spent by the arm in the run
     min_pulls: 1                  # try every arm this many times first (in order)
 ```
 
-Members must be concrete agents (no nested pools). Each visit is recorded in the `arm_pulls` table, and a run counts as one pull per arm. Rewards are settled when the run ends. Runs that are cancelled stay unsettled and never count. The chosen agent is available as `.Steps.<id>.Agent` and as `MOLA_AGENT` in the agent's environment. `mola arms [pool]` shows pulls, mean reward, cost and (for Thompson) the posterior mean of each arm. `examples/starter/flows/bandit-demo.yaml` is an offline demo.
+Members must be concrete agents (no nested pools). Each visit has an `arm_pulls` record. Run-level policies count one pull per arm per run. Ordinary rewards and run status commit together. Runs that are cancelled stay unsettled and never count. The chosen agent is available as `.Steps.<id>.Agent` and as `MOLA_AGENT` in the agent's environment. `mola arms [pool]` shows pulls, mean reward, cost and (for Thompson) the posterior mean of each arm. `examples/starter/flows/bandit-demo.yaml` is an offline demo.
+
+| Pool reward | Credit |
+|---|---|
+| `run` (default) | 1 for a successful run, 0 otherwise. Preserves existing workflows. |
+| `winner` | 1 only for the winning branch of a successful run. Not valid for `all`. |
+| `promoted` | Named experiments only. Losing pulls get 0; the winning pull waits for the actual promotion transaction. Never accepted means no positive credit. |
+| `verified` | Measured experiments only. The accepted winner earns its normalized replay median. |
+| `improvement` | Measured experiments only. The accepted winner earns the direction-adjusted median gain divided by the width of `reward_range`. |
+| `score` | In a best-of-N branch, its own raw selection score, normalized. For ordinary prompts, best score of the single measured objective, or set `reward_objective: latency` to select a score step. Ambiguous or absent objectives don't train the pool. |
+
+Non-run branch policies count each invocation separately. Scores default to the range [0, 1]; e.g. `reward_range: [0, 200]` maps 50 to 0.25, or 0.75 when minimizing. Results are clamped before subtracting the cost penalty. A cost-weighted reward with incomplete pricing stays unsettled. Use separate pool names for incomparable tasks or when changing reward policies: old observations aren't reinterpreted.
+
+For evaluation rather than exploration, set `holdout: true` at the flow root. Calls and costs are still recorded, but pool statistics exclude those runs and named experiments are forbidden. Optional `task_class: parser` and `constraints: ["Preserve the existing API"]` are metadata (not executable checks). They're saved with the run for handoffs. Set `by_task: true` on a pool to route from only the current task class's statistics. Every flow using that pool must specify `task_class`. Inspect with `mola arms -class parser [pool]`; the unfiltered CLI and TUI aggregate classes.
 
 ## Triggers
 
@@ -108,9 +157,40 @@ Members must be concrete agents (no nested pools). Each visit is recorded in the
 | `github_pr` | a PR's `updatedAt` moves (new commits, comments, reviews) | `repos`, `state`, `every` |
 | `script`    | a command prints new items as a JSON array or JSON lines | `command`, `every` |
 
-Shared keys: `every` sets the poll interval, and `backfill: true` fires for items that already exist on the first poll. By default the first poll only records a baseline.
+For GitHub and script triggers, `every` sets the polling interval. Cron and GitHub default to recording a baseline first; use `backfill: true` to include preexisting work. Scripts can emit events immediately. GitHub requires authenticated `gh api graphql`; Mola follows pages through ties at the cursor timestamp. Multiple updates to one PR with the same timestamp still represent a single event.
+
+The starter `pr-review` requires `jq`, validates a single JSON review and saves `reviews/<run-id>.json` locally. It no longer checks out, pushes, or comments on PRs. Inspect the report before authorizing fixes separately. Treat PRs and model output as untrusted; pass them via files, **not** interpolated shell code.
 
 A script trigger receives `MOLA_CURSOR`. It can print `{"_cursor": "..."}` to store a new cursor. Each item should have an `id`, which is used to dedupe events. The script trigger is the hook for a Slack channel or thread, a beads query, or anything else.
+
+### Durable delivery and recovery
+
+`poll` and `serve` drain saved work before polling. SQLite commits the payloads, deduplication IDs and cursor together. A stale concurrent cursor cannot overwrite a newer one. Use stable event IDs; this does not recover payloads lost before upgrading.
+
+```bash
+mola inbox                          # pending and review items; no payloads
+mola show <run-id>
+mola calls <run-id>
+# Only after confirming the old worker stopped and checking external effects:
+mola inbox ack <delivery-id>        # don't repeat it
+mola inbox retry <delivery-id>      # queue a whole new run for the next poll
+mola reconcile <full-run-id>        # stale manual runs only, marks failed
+```
+
+Claims expire after 60 s without renewal. Polling automatically retries unstarted claims up to three claims total. A started delivery with an expired lease, interrupted run or worker timeout requires review; later queued items can still run. A normally finished run, including a failed flow, is consumed. A stale heartbeat alone never authorizes a replay. This is not exactly-once delivery to remote services. Use idempotency keys for external writes. Reconciliation doesn't kill a process, remove files or grant rewards.
+
+### Optional Beads project
+
+Copy `examples/beads/` to a **disposable** initialized Beads project with `jq` and `bd` (tested with 1.4.0). The poller reads one ready, unassigned issue; only the worker claims it, guarded by revision, status and assignee. The offline echo planner writes a local result and appends a reference to the issue. **The example modifies Beads**, not Git source. Failed runs can leave a claim for operator review.
+
+```bash
+mola poll plan
+mola show <plan-run-id>
+mola run resolve -set issue=<issue-id> -set run=<plan-run-id> -set action=release
+# OR, after independently checking the work, use -set action=complete
+```
+
+Only the named owner can release or complete its claim. `bd ready` enforces task dependencies. The example creates no follow-up issues and caps plan runs per issue at three. Keep automatic polling disabled if you don't want to claim real tasks. Run `MOLA_TEST_BEADS=1 go test ./cmd/mola -run TestBeadsClaim -count=1` for a temporary-repository integration test.
 
 ## Steps
 
@@ -126,7 +206,7 @@ Each step has exactly one kind:
 
 Shared keys: `output: json` parses the output (this tolerates prose and code fences around the JSON), `timeout`, and `max_visits`. The targets `done` and `fail` end the run. A step with no `next` ends the run successfully. The first step listed is the start unless `start:` says otherwise.
 
-**Hill climbing** uses a score step. It keeps `.Best` and `.Scores`, and takes `then` once `goal` is met. If the score got worse than the best, it takes `regress` when that is set, for example to revert. After `patience` scores in a row with no improvement, it takes `plateau`, or ends the run with status `plateau` if there is none. Otherwise it takes `else`, which usually loops back to the agent step.
+**Hill climbing** uses a score step. Each score step keeps its own `.Steps.<id>.Best`, `.HasBest` and `.Scores`. Top-level `.Best` and `.Scores` refer to the current or most recent score objective. It takes `then` once `goal` is met. If the score got worse than the best, it takes `regress` when that is set, for example to revert. After `patience` scores in a row with no improvement, it takes `plateau`, or ends the run with status `plateau` if there is none. Otherwise it takes `else`, which usually loops back to the agent step.
 
 ## Parallel
 
@@ -154,13 +234,13 @@ steps:
 ```
 
 - **all** has no winner; the output is a JSON array of `{index, agent, output, score, error, ...}`.
-- **best** runs `score` per branch (with `MOLA_BRANCH_INDEX` and `MOLA_BRANCH_OUTPUT_FILE`) and takes the highest (lowest with `minimize`).
+- **best** runs `score` per branch (with `MOLA_BRANCH_INDEX` and `MOLA_BRANCH_OUTPUT_FILE`) and takes the highest (lowest with `minimize`), breaking ties by lowest index. An optional `threshold` rejects the entire round if even the winner falls short (above the threshold for minimization).
 - **vote** takes the most common output (JSON compared structurally; ties go to the lowest index). Good for classification.
-- **judge** shows the judge agent every successful output as `.Candidates` and parses `{"winner": n}` from its reply.
+- **judge** shows the judge agent every successful output as `.Candidates` and parses `{"winner": n}` from its reply. With `blind: true` the candidate list contains only indices and output; this does not redact identities in the text itself. `mola show` includes the judge reply.
 
-Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` Mola creates a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/` and preserves the workdir's relative location inside the checkout. Repeated visits add a visit suffix. Each source checkout's committed HEAD is pinned once per parallel step visit; uncommitted source edits are not copied. Failed branches are excluded from selection. If every branch fails, the step fails. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir` and `.WinnerBranch`. Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.
+Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` Mola creates a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/` and preserves the workdir's relative location inside the checkout. Repeated visits add a visit suffix. Each source checkout's committed HEAD is pinned once per parallel step visit; uncommitted source edits are not copied. Failed branches are excluded from selection. If every branch fails, the step fails. A worker or branch scorer timeout also stops the run even if another branch answered; check external effects before retrying. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir` and `.WinnerBranch`. Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.
 
-**Pools in branches.** A branch's agent can be a pool. Each branch picks its own arm, ignoring `sticky`, so a parallel step can sample several models from one pool. The pool's reward is still based on how the whole run ended, not on whether its branch won. `examples/starter/flows/best-of-models.yaml` does this for real: Sonnet, Haiku and a `quick` pool branch answer, and an Opus judge picks the winner. That costs about $0.50 per run.
+**Pools in branches.** A branch's agent can be a pool. Each branch picks its own arm, ignoring `sticky`, so a parallel step can sample several models from one pool. Choose `reward: winner` for competition credit instead of run success. `examples/starter/flows/best-of-models.yaml` does this for real: Sonnet, Haiku and a `quick` pool branch answer, and an Opus judge picks the winner. That costs about $0.50 per run.
 
 ### Inspect parallel experiments
 
@@ -168,7 +248,100 @@ Run `./mola -C examples/starter run best-of-n` offline, then pass its run ID or 
 
 For isolated branches the record also includes the source repository, path, branch, base and observed HEAD when available. `checkout_state` describes the checkout at inspection, not whether the path still exists. **The commit SHA doesn't capture uncommitted edits.** Inspect dirty worktrees before removing them.
 
-After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup. Mola doesn't automatically stage, commit, merge or publish changes.
+After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup. Mola never commits, merges or publishes changes automatically.
+
+### Opt-in tracked checkpoints
+
+Add `checkpoint: tracked` beside `worktree: true` **inside the parallel block** to save a binary-capable Git patch after each successful agent and **before** scoring. `mola experiments` includes `patch`, `patch_sha256` and `base_commit`. Patches are local owner-only files and may contain sensitive data. This feature is off by default.
+
+The patch compares the working tree against the pinned base, including committed edits and explicitly staged new files. Creating a checkpoint never stages files. Non-ignored untracked files fail that candidate before evaluation rather than silently losing new source. Ignored files, submodule contents, build environments and separate index state aren't archived. Checkpointing rejects common credential paths (including deletions), such as `.env*`, private keys, `.aws/`, `.ssh/`, `.mola/` and `.beads/`. This is a filename guard, **not secret detection**. Never put secrets in tracked source or prompts.
+
+Default `settings.workspace.retention: keep-dirty` removes only clean, unchanged successful losers after step persistence, checking patch replay first when applicable. Set `retention: all` to retain even those. Use `mola cleanup <run-id>` to preview eligible checkouts for a successful run, then append `--apply` to recheck and remove. Neither mode deletes failed or dirty candidates, patches, Git branches or SQLite evidence.
+
+To inspect or replay, verify the SHA-256, then use a **fresh** checkout of `base_commit` and run `git apply --check /path/to/file.patch` followed by `git apply --index /path/to/file.patch`. An empty patch needs no application. No automatic promotion or merge occurs.
+
+### Named experiments and promotion
+
+A name lets a new run, with a different worker if desired, continue from an accepted candidate. Add these fields to a parallel step:
+
+```yaml
+parallel:
+  experiment: parser-speed
+  worktree: true
+  checkpoint: tracked
+  branches: [{agent: writerA}, {agent: writerB}]
+  prompt: 'Improve parser throughput without changing the API.'
+  select: best
+  score: ./measure-throughput
+  verify: go test ./...
+```
+
+**Winning does not change the baseline.** Inspect the output and patch, then explicitly promote the winner of a particular step visit:
+
+```bash
+mola experiments                      # named baselines
+mola experiments <run-id>             # look for seq and winner
+mola promote <run-id> <seq>           # seq is the step sequence, NOT the branch index
+mola experiments -name parser-speed   # attempts, parents and promotion timestamps
+```
+
+The first run pins the original committed HEAD. By default the first verified, nonempty winner sets the reference score without measuring the untouched seed. Later promotions require a strict improvement (lower if `minimize: true`). A completed, successful run, a matching checkpoint digest and an unchanged parent are required. Concurrent promotions from the same parent cannot both win.
+
+`promote` runs the configured `verify` command via `sh -c` in a temporary local clone with the candidate patch applied, not the scorer's checkout. It uses the step timeout (default 30 minutes). This is a **trusted shell command**, not a template or sandbox. Use a separate trusted check for correctness and constraints; by default the original score is not remeasured. Promotion updates SQLite only, not a Git branch or remote.
+
+Each new step visit stages the accepted cumulative patch in its isolated worktrees against the original base. Workers see `.Branch.Experiment`, `.Branch.Parent`, `.Branch.BaselineScore` and `MOLA_EXPERIMENT`, `MOLA_PARENT_ATTEMPT`, `MOLA_BASELINE_SCORE`. The seed has no parent; it only has a score if measured. Keep the accepted patch, original commit and SQLite database available: missing or altered evidence stops replay. The winning branch itself may not contain the changes.
+
+Use one shared `parallel.workdir` (default: project directory). Names are scoped to the project database and bound to the flow, step, source checkout/subdirectory, optimization direction and score/verify command text. History includes SHA-256 fingerprints of rendered prompts and configured workers, excluding agent environment values. A command hash doesn't capture external script contents or hardware. Use a new name when changing tasks, benchmarks or environments, and declare external dependencies as shown below.
+
+#### Measured decisions and rollback
+
+For a **new experiment**, these optional fields belong in the parallel block:
+
+```yaml
+measure_seed: true
+evaluation_version: parser-v2-linux-amd64-fixture3
+auto_promote: true   # omit to keep the manual approval step
+# Optional safeguards:
+evaluation_files: [measure-throughput, parser_test.go]
+evaluation_inputs: [benchmarks/fixture.lock]  # optional source-project manifest
+min_improvement: 2   # absolute score units
+require_separation: true
+```
+
+`measure_seed` runs the standalone, non-templated score command in three separate clones of the untouched commit before workers start. Promotion verifies correctness in another clone, then measures the winner in three fresh replays. Mola stores the samples and uses the median for strict improvement and any threshold. The branch score still selects the winner. The optional margin applies to the median improvement; `require_separation` additionally requires the worst replay to beat the best baseline sample. This is conservative, not a significance test. `evaluation_files` lists literal tracked files or directories relative to the Git root. Edits to those paths fail before scoring and are checked again during replay. Use trusted checks outside worker control: path checks cannot cover unlisted dependencies, runtime behavior or a compromised host. Use the version label for task, dependency and environment changes. Declare trusted external script or fixture files in `evaluation_inputs` (absolute or relative to the source project, **not** the worker checkout). Mola fingerprints the files, not directories or transitive dependencies, and rechecks them before acceptance. Don't include secrets.
+
+By default the measurement lock coordinates controlled replays within a state directory. Set the same absolute `settings.measurement_lock` file path in multiple projects sharing a device to serialize those measurements. The parent directory must exist and be trusted. Lock acquisition uses the step timeout. Neither other programs nor initial branch scoring are serialized by this lock.
+
+`auto_promote` requires measurement and a nonempty version. Only the last visit to each configured step is considered after a successful run. Promotion failure leaves the run result and prior baseline intact; inspect logs and history before retrying. History records each eligible review's source, outcome and rejection stage without exporting verifier text. An interrupted review may remain pending; Mola doesn't automatically replay it. This optional phase has separate per-command timeouts, not the flow's original wall-clock deadline.
+
+```bash
+mola experiments -history parser-speed       # samples, generations, decisions
+mola rollback parser-speed <attempt-id>      # a previously promoted checkpoint
+mola rollback parser-speed seed              # original commit, if verification passes
+mola handoff <run-id> > handoff.json
+mola run <next-flow> -event handoff.json -pin assistant=opencode
+```
+
+Rollback verifies the target, then appends a generation without rewriting historical attempts or rewards. Old proposals stay stale even after returning to their original parent. Handoffs expose `.Event.handoff` with the recorded flow description, constraints, task class, run and candidate references, patch digests, review outcomes, current baselines and any objective budget. They exclude raw events, transcripts, patch contents and errors. Review metadata before sharing. The packet isn't a backup: the original database, Git commit and local patches are needed to replay. Supply any required objective fields separately and use a pool actually defined by the receiving flow.
+
+#### Try two rounds offline
+
+From the Mola repository, with `./mola` built, make a disposable Git repository so the demo never creates branches in your source checkout:
+
+```bash
+demo=$(mktemp -d)
+cp -R examples/experiment/. "$demo/"
+git -C "$demo" init -q
+git -C "$demo" add .
+git -C "$demo" -c user.name=Demo -c user.email=demo@example.invalid commit -qm seed
+./mola -C "$demo" run improve
+./mola -C "$demo" experiments <run-id>
+./mola -C "$demo" promote <run-id> 1
+./mola -C "$demo" run improve
+./mola -C "$demo" experiments -name counter
+```
+
+The first round scores 1 and 2; after accepting 2, the next round scores 3 and 4. The source `value.txt` stays at 0. Promoting the second winner is a separate decision.
 
 ### Optional Worktrunk backend
 
@@ -180,7 +353,7 @@ settings:
     backend: worktrunk  # git | worktrunk
 ```
 
-The experimental adapter requires `wt switch` with `--base`, `--path`, `--no-cd`, and `wt remove` with `--foreground --no-delete-branch`. Both use `--no-hooks` to skip Worktrunk hooks. Mola checks the checkout branch and revision before launching a worker. A missing or incompatible binary fails the branch rather than silently switching backends. Worktrees are not security sandboxes.
+The experimental adapter requires `wt switch` with `--base`, `--path`, `--no-cd`, and `wt remove` with `--foreground --no-delete-branch`. Both use `--no-hooks` to skip Worktrunk hooks. Optionally enable `settings.workspace.project_vars: true` to write a short attempt label, score and winner/failure indicator to the candidate branch's `mola` variable after persistence. Inspect with `wt config state vars get mola --branch <branch>` or configure a `wt list` custom column with `template = "{{ vars.mola }}"`. This projection is advisory; SQLite remains authoritative. Mola checks the checkout branch and revision before launching a worker. A missing or incompatible binary fails the branch rather than silently switching backends. Worktrees are not security sandboxes.
 
 ## Limits
 
@@ -193,7 +366,18 @@ limits:
   max_duration: 1h
 ```
 
-A run that hits a limit ends with status `limit`.
+A run that hits a limit ends with status `limit`, including an overrun on the final step. Per-run cost limits are **soft**: a call or parallel step may already have spent more before the cost is reported. Commands and unpriced tools can incur charges that Mola cannot see.
+
+To limit work across retries or PR updates, add these keys under `limits`:
+
+```yaml
+objective_fields: [repo, number]
+max_objective_runs: 5
+max_objective_cost_usd: 24
+reserve_usd: 8
+```
+
+The key is a hash of the flow name, field names and scalar event values (types matter). To share a budget across flows in one database, configure the same `objective_group: pr-work`, fields and policy on each flow and propagate the root identifiers unchanged. Reruns must use the same stable fields and policy. Each admitted attempt counts, including failures. Each concurrent invocation reserves the configured estimate atomically until its actual cost replaces it. Missing pricing or an interrupted, unpriced call blocks further spend under this objective policy. You can configure just a run count without reservations. This is local admission control, **not** a provider-enforced hard cap. Do not run unattended where a hard financial limit is necessary without provider-side enforcement.
 
 ## Templates
 
@@ -203,13 +387,13 @@ Commands, prompts and workdirs are Go templates with this data:
 
 Functions: `json`, `prettyjson`, `quote` (sh single-quote), `join`, `default`, `trim`, `base`, `lower`, `upper`, `now "2006-01-02"`, `truncate`, `env`. Step IDs that contain `-` need `index .Steps "my-step"`.
 
-Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD` and `MOLA_BEST_SCORE`. Agents also receive `MOLA_AGENT`.
+Each completed step has a unique owner-only `.Steps.<id>.OutputFile`. `MOLA_LAST_OUTPUT_FILE` points at the previous step's file. Pass data as quoted file arguments, not shell source. Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD` and `MOLA_BEST_SCORE`. Agents also receive `MOLA_AGENT`.
 
 ## Roadmap
 
 See [PLAN.md](PLAN.md) for the architecture, milestones and verification criteria. Other ideas:
 
 - A native Slack trigger (channel or thread watch)
-- A beads trigger and sink: run on newly ready issues, and let agents file follow-ups
-- A Dolt store backend, for branchable and diffable run history
-- Concurrency per flow, a web UI for runs, and resuming Claude sessions across loop iterations
+- Controlled follow-up creation on top of the optional Beads workflow
+- Versioned datasets, only if an experiment needs more than Git + SQLite
+- Explicit session resumption when a handoff isn't enough

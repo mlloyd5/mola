@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
@@ -16,7 +17,13 @@ func (e *Engine) candidates(ctx context.Context, step *config.Step, state *StepS
 		c := store.Candidate{
 			Index: branch.Index, Selection: step.Parallel.SelectMode(), Winner: branch.Index == state.Winner,
 			Agent: branch.Agent, Harness: a.Harness, Model: a.Model, Output: branch.Output,
+			Patch: branch.Patch, PatchSHA256: branch.PatchSHA256,
 			Error: branch.Error, Score: branch.Score, CostUSD: branch.Cost, Workdir: branch.Workdir,
+		}
+		if x := state.experiment; x != nil {
+			c.Experiment, c.Parent, c.Generation = x.Name, x.Accepted, x.Generation
+			c.PromptSHA256 = branch.promptHash
+			c.AgentSHA256 = agentHash(a, e.Project.Harnesses[a.Harness])
 		}
 		if w := branch.checkout; w != nil {
 			c.Backend, c.Repo, c.Worktree, c.Branch, c.Base = w.Backend, w.Repo, w.Root, w.Branch, w.Base
@@ -38,18 +45,44 @@ func (e *Engine) candidates(ctx context.Context, step *config.Step, state *StepS
 }
 
 func (e *Engine) retireLosers(ctx context.Context, state *StepState, candidates []store.Candidate) {
-	if state.Winner < 0 {
+	if e.Project.Settings.Workspace.ProjectVars {
+		for _, c := range candidates {
+			w := state.Branches[c.Index].checkout
+			if w == nil {
+				continue
+			}
+			summary := fmt.Sprintf("%s:%d:%d", c.RunID, c.Seq, c.Index)
+			if c.Experiment != "" {
+				summary += " " + c.Experiment
+			}
+			if c.Error != "" {
+				summary += " failed"
+			} else if c.Winner {
+				summary += " winner"
+			}
+			if c.Score != nil {
+				summary += fmt.Sprintf(" %g", *c.Score)
+			}
+			if err := w.ProjectSummary(ctx, summary); err != nil {
+				e.Log.Warn("worktrunk variable", "branch", w.Branch, "err", err)
+			}
+		}
+	}
+	if state.Winner < 0 || e.Project.Settings.Workspace.Retention == "all" {
 		return
 	}
 	for _, c := range candidates {
-		if c.Winner || c.State == "" {
+		if c.Winner || c.Error != "" || c.State == "" {
 			continue
 		}
 		if c.State != "clean" {
 			e.Log.Warn("keeping worktree", "path", c.Worktree, "state", c.State)
 			continue
 		}
-		if err := state.Branches[c.Index].checkout.Remove(ctx, c.Head); err != nil {
+		if !e.owned(c.RunID, c) {
+			continue
+		}
+		if err := e.checkRemoval(ctx, c, true); err != nil {
 			e.Log.Warn("remove worktree", "path", c.Worktree, "err", err)
 		}
 	}

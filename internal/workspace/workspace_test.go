@@ -93,6 +93,32 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	checkWorktrunk(t, repo, run)
+}
+
+func TestInstalledWorktrunk(t *testing.T) {
+	if _, err := exec.LookPath("wt"); err != nil {
+		t.Skip("wt not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_CACHE_HOME", home)
+	t.Setenv("XDG_STATE_HOME", home)
+	repo := repository(t)
+	checkWorktrunk(t, repo, t.TempDir())
+	w := Checkout{Backend: Worktrunk, Repo: repo, Branch: "mola/run/a"}
+	if err := w.ProjectSummary(t.Context(), "run:1:0 winner 7"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := command(t.Context(), repo, "wt", "config", "state", "vars", "get", "mola", "--branch", w.Branch)
+	if err != nil || got != "run:1:0 winner 7" {
+		t.Fatal(got, err)
+	}
+}
+
+func checkWorktrunk(t *testing.T, repo, run string) {
+	t.Helper()
 	batch := Batch{Backend: Worktrunk}
 	ctx := t.Context()
 	w, err := batch.Create(ctx, repo, filepath.Join(run, "with space"), "run", "a")

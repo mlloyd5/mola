@@ -286,15 +286,20 @@ steps:
 
 func TestParallelValidation(t *testing.T) {
 	for name, steps := range map[string]string{
-		"step agent":    "a: {agent: dry, parallel: {count: 2, agent: dry, prompt: x}}",
-		"no branches":   "a: {parallel: {agent: dry, prompt: x}}",
-		"no agent":      "a: {parallel: {count: 2, prompt: x}}",
-		"unknown agent": "a: {parallel: {count: 1, agent: nope, prompt: x}}",
-		"no prompt":     "a: {parallel: {count: 1, agent: dry}}",
-		"best no score": "a: {parallel: {count: 1, agent: dry, prompt: x, select: best}}",
-		"judge none":    "a: {parallel: {count: 1, agent: dry, prompt: x, select: judge}}",
-		"bad select":    "a: {parallel: {count: 1, agent: dry, prompt: x, select: max}}",
-		"count < list":  "a: {parallel: {count: 1, branches: [{}, {}], agent: dry, prompt: x}}",
+		"experiment without patch":    "a: {parallel: {agent: dry, prompt: x, count: 2, experiment: demo, verify: 'true', select: best, score: 'echo 1'}}",
+		"experiment without verifier": "a: {parallel: {agent: dry, prompt: x, count: 2, experiment: demo, worktree: true, checkpoint: tracked, select: best, score: 'echo 1'}}",
+		"verify without experiment":   "a: {parallel: {agent: dry, prompt: x, count: 2, verify: 'false'}}",
+		"checkpoint without worktree": "a: {parallel: {agent: dry, prompt: hi, count: 2, checkpoint: tracked}}",
+		"unknown checkpoint":          "a: {parallel: {agent: dry, prompt: hi, count: 2, worktree: true, checkpoint: everything}}",
+		"step agent":                  "a: {agent: dry, parallel: {count: 2, agent: dry, prompt: x}}",
+		"no branches":                 "a: {parallel: {agent: dry, prompt: x}}",
+		"no agent":                    "a: {parallel: {count: 2, prompt: x}}",
+		"unknown agent":               "a: {parallel: {count: 1, agent: nope, prompt: x}}",
+		"no prompt":                   "a: {parallel: {count: 1, agent: dry}}",
+		"best no score":               "a: {parallel: {count: 1, agent: dry, prompt: x, select: best}}",
+		"judge none":                  "a: {parallel: {count: 1, agent: dry, prompt: x, select: judge}}",
+		"bad select":                  "a: {parallel: {count: 1, agent: dry, prompt: x, select: max}}",
+		"count < list":                "a: {parallel: {count: 1, branches: [{}, {}], agent: dry, prompt: x}}",
 	} {
 		dir := t.TempDir()
 		must(t, os.MkdirAll(filepath.Join(dir, "flows"), 0o755))
@@ -321,6 +326,11 @@ steps:
 `)
 	r, steps := runFlow(t, e, fl, nil)
 	wantSucceeded(t, r)
+	fl.Limits.MaxCostUSD = .9
+	over, _ := runFlow(t, e, fl, nil)
+	if over.Status != store.StatusLimit || over.CostUSD != 1 {
+		t.Fatalf("last step overrun: %+v", over)
+	}
 	if r.CostUSD != 1.0 || steps[0].CostUSD != 1.0 {
 		t.Fatalf("want cost 1.0 (3 branches + judge), got run=%v step=%v", r.CostUSD, steps[0].CostUSD)
 	}

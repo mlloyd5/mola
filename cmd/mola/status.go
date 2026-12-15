@@ -1,0 +1,81 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/store"
+)
+
+func cmdStatus(ctx context.Context, st *store.Store, args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	watch := fs.Bool("watch", false, "refresh every second until interrupted")
+	asJSON := fs.Bool("json", false, "print a JSON array per snapshot")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("usage: mola status [-watch] [-json]")
+	}
+	info, err := os.Stdout.Stat()
+	clear := *watch && !*asJSON && err == nil && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
+	for {
+		rows, err := st.Active(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if clear {
+			fmt.Print("\033[H\033[2J")
+		}
+		if *asJSON {
+			err = json.NewEncoder(os.Stdout).Encode(rows)
+		} else {
+			err = printActivity(os.Stdout, rows, time.Now())
+		}
+		if err != nil || !*watch {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func printActivity(out io.Writer, rows []store.Activity, now time.Time) error {
+	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	fmt.Fprintf(w, "Mola  %s  ·  %d unfinished runs\n", now.Format(time.TimeOnly), len(rows))
+	if len(rows) > 0 {
+		fmt.Fprintln(w, "FLOW\tSTATE\tRUN\tSTEP\tKIND\tVISIT\tSTEP TIME\tDONE\tCOST\tELAPSED")
+	}
+	for _, a := range rows {
+		step, elapsed := "-", "-"
+		if a.Seq != 0 {
+			step = fmt.Sprintf("%d:%s", a.Seq, displayName(a.Step))
+			elapsed = now.Sub(a.StepStartedAt).Truncate(time.Second).String()
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%d\t$%.4f\t%s\n", displayName(a.Flow), a.State, a.RunID, step, a.Kind, a.Visit, elapsed, a.Completed, a.CostUSD, now.Sub(a.StartedAt).Truncate(time.Second))
+	}
+	return w.Flush()
+}
+
+// Flow filenames and YAML step IDs need not be safe terminal text.
+func displayName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 32 || (r >= 127 && r < 160) {
+			return '?'
+		}
+		return r
+	}, s)
+}

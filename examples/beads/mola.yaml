@@ -1,0 +1,3 @@
+# Copy this example to a disposable bd project. No API key or model calls.
+agents:
+  planner: {harness: echo}

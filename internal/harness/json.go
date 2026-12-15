@@ -62,6 +62,7 @@ func runJSON(ctx context.Context, req Request, name string, args []string, parse
 
 func readPi(dec *json.Decoder, result *Result) error {
 	var reason, detail string
+	complete := true
 	for {
 		var ev struct {
 			Type, ID string
@@ -69,7 +70,10 @@ func readPi(dec *json.Decoder, result *Result) error {
 			Message  struct {
 				Role, StopReason, ErrorMessage string
 				Content                        json.RawMessage // user and system content can also be strings
-				Usage                          struct{ Cost struct{ Total float64 } }
+				Usage                          struct {
+					Input, Output int64
+					Cost          struct{ Total *float64 }
+				}
 			}
 		}
 		if err := dec.Decode(&ev); err == io.EOF {
@@ -86,7 +90,14 @@ func readPi(dec *json.Decoder, result *Result) error {
 				continue
 			}
 			// Pi can automatically retry an error. Only the final turn decides success.
-			result.CostUSD += m.Usage.Cost.Total
+			result.InputTokens += m.Usage.Input
+			result.OutputTokens += m.Usage.Output
+			if price := m.Usage.Cost.Total; price != nil && *price >= 0 {
+				result.CostUSD += *price
+			} else {
+				complete = false
+			}
+			result.CostKnown = complete
 			reason, detail = m.StopReason, m.ErrorMessage
 			result.Text = ""
 			if reason != "stop" {
@@ -115,12 +126,14 @@ func readPi(dec *json.Decoder, result *Result) error {
 
 func readOpenCode(dec *json.Decoder, result *Result) error {
 	var reason string
+	complete := true
 	for {
 		var ev struct {
 			Type, SessionID string
 			Part            struct {
 				Text, Reason string
-				Cost         float64
+				Cost         *float64
+				Tokens       struct{ Input, Output int64 }
 			}
 			Error json.RawMessage
 		}
@@ -138,7 +151,14 @@ func readOpenCode(dec *json.Decoder, result *Result) error {
 		case "text":
 			result.Text += ev.Part.Text
 		case "step_finish":
-			result.CostUSD += ev.Part.Cost
+			result.InputTokens += ev.Part.Tokens.Input
+			result.OutputTokens += ev.Part.Tokens.Output
+			if price := ev.Part.Cost; price != nil && *price >= 0 {
+				result.CostUSD += *price
+			} else {
+				complete = false
+			}
+			result.CostKnown = complete
 			reason = ev.Part.Reason
 		case "error":
 			return fmt.Errorf("run failed: %s", ev.Error)

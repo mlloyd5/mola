@@ -21,6 +21,7 @@ const (
 // checkout start at the same commit even if HEAD moves during provisioning.
 type Batch struct {
 	Backend string
+	Pinned  *Source // optional baseline for named experiments
 	bases   map[string]string
 }
 
@@ -40,18 +41,25 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if err != nil {
 		return nil, err
 	}
-	if b.bases == nil {
-		b.bases = make(map[string]string)
+	base := b.bases[repo]
+	if b.Pinned != nil {
+		if repo != b.Pinned.Repo || prefix != b.Pinned.Prefix {
+			return nil, fmt.Errorf("experiment requires a common source directory")
+		}
+		base = b.Pinned.Commit
 	}
-	if b.bases[repo] == "" {
-		base, err := command(ctx, repo, Git, "rev-parse", "--verify", "HEAD^{commit}")
+	if base == "" {
+		if b.bases == nil {
+			b.bases = make(map[string]string)
+		}
+		base, err = command(ctx, repo, Git, "rev-parse", "--verify", "HEAD^{commit}")
 		if err != nil {
 			return nil, err
 		}
 		b.bases[repo] = base
 	}
 	w := &Checkout{Backend: b.Backend, Repo: repo, Root: filepath.Join(runDir, "worktrees", name),
-		Branch: "mola/" + runID + "/" + name, Base: b.bases[repo]}
+		Branch: "mola/" + runID + "/" + name, Base: base}
 	w.Dir = filepath.Join(w.Root, prefix)
 	if _, err := os.Lstat(w.Root); !os.IsNotExist(err) {
 		return nil, fmt.Errorf("workspace path unavailable: %s", w.Root)
@@ -92,6 +100,16 @@ func (w *Checkout) head(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("workspace %s no longer on branch %s", w.Root, w.Branch)
 	}
 	return command(ctx, w.Root, Git, "rev-parse", "HEAD")
+}
+
+// ProjectSummary writes a small, non-authoritative label for wt list. Use
+// the recorded branch rather than whichever branch the worker left current.
+func (w *Checkout) ProjectSummary(ctx context.Context, summary string) error {
+	if w.Backend != Worktrunk {
+		return fmt.Errorf("branch variables require Worktrunk")
+	}
+	_, err := command(ctx, w.Repo, "wt", "config", "state", "vars", "set", "mola="+summary, "--branch", w.Branch)
+	return err
 }
 
 // Inspect includes ignored files: even a normal git worktree remove can discard them.

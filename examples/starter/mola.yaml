@@ -35,7 +35,7 @@ agents:
   quick:
     pool: [quick-opus, quick-sonnet, quick-haiku]
     strategy: thompson
-    reward: run
+    reward: winner
     cost_weight: 2                    # each $0.10 spent costs 0.2 reward: prefer cheap arms that still win
   dry:
     harness: echo                     # returns the rendered prompt; no model call

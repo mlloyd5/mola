@@ -27,9 +27,11 @@ type Request struct {
 
 // Result is what the agent produced.
 type Result struct {
-	Text      string
-	CostUSD   float64
-	SessionID string
+	CostKnown                 bool
+	InputTokens, OutputTokens int64
+	Text                      string
+	CostUSD                   float64
+	SessionID                 string
 }
 
 type Harness interface {
@@ -85,10 +87,10 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("claude: %w", err)
 	}
 	var out struct {
-		Result    string  `json:"result"`
-		IsError   bool    `json:"is_error"`
-		CostUSD   float64 `json:"total_cost_usd"`
-		SessionID string  `json:"session_id"`
+		Result    string   `json:"result"`
+		IsError   bool     `json:"is_error"`
+		CostUSD   *float64 `json:"total_cost_usd"`
+		SessionID string   `json:"session_id"`
 	}
 	if jerr := json.Unmarshal([]byte(r.Stdout), &out); jerr != nil {
 		if r.ExitCode != 0 {
@@ -96,7 +98,10 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 		}
 		return Result{}, fmt.Errorf("claude: parse json output: %w", jerr)
 	}
-	res := Result{Text: out.Result, CostUSD: out.CostUSD, SessionID: out.SessionID}
+	res := Result{Text: out.Result, SessionID: out.SessionID}
+	if out.CostUSD != nil && *out.CostUSD >= 0 {
+		res.CostUSD, res.CostKnown = *out.CostUSD, true
+	}
 	if out.IsError || r.ExitCode != 0 {
 		return res, fmt.Errorf("claude reported an error: %s", strings.TrimSpace(out.Result))
 	}
@@ -118,7 +123,11 @@ func (Codex) Run(ctx context.Context, req Request) (Result, error) {
 		args = append(args, "--model", req.Model)
 	}
 	args = append(args, req.Args...)
-	args = append(args, "-") // prompt from stdin
+	// Codex controls analytics separately from custom OTLP exporters.
+	args = append(args, "-c", "analytics.enabled=false", "-c", "feedback.enabled=false",
+		"-c", "otel.exporter=\"none\"", "-c", "otel.trace_exporter=\"none\"",
+		"-c", "otel.metrics_exporter=\"none\"", "-c", "check_for_update_on_startup=false",
+		"-") // prompt from stdin
 	r, err := proc.Run(ctx, proc.Cmd{Name: "codex", Args: args, Dir: req.Workdir, Env: req.Env,
 		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
 	if err != nil {
@@ -167,5 +176,5 @@ func (c Command) Run(ctx context.Context, req Request) (Result, error) {
 type Echo struct{}
 
 func (Echo) Run(_ context.Context, req Request) (Result, error) {
-	return Result{Text: req.Prompt}, nil
+	return Result{Text: req.Prompt, CostKnown: true}, nil
 }

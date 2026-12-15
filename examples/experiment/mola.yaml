@@ -1,0 +1,17 @@
+# Offline: two shell workers compete to increase a tracked counter.
+# No model, provider credentials or network required.
+settings:
+  workspace: {backend: git}
+agents:
+  increment: {harness: add, env: {DELTA: "1"}}
+  double-step: {harness: add, env: {DELTA: "2"}}
+harnesses:
+  add:
+    command:
+      - sh
+      - -ec
+      - |
+        cat
+        n=$(cat value.txt)
+        test "$n" = "${MOLA_BASELINE_SCORE:-0}"
+        echo "$((n + DELTA))" > value.txt

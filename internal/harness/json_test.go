@@ -38,7 +38,7 @@ func TestOpenCodeFinalStep(t *testing.T) {
 	if err := readOpenCode(json.NewDecoder(strings.NewReader(input)), &r); err != nil {
 		t.Fatal(err)
 	}
-	if r != (Result{SessionID: "s", Text: "answer", CostUSD: 0.75}) {
+	if r != (Result{SessionID: "s", Text: "answer", CostUSD: 0.75, CostKnown: true}) {
 		t.Fatalf("result: %+v", r)
 	}
 }

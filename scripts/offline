@@ -1,0 +1,10 @@
+#!/bin/sh
+# Start the entire process tree inside an OS network restriction.
+# No permissive fallback: if the platform cannot enforce it, the command fails.
+set -eu
+test "$#" -gt 0 || { echo 'usage: scripts/offline COMMAND [ARGS...]' >&2; exit 2; }
+case "$(uname -s)" in
+  Darwin) exec /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' "$@" ;;
+  Linux)  exec unshare --user --map-root-user --net -- "$@" ;;
+  *) echo 'unsupported offline platform' >&2; exit 1 ;;
+esac

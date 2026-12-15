@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	mrand "math/rand"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
@@ -36,15 +38,23 @@ type Engine struct {
 
 // StepState is what templates see under .Steps.<id> and .Last.
 type StepState struct {
-	ID     string
-	Output string
-	JSON   any // parsed output when the step has output: json
-	Exit   int
-	Score  float64
-	Visits int
-	Cost   float64
-	Agent  string // concrete agent a prompt step ran (a pool's chosen arm)
+	OutputFile string
+	Judgment   string
+	Scores     []float64
+	Best       float64
+	HasBest    bool
+	Minimize   bool
+	Seq        int
+	ID         string
+	Output     string
+	JSON       any // parsed output when the step has output: json
+	Exit       int
+	Score      float64
+	Visits     int
+	Cost       float64
+	Agent      string // concrete agent a prompt step ran (a pool's chosen arm)
 	// Parallel steps (see parallel.go).
+	experiment    *store.Experiment
 	Branches      []BranchResult
 	Winner        int // -1 if none
 	WinnerWorkdir string
@@ -85,33 +95,47 @@ type stepResult struct {
 }
 
 type runState struct {
-	ctx      *Context
-	noImprov map[string]int // per score step
-	pools    poolRun        // agent pool choices (pool.go)
+	timedOut  atomic.Bool
+	taskClass string
+	denied    atomic.Pointer[string]
+	ctx       *Context
+	noImprov  map[string]int // per score step
+	pools     poolRun        // agent pool choices (pool.go)
 }
 
 // Run executes flow for ev and returns the finished run record.
 func (e *Engine) Run(ctx context.Context, fl *config.Flow, ev event.Event) (*store.Run, error) {
+	return e.run(ctx, fl, ev, "")
+}
+
+func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim) (*store.Run, error) {
+	return e.run(ctx, fl, c.Event, c.Token)
+}
+
+func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token string) (*store.Run, error) {
 	if ev.Data == nil {
 		ev.Data = map[string]any{}
 	}
-	evJSON, _ := json.Marshal(ev.Data)
-	run := &store.Run{ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: string(evJSON),
+	evJSON, err := json.Marshal(ev.Data)
+	if err != nil {
+		return nil, fmt.Errorf("event JSON: %w", err)
+	}
+	run := &store.Run{Profile: store.Profile{TaskClass: fl.TaskClass, Constraints: fl.Constraints, Description: fl.Description, Holdout: fl.Holdout}, ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: string(evJSON),
 		Status: store.StatusRunning, StartedAt: time.Now()}
 	runDir := filepath.Join(e.Project.Settings.StateDir, "runs", run.ID)
-	if err := os.MkdirAll(runDir, 0o755); err != nil {
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(runDir, "event.json"), evJSON, 0o644); err != nil {
+	if err := writeArtifact(filepath.Join(runDir, "event.json"), string(evJSON)); err != nil {
 		return nil, err
 	}
-	if err := e.Store.CreateRun(ctx, run); err != nil {
+	if err := e.Store.StartRun(ctx, run, token); err != nil {
 		return nil, err
 	}
 	log := e.Log.With("flow", fl.Name, "run", run.ID)
 	log.Info("run started", "event", ev.ID)
 
-	rs := &runState{
+	rs := &runState{taskClass: fl.TaskClass,
 		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: ev.Data, EventID: ev.ID,
 			Vars: fl.Vars, Steps: map[string]*StepState{}},
 		noImprov: map[string]int{},
@@ -124,12 +148,47 @@ func (e *Engine) Run(ctx context.Context, fl *config.Flow, ev event.Event) (*sto
 		defer cancel()
 	}
 
-	status, runErr := e.loop(runCtx, fl, rs, run, log)
+	monitorCtx, stopMonitor := context.WithCancel(runCtx)
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		tick := time.NewTicker(store.HeartbeatInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-monitorCtx.Done():
+				return
+			case <-tick.C:
+				if err := e.Store.Heartbeat(monitorCtx, run.ID); err != nil && monitorCtx.Err() == nil {
+					log.Warn("heartbeat", "err", err)
+				}
+			}
+		}
+	}()
+	runErr := e.admit(runCtx, fl, rs.ctx)
+	status := store.StatusFailed
+	if runErr == nil {
+		status, runErr = e.loop(runCtx, fl, rs, run, log)
+	} else if errors.Is(runErr, store.ErrBudget) {
+		status = store.StatusLimit
+	}
+	stopMonitor()
+	<-monitorDone
+	if runCtx.Err() != nil && runErr == nil {
+		status, runErr = store.StatusFailed, runCtx.Err()
+	}
 	if runErr != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		status, runErr = store.StatusLimit, fmt.Errorf("max_duration %s exceeded", fl.Limits.MaxDuration.D())
 	}
+	interrupted := runCtx.Err() != nil || errors.Is(runErr, proc.ErrTimeout) || rs.timedOut.Load()
+	if interrupted && status == store.StatusSucceeded {
+		status, runErr = store.StatusFailed, fmt.Errorf("timed out worker: check effects before retrying")
+	}
 	run.Status = status
-	e.settlePools(ctx, rs, status, log)
+	var rewards map[int64]float64
+	if !interrupted && !fl.Holdout {
+		rewards = e.rewards(rs, status)
+	}
 	if runErr != nil {
 		run.Error = runErr.Error()
 	}
@@ -138,8 +197,11 @@ func (e *Engine) Run(ctx context.Context, fl *config.Flow, ev event.Event) (*sto
 	fin := time.Now()
 	run.FinishedAt = &fin
 	// Record the outcome even if the parent context was cancelled.
-	if err := e.Store.FinishRun(context.WithoutCancel(ctx), run); err != nil {
+	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted); err != nil {
 		return run, err
+	}
+	if status == store.StatusSucceeded && ctx.Err() == nil {
+		e.autoPromote(ctx, fl, rs)
 	}
 	log.Info("run finished", "status", run.Status, "steps", run.Steps, "cost_usd", run.CostUSD, "error", run.Error)
 	return run, nil
@@ -175,12 +237,16 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		}
 		state.Visits++
 		rs.ctx.Iteration++
+		state.Seq = rs.ctx.Iteration
 
 		started := time.Now()
+		if err := e.Store.StartStep(ctx, run.ID, rs.ctx.Iteration, st.ID, st.Kind, state.Visits, started); err != nil {
+			return store.StatusFailed, err
+		}
 		log.Info("step", "step", st.ID, "kind", st.Kind, "visit", state.Visits)
 		res, err := e.exec(ctx, fl, st, rs)
 		rec := &store.StepRecord{RunID: run.ID, Seq: rs.ctx.Iteration, Step: st.ID, Kind: st.Kind, Status: "ok",
-			Next: res.next, Output: res.output, Score: res.score, CostUSD: res.cost, StartedAt: started, FinishedAt: time.Now()}
+			Judgment: state.Judgment, Next: res.next, Output: res.output, Score: res.score, CostUSD: res.cost, StartedAt: started, FinishedAt: time.Now()}
 		if err != nil {
 			rec.Status, rec.Error = "error", err.Error()
 		}
@@ -199,16 +265,41 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 			state.Score = *res.score
 		}
 		rs.ctx.Last = state
-		_ = os.WriteFile(filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.out", rs.ctx.Iteration, st.ID)), []byte(res.output), 0o644)
+		state.OutputFile = filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.out", rs.ctx.Iteration, st.ID))
+		if writeErr := writeArtifact(state.OutputFile, res.output); writeErr != nil {
+			err = errors.Join(err, fmt.Errorf("step output: %w", writeErr))
+			rec.Status, rec.Error = "error", err.Error()
+		}
 		recordCtx := context.WithoutCancel(ctx)
 		candidates := e.candidates(ctx, st, state)
 		if serr := e.Store.AddStep(recordCtx, rec, candidates...); serr != nil {
 			return store.StatusFailed, serr
 		}
+		for i := range candidates {
+			candidates[i].RunID, candidates[i].Seq = run.ID, rec.Seq
+		}
 		// A persistence failure must never discard the only copy of a candidate.
 		e.retireLosers(ctx, state, candidates)
+		if rs.timedOut.Load() && err == nil {
+			return store.StatusFailed, fmt.Errorf("step %s: worker timed out; check effects before retrying", st.ID)
+		}
+		if reason := rs.denied.Load(); reason != nil {
+			return store.StatusLimit, errors.New(*reason)
+		}
+		if lim.MaxObjectiveCost > 0 {
+			b, berr := e.Store.Budget(recordCtx, run.ID)
+			if berr != nil {
+				return store.StatusFailed, berr
+			}
+			if berr = b.Check(); berr != nil {
+				return store.StatusLimit, berr
+			}
+		}
 		if err != nil {
 			return store.StatusFailed, err
+		}
+		if lim.MaxCostUSD > 0 && rs.ctx.Cost > lim.MaxCostUSD {
+			return store.StatusLimit, fmt.Errorf("max_cost_usd %.2f exceeded (spent %.4f) after step %s", lim.MaxCostUSD, rs.ctx.Cost, st.ID)
 		}
 		if res.status != "" {
 			return res.status, fmt.Errorf("step %s: %s", st.ID, res.status)
@@ -290,13 +381,22 @@ func (e *Engine) promptSource(stepID, prompt, promptFile string) (src, name stri
 // arm; parallel branches pass sticky=false to pick independently). It returns
 // the harness result and the name of the concrete agent that ran.
 func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepID, poolOrAgent, promptSrc, promptName, workdirTmpl string, tctx *Context, env []string, timeout time.Duration) (harness.Result, string, error) {
-	agent, agentName, err := e.resolveAgent(ctx, stepID, poolOrAgent, rs, sticky)
+	agent, agentName, selected, err := e.resolveAgent(ctx, stepID, poolOrAgent, rs, sticky)
 	if err != nil {
 		return harness.Result{}, "", err
+	}
+	if selected != nil {
+		selected.branch = tctx.Branch
+		if tctx.Branch != nil {
+			tctx.Branch.pull = selected
+		}
 	}
 	prompt, err := render(promptName, promptSrc, tctx)
 	if err != nil {
 		return harness.Result{}, agentName, err
+	}
+	if tctx.Branch != nil {
+		tctx.Branch.promptHash = digest([]byte(prompt))
 	}
 	wdTmpl := agent.Workdir
 	if workdirTmpl != "" {
@@ -322,8 +422,50 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	}
 	env = append(env[:len(env):len(env)], "MOLA_AGENT="+agentName)
 	env = append(env, agentEnv(agent)...)
+	call := store.Invocation{RunID: tctx.RunID, Seq: tctx.Iteration, Step: stepID, Branch: -1, Agent: agentName, Harness: agent.Harness, Model: agent.Model, PromptHash: digest([]byte(prompt)), AgentHash: agentHash(agent, e.Project.Harnesses[agent.Harness])}
+	if tctx.Branch != nil {
+		call.Branch = tctx.Branch.Index
+	} else if tctx.Candidates != nil {
+		call.Branch = -2
+	}
+	if selected != nil {
+		pool := e.Project.Agents[poolOrAgent]
+		call.PullID, call.RewardMode, call.CostWeight = selected.id, pool.PoolReward(), pool.CostWeight
+		if pool.Reward == config.RewardImprovement || pool.Reward == config.RewardVerified {
+			call.Range = pool.RewardRange
+			if len(call.Range) == 0 {
+				call.Range = []float64{0, 1}
+			}
+		}
+	}
+	if reason := rs.denied.Load(); reason != nil {
+		return harness.Result{}, agentName, errors.New(*reason)
+	}
+	if err = e.Store.StartInvocation(ctx, call); err != nil {
+		if errors.Is(err, store.ErrBudget) {
+			msg := err.Error()
+			rs.denied.Store(&msg)
+		}
+		return harness.Result{}, agentName, err
+	}
 	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Env: env, Timeout: timeout})
-	e.addPoolCost(ctx, rs, poolOrAgent, agentName, r.CostUSD)
+	call.Cost, call.Known, call.Input, call.Output = r.CostUSD, r.CostKnown, r.InputTokens, r.OutputTokens
+	call.Outcome = "ok"
+	switch {
+	case ctx.Err() != nil:
+		call.Outcome = "cancelled"
+	case errors.Is(err, proc.ErrTimeout):
+		call.Outcome = "timeout"
+		rs.timedOut.Store(true)
+	case err != nil:
+		call.Outcome = "error"
+	}
+	if selected != nil {
+		selected.cost, selected.known = call.Cost, call.Known
+	}
+	if saveErr := e.Store.EndInvocation(context.WithoutCancel(ctx), call); saveErr != nil {
+		err = errors.Join(err, saveErr)
+	}
 	return r, agentName, err
 }
 
@@ -352,6 +494,11 @@ func (e *Engine) resolveWorkdir(stepID, wdTmpl string, tctx *Context) (string, e
 }
 
 func (e *Engine) execScore(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {
+	c := rs.ctx
+	objective := c.Steps[st.ID]
+	// During the command and until the next score step, expose this
+	// objective's history. Other objectives remain under .Steps.
+	c.Scores, c.Best, c.HasBest = objective.Scores, objective.Best, objective.HasBest
 	r, err := e.script(ctx, st.ID, st.Score, rs, timeout)
 	res := stepResult{output: r.Stdout, exit: r.ExitCode}
 	if err != nil {
@@ -365,7 +512,6 @@ func (e *Engine) execScore(ctx context.Context, st *config.Step, rs *runState, t
 		return res, fmt.Errorf("step %s: %w", st.ID, err)
 	}
 	res.score = &score
-	c := rs.ctx
 	better := func(a, b float64) bool {
 		if st.Minimize {
 			return a < b
@@ -381,6 +527,7 @@ func (e *Engine) execScore(ctx context.Context, st *config.Step, rs *runState, t
 	} else {
 		rs.noImprov[st.ID]++
 	}
+	objective.Scores, objective.Best, objective.HasBest, objective.Minimize = c.Scores, c.Best, c.HasBest, st.Minimize
 	if st.Goal != "" {
 		op, target, _ := config.ParseGoal(st.Goal)
 		if meets(score, op, target) {
@@ -420,6 +567,16 @@ func (e *Engine) script(ctx context.Context, stepID, cmdTmpl string, rs *runStat
 	return r, nil
 }
 
+// Never follow a pre-existing output symlink or reuse stale evidence.
+func writeArtifact(path, data string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(data)
+	return errors.Join(err, f.Close())
+}
+
 // env exposes run state to scripts and agents.
 func (e *Engine) env(stepID string, rs *runState) []string {
 	c := rs.ctx
@@ -436,9 +593,7 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 		"MOLA_COST_USD=" + strconv.FormatFloat(c.Cost, 'f', -1, 64),
 	}
 	if c.Last != nil {
-		f := filepath.Join(c.RunDir, "last_output")
-		_ = os.WriteFile(f, []byte(c.Last.Output), 0o644)
-		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+f)
+		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+c.Last.OutputFile)
 	}
 	if c.HasBest {
 		env = append(env, "MOLA_BEST_SCORE="+strconv.FormatFloat(c.Best, 'f', -1, 64))
@@ -467,7 +622,7 @@ func meets(v float64, op string, t float64) bool {
 func parseScore(out string) (float64, error) {
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	last := strings.TrimSpace(lines[len(lines)-1])
-	if v, err := strconv.ParseFloat(last, 64); err == nil {
+	if v, err := strconv.ParseFloat(last, 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
 		return v, nil
 	}
 	var obj struct {

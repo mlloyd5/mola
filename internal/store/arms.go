@@ -79,16 +79,21 @@ func (s *Store) SetRunReward(ctx context.Context, runID, pool, arm string, rewar
 // ArmStats summarizes pool's arms, in the order given; arms with no history
 // get zero rows. Arms in the database but not listed are omitted.
 func (s *Store) ArmStats(ctx context.Context, pool string, arms []string) ([]ArmSummary, error) {
+	return s.ArmStatsForClass(ctx, pool, arms, "")
+}
+
+func (s *Store) ArmStatsForClass(ctx context.Context, pool string, arms []string, class string) ([]ArmSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT arm, COUNT(reward), COALESCE(SUM(reward), 0), SUM(running), SUM(cost)
 		FROM (
 			SELECT p.arm, MAX(p.reward) AS reward, SUM(p.cost_usd) AS cost,
 				CASE WHEN MAX(p.reward) IS NULL AND r.status = 'running' THEN 1 ELSE 0 END AS running
-			FROM arm_pulls p LEFT JOIN runs r ON r.id = p.run_id
-			WHERE p.pool = ?
-			GROUP BY p.arm, p.run_id
+			FROM arm_pulls p LEFT JOIN runs r ON r.id = p.run_id LEFT JOIN invocations i ON i.pull_id=p.id
+			LEFT JOIN run_profiles f ON f.run_id=p.run_id
+ WHERE p.pool = ? AND coalesce(f.holdout,0)=0 AND (?='' OR f.task_class=?)
+			GROUP BY p.arm,p.run_id,CASE WHEN i.branch_index>=0 AND i.reward_mode!='run' THEN p.id ELSE 0 END
 		)
-		GROUP BY arm`, pool)
+		GROUP BY arm`, pool, class, class)
 	if err != nil {
 		return nil, err
 	}

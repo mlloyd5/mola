@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -17,7 +16,7 @@ type Cmd struct {
 	Name    string
 	Args    []string
 	Dir     string
-	Env     []string // appended to os.Environ()
+	Env     []string // overrides inherited environment before telemetry opt-outs
 	Stdin   io.Reader
 	Timeout time.Duration
 	Stdout  io.Writer // optional streaming destination instead of buffering Result.Stdout
@@ -43,7 +42,7 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
-	cmd.Env = append(os.Environ(), c.Env...)
+	cmd.Env = childEnv(c.Env)
 	cmd.Stdin = c.Stdin
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {

@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,8 +34,11 @@ type Project struct {
 
 // Settings are project-wide knobs from mola.yaml.
 type Settings struct {
-	Workspace struct {
-		Backend string `yaml:"backend"`
+	MeasurementLock string `yaml:"measurement_lock"`
+	Workspace       struct {
+		Backend     string `yaml:"backend"`
+		Retention   string `yaml:"retention"`
+		ProjectVars bool   `yaml:"project_vars"`
 	} `yaml:"workspace"`
 	StateDir     string   `yaml:"state_dir"`     // default .mola
 	PollInterval Duration `yaml:"poll_interval"` // default poll cadence for triggers without `every`
@@ -52,13 +56,16 @@ type Agent struct {
 	Timeout Duration          `yaml:"timeout"`
 
 	// pool
-	Pool       []string `yaml:"pool"`        // concrete agent names
-	Strategy   string   `yaml:"strategy"`    // thompson (default) | ucb | epsilon | round_robin
-	Epsilon    float64  `yaml:"epsilon"`     // epsilon-greedy exploration rate
-	Sticky     *bool    `yaml:"sticky"`      // default true: one arm per run
-	Reward     string   `yaml:"reward"`      // run (default) | score
-	CostWeight float64  `yaml:"cost_weight"` // reward -= cost_weight * arm cost (USD)
-	MinPulls   int      `yaml:"min_pulls"`   // default 1
+	ByTask          bool      `yaml:"by_task"`
+	Pool            []string  `yaml:"pool"`     // concrete agent names
+	Strategy        string    `yaml:"strategy"` // thompson (default) | ucb | epsilon | round_robin
+	Epsilon         float64   `yaml:"epsilon"`  // epsilon-greedy exploration rate
+	Sticky          *bool     `yaml:"sticky"`   // default true: one arm per run
+	Reward          string    `yaml:"reward"`
+	RewardObjective string    `yaml:"reward_objective"`
+	RewardRange     []float64 `yaml:"reward_range"`
+	CostWeight      float64   `yaml:"cost_weight"` // reward -= cost_weight * arm cost (USD)
+	MinPulls        int       `yaml:"min_pulls"`   // default 1
 }
 
 // HarnessDef declares a custom command harness. The prompt is sent on stdin;
@@ -69,12 +76,32 @@ type HarnessDef struct {
 
 // Limits bound a single run of a flow. Zero means unlimited.
 type Limits struct {
-	MaxSteps    int      `yaml:"max_steps"`
-	MaxCostUSD  float64  `yaml:"max_cost_usd"`
-	MaxDuration Duration `yaml:"max_duration"`
+	ObjectiveGroup   string   `yaml:"objective_group"`
+	ObjectiveFields  []string `yaml:"objective_fields"`
+	MaxObjectiveRuns int      `yaml:"max_objective_runs"`
+	MaxObjectiveCost float64  `yaml:"max_objective_cost_usd"`
+	ReserveUSD       float64  `yaml:"reserve_usd"`
+	MaxSteps         int      `yaml:"max_steps"`
+	MaxCostUSD       float64  `yaml:"max_cost_usd"`
+	MaxDuration      Duration `yaml:"max_duration"`
 }
 
 func (l Limits) merge(def Limits) Limits {
+	if l.ObjectiveGroup == "" {
+		l.ObjectiveGroup = def.ObjectiveGroup
+	}
+	if l.ObjectiveFields == nil {
+		l.ObjectiveFields = def.ObjectiveFields
+	}
+	if l.MaxObjectiveRuns == 0 {
+		l.MaxObjectiveRuns = def.MaxObjectiveRuns
+	}
+	if l.MaxObjectiveCost == 0 {
+		l.MaxObjectiveCost = def.MaxObjectiveCost
+	}
+	if l.ReserveUSD == 0 {
+		l.ReserveUSD = def.ReserveUSD
+	}
 	if l.MaxSteps == 0 {
 		l.MaxSteps = def.MaxSteps
 	}
@@ -101,6 +128,9 @@ type Trigger struct {
 // Flow is a graph of steps started by a trigger. Cycles are allowed; Limits
 // and per-step MaxVisits keep loops bounded.
 type Flow struct {
+	TaskClass   string         `yaml:"task_class"`
+	Constraints []string       `yaml:"constraints"`
+	Holdout     bool           `yaml:"holdout"`
 	Name        string         `yaml:"-"`
 	Path        string         `yaml:"-"`
 	Description string         `yaml:"description"`
@@ -215,11 +245,25 @@ func Load(dir string) (*Project, error) {
 	default:
 		return nil, fmt.Errorf("unknown workspace backend %q (want git or worktrunk)", p.Settings.Workspace.Backend)
 	}
+	switch p.Settings.Workspace.Retention {
+	case "", "keep-dirty", "all":
+	default:
+		return nil, fmt.Errorf("workspace.retention must be keep-dirty or all")
+	}
+	if path := p.Settings.MeasurementLock; path != "" && !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("measurement_lock must be an absolute path")
+	}
+	if p.Settings.Workspace.ProjectVars && p.Settings.Workspace.Backend != workspace.Worktrunk {
+		return nil, fmt.Errorf("workspace.project_vars requires worktrunk")
+	}
 	if p.Settings.StateDir == "" {
 		p.Settings.StateDir = ".mola"
 	}
 	if !filepath.IsAbs(p.Settings.StateDir) {
 		p.Settings.StateDir = filepath.Join(abs, p.Settings.StateDir)
+	}
+	if p.Settings.PollInterval < 0 {
+		return nil, fmt.Errorf("poll_interval must not be negative")
 	}
 	if p.Settings.PollInterval == 0 {
 		p.Settings.PollInterval = Duration(time.Minute)
@@ -278,6 +322,9 @@ func loadFlow(path string) (*Flow, error) {
 		if err := decodeStrict(dec, &st); err != nil {
 			return nil, fmt.Errorf("step %s: %w", id, err)
 		}
+		if id == "" || filepath.Base(id) != id || id == "." || id == ".." {
+			return nil, fmt.Errorf("invalid step id %q", id)
+		}
 		st.ID = id
 		if id == Done || id == Fail {
 			return nil, fmt.Errorf("step id %q is reserved", id)
@@ -323,15 +370,49 @@ func (p *Project) validate() error {
 			return fmt.Errorf("harness %s: command is required", name)
 		}
 	}
+	experiments := make(map[string]string)
 	for _, fl := range p.Flows {
 		if err := p.validateFlow(fl); err != nil {
 			return fmt.Errorf("flow %s: %w", fl.Name, err)
+		}
+		for _, st := range fl.Steps {
+			if st.Parallel == nil || st.Parallel.Experiment == "" {
+				continue
+			}
+			name := st.Parallel.Experiment
+			if owner, ok := experiments[name]; ok {
+				return fmt.Errorf("experiment %q cannot be shared by %s and %s/%s", name, owner, fl.Name, st.ID)
+			}
+			experiments[name] = fl.Name + "/" + st.ID
 		}
 	}
 	return nil
 }
 
 func (p *Project) validateFlow(fl *Flow) error {
+	l := fl.Limits
+	for _, v := range []float64{l.MaxObjectiveCost, l.ReserveUSD, l.MaxCostUSD} {
+		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			return fmt.Errorf("limits must be finite and non-negative")
+		}
+	}
+	if l.ObjectiveGroup != "" && (len(l.ObjectiveFields) == 0 || !experimentName.MatchString(l.ObjectiveGroup)) {
+		return fmt.Errorf("objective_group needs a stable name and objective_fields")
+	}
+	for _, key := range l.ObjectiveFields {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("empty objective key")
+		}
+	}
+	if l.MaxObjectiveRuns < 0 || (len(l.ObjectiveFields) > 0) != (l.MaxObjectiveRuns > 0 || l.MaxObjectiveCost > 0) {
+		return fmt.Errorf("objective_fields require max_objective_runs or max_objective_cost_usd and vice versa")
+	}
+	if (l.MaxObjectiveCost > 0) != (l.ReserveUSD > 0) || l.ReserveUSD > l.MaxObjectiveCost {
+		return fmt.Errorf("max_objective_cost_usd requires a positive reserve_usd within the limit")
+	}
+	if fl.Trigger.Every < 0 {
+		return fmt.Errorf("trigger: every must not be negative")
+	}
 	switch fl.Trigger.Type {
 	case "manual":
 	case "cron":
@@ -386,6 +467,20 @@ func (p *Project) validateFlow(fl *Flow) error {
 			kinds++
 			st.Kind = KindParallel
 		}
+		if fl.TaskClass == "" {
+			names := []string{st.Agent}
+			if pa := st.Parallel; pa != nil {
+				names = append(names, pa.Agent, pa.Judge)
+				for _, b := range pa.Branches {
+					names = append(names, b.Agent)
+				}
+			}
+			for _, name := range names {
+				if p.Agents[name].ByTask {
+					return fmt.Errorf("pool %s: by_task requires task_class", name)
+				}
+			}
+		}
 		if kinds != 1 {
 			return fmt.Errorf("step %s: needs exactly one of agent+prompt, shell, gate, score or parallel", st.ID)
 		}
@@ -397,6 +492,9 @@ func (p *Project) validateFlow(fl *Flow) error {
 		case KindPrompt:
 			if st.Agent == "" {
 				return fmt.Errorf("step %s: prompt steps need an agent", st.ID)
+			}
+			if r := p.Agents[st.Agent].Reward; r == RewardWinner || DecisionReward(r) {
+				return fmt.Errorf("step %s: %s reward requires a competition", st.ID, r)
 			}
 			if _, ok := p.Agents[st.Agent]; !ok {
 				return fmt.Errorf("step %s: unknown agent %q", st.ID, st.Agent)
@@ -413,6 +511,9 @@ func (p *Project) validateFlow(fl *Flow) error {
 		case KindShell:
 			err = edge(st, "next", st.Next, false)
 		case KindParallel:
+			if fl.Holdout && st.Parallel.Experiment != "" {
+				return fmt.Errorf("step %s: holdout flows cannot advance experiments", st.ID)
+			}
 			if err = p.validateParallel(st); err == nil {
 				err = edge(st, "next", st.Next, false)
 			}

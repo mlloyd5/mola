@@ -44,6 +44,14 @@ func TestWorkspaceBackend(t *testing.T) {
 	}
 }
 
+func TestDuplicateExperiment(t *testing.T) {
+	const step = `{parallel: {experiment: shared, count: 1, agent: a, prompt: test, worktree: true, checkpoint: tracked, select: best, score: echo 1, verify: 'true'}}`
+	_, err := load(t, "steps:\n  first: "+step+"\n  second: "+step+"\n")
+	if err == nil || !strings.Contains(err.Error(), "cannot be shared") {
+		t.Fatalf("expected duplicate experiment error, got %v", err)
+	}
+}
+
 func TestValidationErrors(t *testing.T) {
 	cases := map[string]string{
 		"steps:\n  a: {shell: 'true', next: nope}\n":                           "unknown step",

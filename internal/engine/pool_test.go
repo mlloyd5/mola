@@ -146,16 +146,18 @@ steps:
 	if len(ps) != 1 || ps[0].Reward == nil || *ps[0].Reward != 0.7 {
 		t.Fatalf("pulls %+v", ps)
 	}
-	// Cost attribution (echo is free, so feed a cost directly).
-	rs := &runState{ctx: &Context{RunID: "r2", Flow: "f", Steps: map[string]*StepState{}}}
-	_, arm, err := e.resolveAgent(context.Background(), "x", "p", rs, true)
-	must(t, err)
-	e.addPoolCost(context.Background(), rs, "p", arm, 0.1)
-	rs.ctx.HasBest, rs.ctx.Best = true, 1.5 // clamps to 1
-	e.settlePools(context.Background(), rs, store.StatusSucceeded, e.Log)
-	ps = pulls(t, e, "r2")
-	if len(ps) != 1 || ps[0].CostUSD != 0.1 || ps[0].Reward == nil || *ps[0].Reward != 0.8 {
-		t.Fatalf("pulls %+v reward %v", ps, *ps[0].Reward)
+	// Exercise a real prompt through a stub that reports a non-zero cost.
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ncat >/dev/null\necho '{\"result\":\"ok\",\"total_cost_usd\":0.1}'\n"), 0700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for _, arm := range []string{"a", "b"} {
+		e.Project.Agents[arm] = config.Agent{Harness: "claude-code"}
+	}
+	fl.Step("s").Score = "echo 1.5"
+	r, _ = runFlow(t, e, fl, nil)
+	ps = pulls(t, e, r.ID)
+	if len(ps) != 1 || ps[0].CostUSD != .1 || ps[0].Reward == nil || *ps[0].Reward != .8 {
+		t.Fatalf("pulls %+v", ps)
 	}
 }
 

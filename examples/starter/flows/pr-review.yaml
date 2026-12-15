@@ -1,31 +1,22 @@
-description: Review PRs when they change; fix blocking issues, re-review (loop)
+description: Review changed PRs and save validated local reports for human approval
 trigger:
   type: github_pr
   repos: [mlloyd5/mola]
   state: open
   every: 2m
 limits:
-  max_steps: 12
+  max_steps: 2
   max_cost_usd: 8
+  objective_fields: [repo, number]
+  max_objective_runs: 5
+  max_objective_cost_usd: 24
+  reserve_usd: 8
 steps:
   review:
     agent: reviewer
     prompt_file: prompts/review.md.tmpl
     output: json
-    next: blocking
-  blocking:
-    gate: test "{{ .Steps.review.JSON.blocking }}" = true    # exit 0 → then
-    then: fix
-    else: report
-  fix:
-    agent: fixer
-    workdir: ~/repositories/{{ base .Event.repo }}
-    prompt_file: prompts/fix.md.tmpl
-    max_visits: 3          # at most 3 fix attempts, then the run stops as "limit"
-    next: review           # loop back and re-review
+    next: report
   report:
-    # Writes the review locally. Swap in the gh line to post it on the PR.
-    shell: |
-      mkdir -p reviews
-      cp "$MOLA_LAST_OUTPUT_FILE" reviews/{{ base .Event.repo }}-{{ .Event.number }}.json
-      # gh pr comment {{ .Event.number }} --repo {{ .Event.repo }} --body {{ quote .Steps.review.JSON.summary }}
+    # The immediately preceding output is the review, not a gate result.
+    shell: sh scripts/save_review.sh

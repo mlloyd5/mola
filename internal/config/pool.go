@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/mlloyd5/mola/internal/bandit"
@@ -9,9 +10,18 @@ import (
 
 // Pool reward modes.
 const (
-	RewardRun   = "run"   // 1 if the run succeeded, else 0
-	RewardScore = "score" // the run's best score, clamped to [0,1]
+	RewardRun         = "run" // 1 if the run succeeded, else 0
+	RewardScore       = "score"
+	RewardWinner      = "winner"
+	RewardPromoted    = "promoted"
+	RewardImprovement = "improvement"
+	RewardVerified    = "verified"
 )
+
+// DecisionReward needs an accepted, independently verified candidate.
+func DecisionReward(r string) bool {
+	return r == RewardPromoted || r == RewardImprovement || r == RewardVerified
+}
 
 // IsPool reports whether the agent is a pool of other agents.
 func (a Agent) IsPool() bool { return len(a.Pool) > 0 }
@@ -64,13 +74,24 @@ func (p *Project) validatePool(name string, a Agent) error {
 	if !slices.Contains(bandit.Strategies, a.PoolStrategy()) {
 		return fmt.Errorf("agent %s: unknown strategy %q (want one of %v)", name, a.Strategy, bandit.Strategies)
 	}
-	if r := a.PoolReward(); r != RewardRun && r != RewardScore {
-		return fmt.Errorf("agent %s: unknown reward %q (want run or score)", name, a.Reward)
+	if r := a.PoolReward(); r != RewardRun && r != RewardScore && r != RewardWinner && !DecisionReward(r) {
+		return fmt.Errorf("agent %s: unknown reward %q (want run, score, winner, promoted, verified or improvement)", name, a.Reward)
 	}
-	if a.Epsilon < 0 || a.Epsilon > 1 {
+	if a.RewardObjective != "" && a.Reward != RewardScore {
+		return fmt.Errorf("agent %s: reward_objective requires reward: score", name)
+	}
+	if len(a.RewardRange) > 0 {
+		if a.Reward != RewardScore && a.Reward != RewardImprovement && a.Reward != RewardVerified {
+			return fmt.Errorf("agent %s: reward_range requires a numeric reward", name)
+		}
+		if r := a.RewardRange; len(r) > 0 && (len(r) != 2 || !(r[0] < r[1]) || math.IsInf(r[1]-r[0], 0)) {
+			return fmt.Errorf("agent %s: reward_range requires two finite ascending bounds", name)
+		}
+	}
+	if math.IsNaN(a.Epsilon) || a.Epsilon < 0 || a.Epsilon > 1 {
 		return fmt.Errorf("agent %s: epsilon must be in [0,1]", name)
 	}
-	if a.CostWeight < 0 || a.MinPulls < 0 {
+	if math.IsNaN(a.CostWeight) || math.IsInf(a.CostWeight, 0) || a.CostWeight < 0 || a.MinPulls < 0 {
 		return fmt.Errorf("agent %s: cost_weight and min_pulls must not be negative", name)
 	}
 	return nil
@@ -78,7 +99,7 @@ func (p *Project) validatePool(name string, a Agent) error {
 
 // checkNotPool rejects pool-only keys on a concrete agent.
 func (a Agent) checkNotPool(name string) error {
-	if a.Strategy != "" || a.Epsilon != 0 || a.Sticky != nil || a.Reward != "" || a.CostWeight != 0 || a.MinPulls != 0 {
+	if a.ByTask || a.Strategy != "" || a.Epsilon != 0 || a.Sticky != nil || a.RewardObjective != "" || a.RewardRange != nil || a.Reward != "" || a.CostWeight != 0 || a.MinPulls != 0 {
 		return fmt.Errorf("agent %s: strategy, epsilon, sticky, reward, cost_weight and min_pulls only apply to pools", name)
 	}
 	return nil

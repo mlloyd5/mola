@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -24,7 +25,15 @@ const (
 
 type Store struct{ db *sql.DB }
 
+type Profile struct {
+	Description string   `json:"description,omitempty"`
+	TaskClass   string   `json:"task_class,omitempty"`
+	Constraints []string `json:"constraints,omitempty"`
+	Holdout     bool     `json:"holdout"`
+}
+
 type Run struct {
+	Profile    Profile
 	ID         string
 	Flow       string
 	EventID    string
@@ -38,6 +47,7 @@ type Run struct {
 }
 
 type StepRecord struct {
+	Judgment   string
 	RunID      string
 	Seq        int
 	Step       string
@@ -64,6 +74,10 @@ CREATE TABLE IF NOT EXISTS seen (
 	seen_at TEXT NOT NULL,
 	PRIMARY KEY (flow, event_id)
 );
+CREATE TABLE IF NOT EXISTS run_profiles(
+ run_id TEXT PRIMARY KEY, description TEXT NOT NULL,task_class TEXT NOT NULL,
+ constraints_json TEXT NOT NULL, holdout INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS runs (
 	id TEXT PRIMARY KEY,
 	flow TEXT NOT NULL,
@@ -77,6 +91,7 @@ CREATE TABLE IF NOT EXISTS runs (
 	finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_flow ON runs(flow, started_at);
+CREATE TABLE IF NOT EXISTS judgments(run_id TEXT NOT NULL,seq INTEGER NOT NULL,output TEXT NOT NULL,PRIMARY KEY(run_id,seq));
 CREATE TABLE IF NOT EXISTS steps (
 	run_id TEXT NOT NULL,
 	seq INTEGER NOT NULL,
@@ -96,15 +111,26 @@ CREATE TABLE IF NOT EXISTS steps (
 
 // Open opens (and creates) the database at path.
 func Open(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
+	}
+	// SQLite otherwise creates new files as 0666 minus the user umask.
+	if path != ":memory:" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+		if err == nil {
+			if err = f.Close(); err != nil {
+				return nil, err
+			}
+		} else if !os.IsExist(err) {
+			return nil, err
+		}
 	}
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + candidateSchema); err != nil {
+	if _, err := db.Exec(schema + candidateSchema + activitySchema + experimentSchema + inboxSchema + invocationSchema + budgetSchema + reviewSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -148,15 +174,83 @@ func (s *Store) MarkSeen(ctx context.Context, flow, eventID string) (bool, error
 }
 
 func (s *Store) CreateRun(ctx context.Context, r *Run) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO runs(id, flow, event_id, event, status, started_at) VALUES(?,?,?,?,?,?)`,
+	return s.StartRun(ctx, r, "")
+}
+
+func (s *Store) StartRun(ctx context.Context, r *Run, token string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if token != "" {
+		res, err := tx.ExecContext(ctx, `UPDATE inbox SET state='running',run_id=?,deadline=? WHERE token=? AND flow=? AND event_id=? AND state='claimed' AND deadline>?`, r.ID, time.Now().Add(lease).Unix(), token, r.Flow, r.EventID, time.Now().Unix())
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return errors.New("delivery lease lost before start")
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO runs(id, flow, event_id, event, status, started_at) VALUES(?,?,?,?,?,?)`,
 		r.ID, r.Flow, r.EventID, r.Event, r.Status, r.StartedAt.UTC().Format(ts))
-	return err
+	if err != nil {
+		return err
+	}
+	constraints, err := json.Marshal(r.Profile.Constraints)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO run_profiles VALUES(?,?,?,?,?)", r.ID, r.Profile.Description, r.Profile.TaskClass, string(constraints), r.Profile.Holdout)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) FinishRun(ctx context.Context, r *Run) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE runs SET status = ?, error = ?, cost_usd = ?, steps = ?, finished_at = ? WHERE id = ?`,
-		r.Status, r.Error, r.CostUSD, r.Steps, r.FinishedAt.UTC().Format(ts), r.ID)
-	return err
+	return s.Finalize(ctx, r, nil, false)
+}
+
+// Finalize commits status, settlement and delivery outcome together.
+func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64, interrupted bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,error=?,cost_usd=?,steps=?,finished_at=? WHERE id=? AND status='running'
+ AND NOT EXISTS(SELECT 1 FROM inbox WHERE run_id=? AND state='review')`,
+		r.Status, r.Error, r.CostUSD, r.Steps, r.FinishedAt.UTC().Format(ts), r.ID, r.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errors.New("run is no longer active")
+	}
+	for id, reward := range rewards {
+		res, err = tx.ExecContext(ctx, "UPDATE arm_pulls SET reward=? WHERE id=? AND run_id=? AND reward IS NULL", reward, id, r.ID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return fmt.Errorf("invalid pull %d", id)
+		}
+	}
+	outcome := "done"
+	if interrupted {
+		outcome = "review"
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE inbox SET state=?,deadline=0,token='' WHERE run_id=? AND state='running'", outcome, r.ID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AddStep commits a step and all its candidate evidence together.
@@ -171,6 +265,15 @@ func (s *Store) AddStep(ctx context.Context, st *StepRecord, candidates ...Candi
 		st.RunID, st.Seq, st.Step, st.Kind, st.Status, st.Next, st.Output, st.Score, st.CostUSD, st.Error,
 		st.StartedAt.UTC().Format(ts), st.FinishedAt.UTC().Format(ts))
 	if err != nil {
+		return err
+	}
+	if st.Judgment != "" {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO judgments VALUES(?,?,?)", st.RunID, st.Seq, st.Judgment); err != nil {
+			return err
+		}
+	}
+	// Keep the live counters consistent with completed step evidence.
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET steps=?,cost_usd=cost_usd+? WHERE id=? AND status='running'`, st.Seq, st.CostUSD, st.RunID); err != nil {
 		return err
 	}
 	if err := insertCandidates(ctx, tx, st, candidates); err != nil {
@@ -208,7 +311,7 @@ func (s *Store) ListRuns(ctx context.Context, flow string, limit int) ([]Run, er
 // LookupRun resolves a full id or unique prefix without loading step outputs.
 func (s *Store) LookupRun(ctx context.Context, id string) (*Run, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, flow, event_id, event, status, error, cost_usd, steps, started_at, finished_at
-		FROM runs WHERE id LIKE ? || '%' LIMIT 2`, id)
+		FROM runs WHERE substr(id,1,length(?))=? LIMIT 2`, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +334,20 @@ func (s *Store) LookupRun(ctx context.Context, id string) (*Run, error) {
 	case 2:
 		return nil, fmt.Errorf("run id %q is ambiguous", id)
 	}
-	return runs[0], nil
+	r := runs[0]
+	var constraints string
+	err = s.db.QueryRowContext(ctx, "SELECT description,task_class,constraints_json,holdout FROM run_profiles WHERE run_id=?", r.ID).
+		Scan(&r.Profile.Description, &r.Profile.TaskClass, &constraints, &r.Profile.Holdout)
+	if err == sql.ErrNoRows {
+		return r, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal([]byte(constraints), &r.Profile.Constraints); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // GetRun returns a run (by full id or unique prefix) and its steps.
@@ -240,7 +356,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (*Run, []StepRecord, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	srows, err := s.db.QueryContext(ctx, `SELECT run_id, seq, step, kind, status, next, output, score, cost_usd, error, started_at, finished_at
+	srows, err := s.db.QueryContext(ctx, `SELECT run_id, seq, step, kind, status, next, output, score, cost_usd, error, started_at, finished_at,coalesce((SELECT output FROM judgments j WHERE j.run_id=steps.run_id AND j.seq=steps.seq),'')
 		FROM steps WHERE run_id = ? ORDER BY seq`, r.ID)
 	if err != nil {
 		return nil, nil, err
@@ -251,7 +367,7 @@ func (s *Store) GetRun(ctx context.Context, id string) (*Run, []StepRecord, erro
 		var st StepRecord
 		var score sql.NullFloat64
 		var start, fin string
-		if err := srows.Scan(&st.RunID, &st.Seq, &st.Step, &st.Kind, &st.Status, &st.Next, &st.Output, &score, &st.CostUSD, &st.Error, &start, &fin); err != nil {
+		if err := srows.Scan(&st.RunID, &st.Seq, &st.Step, &st.Kind, &st.Status, &st.Next, &st.Output, &score, &st.CostUSD, &st.Error, &start, &fin, &st.Judgment); err != nil {
 			return nil, nil, err
 		}
 		if score.Valid {

@@ -1,0 +1,12 @@
+description: Improve a counter from the accepted checkpoint (offline)
+steps:
+  attempt:
+    parallel:
+      experiment: counter
+      worktree: true
+      checkpoint: tracked
+      branches: [{agent: increment}, {agent: double-step}]
+      prompt: 'Improve {{ .Branch.Experiment }} from {{ default "the seed" .Branch.Parent }}.'
+      select: best
+      score: cat value.txt
+      verify: 'test "$(cat value.txt)" -gt 0'

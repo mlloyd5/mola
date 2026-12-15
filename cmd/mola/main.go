@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -40,10 +41,23 @@ Commands:
     -pin pool=agent      force a configured pool member for this run (repeatable)
   poll <flow>            poll the flow's trigger once and run new events
   serve                  poll all triggered flows forever
+  ui                     interactive local mission control
+  status [-watch] [-json] show active runs, current steps and elapsed time
   runs [-flow f] [-n N]  list recent runs
   show <run-id>          show a run and its steps (id prefix ok)
+  experiments            list named experiments and accepted baselines as JSON
+  experiments -name NAME show one experiment's candidates across runs
   experiments <run-id>   print parallel candidates as JSON (id prefix ok)
-  arms [pool]            show agent pool (bandit) statistics
+  reconcile <full-run-id> mark a confirmed stopped, stale manual run failed
+  cleanup <run-id> [--apply]  preview or remove eligible clean losing checkouts
+  handoff <run-id>       portable event with baselines, attempts and budget (JSON)
+  calls <run-id>         agent timings, costs, usage and outcomes (JSON)
+  inbox                  pending deliveries and interrupted runs (JSON)
+  inbox <ack|retry> ID    reconcile a reviewed delivery after stopping its worker
+  rollback NAME TARGET   re-verify and restore a prior attempt ID or seed
+  experiments -history NAME  list baseline changes and repeated measurements
+  promote <run-id> <seq> verify and accept the winning patch for a step visit
+  arms [-class NAME] [pool] show agent pool (bandit) statistics
 
 The project dir defaults to $MOLA_DIR or the current directory.
 `
@@ -136,6 +150,58 @@ func run(args []string) error {
 			return nil
 		}
 		return err
+	case "reconcile":
+		if len(cargs) != 1 {
+			return fmt.Errorf("usage: mola reconcile <full-run-id>")
+		}
+		return st.ReconcileManual(ctx, cargs[0])
+	case "cleanup":
+		if len(cargs) != 1 && !(len(cargs) == 2 && cargs[1] == "--apply") {
+			return fmt.Errorf("usage: mola cleanup <run-id> [--apply]")
+		}
+		results, err := eng.Cleanup(ctx, cargs[0], len(cargs) == 2)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(results)
+	case "handoff":
+		if len(cargs) != 1 {
+			return fmt.Errorf("usage: mola handoff <run-id>")
+		}
+		return writeHandoff(ctx, eng, cargs[0], os.Stdout)
+	case "calls":
+		if len(cargs) != 1 {
+			return fmt.Errorf("usage: mola calls <run-id>")
+		}
+		run, err := st.LookupRun(ctx, cargs[0])
+		if err != nil {
+			return err
+		}
+		calls, err := st.Invocations(ctx, run.ID)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(calls)
+	case "inbox":
+		if len(cargs) == 0 {
+			items, err := st.Inbox(ctx)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(items)
+		}
+		if len(cargs) != 2 {
+			return fmt.Errorf("usage: mola inbox [ack|retry ID]")
+		}
+		id, err := strconv.ParseInt(cargs[1], 10, 64)
+		if err != nil {
+			return err
+		}
+		return st.Resolve(ctx, id, cargs[0])
+	case "ui":
+		return cmdUI(ctx, eng, cargs)
+	case "status":
+		return cmdStatus(ctx, st, cargs)
 	case "runs":
 		fs := flag.NewFlagSet("runs", flag.ContinueOnError)
 		flow := fs.String("flow", "", "filter by flow")
@@ -160,20 +226,50 @@ func run(args []string) error {
 		}
 		return cmdShow(ctx, st, cargs[0])
 	case "experiments":
-		if len(cargs) != 1 {
-			return fmt.Errorf("usage: mola experiments <run-id>")
+		var data any
+		switch {
+		case len(cargs) == 0:
+			data, err = st.Experiments(ctx)
+		case len(cargs) == 2 && cargs[0] == "-history":
+			data, err = st.History(ctx, cargs[1])
+		case len(cargs) == 2 && cargs[0] == "-name":
+			if _, err = st.Experiment(ctx, cargs[1]); err == nil {
+				data, err = st.ExperimentCandidates(ctx, cargs[1])
+			}
+		case len(cargs) == 1 && !strings.HasPrefix(cargs[0], "-"):
+			r, lookupErr := st.LookupRun(ctx, cargs[0])
+			if lookupErr != nil {
+				return lookupErr
+			}
+			data, err = st.RunCandidates(ctx, r.ID)
+		default:
+			return fmt.Errorf("usage: mola experiments [<run-id> | -name NAME]")
 		}
-		r, err := st.LookupRun(ctx, cargs[0])
-		if err != nil {
-			return err
-		}
-		candidates, err := st.RunCandidates(ctx, r.ID)
 		if err != nil {
 			return err
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		return enc.Encode(candidates)
+		return enc.Encode(data)
+	case "rollback":
+		if len(cargs) != 2 {
+			return fmt.Errorf("usage: mola rollback NAME <attempt-id|seed>")
+		}
+		return eng.Rollback(ctx, cargs[0], cargs[1])
+	case "promote":
+		if len(cargs) != 2 {
+			return fmt.Errorf("usage: mola promote <run-id> <seq>")
+		}
+		seq, err := strconv.Atoi(cargs[1])
+		if err != nil || seq < 1 {
+			return fmt.Errorf("expected positive step sequence number")
+		}
+		c, err := eng.Promote(ctx, cargs[0], seq)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("accepted %s for %s (score %g)\n", c.Attempt, c.Experiment, *c.Score)
+		return nil
 	case "arms":
 		return cmdArms(ctx, eng, cargs)
 	}
@@ -242,6 +338,9 @@ func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {
 			return fmt.Errorf("event must be a JSON object: %w", err)
 		}
 	}
+	if ev.Data == nil {
+		return fmt.Errorf("event must be a JSON object")
+	}
 	for _, kv := range sets {
 		k, v, ok := strings.Cut(kv, "=")
 		if !ok {
@@ -270,6 +369,9 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 	}
 	fmt.Printf("run      %s\nflow     %s\nstatus   %s\nsteps    %d\ncost     $%.4f\nevent    %s\nstarted  %s\n",
 		r.ID, r.Flow, r.Status, r.Steps, r.CostUSD, r.EventID, r.StartedAt.Local().Format(time.DateTime))
+	if r.Profile.TaskClass != "" || r.Profile.Holdout {
+		fmt.Printf("class    %s (holdout=%t)\n", displayName(r.Profile.TaskClass), r.Profile.Holdout)
+	}
 	if r.FinishedAt != nil {
 		fmt.Printf("took     %s\n", r.FinishedAt.Sub(r.StartedAt).Round(time.Millisecond))
 	}
@@ -293,6 +395,9 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		if s.Error != "" {
 			fmt.Printf("error: %s\n", s.Error)
 		}
+		if s.Judgment != "" {
+			fmt.Println("judge: " + displayName(truncate(s.Judgment, 2000)))
+		}
 		if out := strings.TrimSpace(s.Output); out != "" {
 			fmt.Println(indent(truncate(out, 4000)))
 		}
@@ -301,6 +406,15 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 }
 
 func cmdArms(ctx context.Context, eng *engine.Engine, args []string) error {
+	fs := flag.NewFlagSet("arms", flag.ContinueOnError)
+	class := fs.String("class", "", "filter task class")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	args = fs.Args()
+	if len(args) > 1 {
+		return fmt.Errorf("usage: mola arms [-class NAME] [pool]")
+	}
 	var pools []string
 	for name, a := range eng.Project.Agents {
 		if a.IsPool() && (len(args) == 0 || args[0] == name) {
@@ -314,7 +428,7 @@ func cmdArms(ctx context.Context, eng *engine.Engine, args []string) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "POOL\tSTRATEGY\tARM\tPULLS\tPENDING\tMEAN\tPOSTERIOR\tCOST")
 	for _, name := range pools {
-		stats, sums, err := eng.PoolStats(ctx, name)
+		stats, sums, err := eng.PoolStatsForClass(ctx, name, *class)
 		if err != nil {
 			return err
 		}

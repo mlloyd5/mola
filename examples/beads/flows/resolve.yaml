@@ -1,0 +1,4 @@
+description: Manually release or complete a previously claimed issue
+steps:
+  resolve:
+    shell: sh scripts/beads.sh resolve

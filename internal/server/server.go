@@ -22,40 +22,40 @@ type Server struct {
 // PollOnce polls fl's trigger once and runs every new event, in order.
 func (s *Server) PollOnce(ctx context.Context, fl *config.Flow, p trigger.Poller) ([]*store.Run, error) {
 	st := s.Engine.Store
+	// Drain saved work even if today's trigger is unavailable.
+	var runs []*store.Run
+	drain := func() error {
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			claim, err := st.Claim(ctx, fl.Name)
+			if err != nil || claim == nil {
+				return err
+			}
+			r, err := s.Engine.RunClaim(ctx, fl, claim)
+			if err != nil {
+				return err
+			}
+			runs = append(runs, r)
+		}
+	}
+	if err := drain(); err != nil {
+		return runs, err
+	}
 	cursor, err := st.Cursor(ctx, fl.Name)
 	if err != nil {
-		return nil, err
+		return runs, err
 	}
 	evs, next, err := p.Poll(ctx, cursor)
 	if err != nil {
-		return nil, err
+		return runs, err
 	}
-	// Mark events seen and advance the cursor before running, so a crash or a
-	// long run never fires the same event twice.
-	var fresh = evs[:0]
-	for _, ev := range evs {
-		isNew, err := st.MarkSeen(ctx, fl.Name, ev.ID)
-		if err != nil {
-			return nil, err
-		}
-		if isNew {
-			fresh = append(fresh, ev)
-		}
+	if err = st.Enqueue(ctx, fl.Name, cursor, next, evs); err != nil {
+		return runs, err
 	}
-	if next != cursor {
-		if err := st.SetCursor(ctx, fl.Name, next); err != nil {
-			return nil, err
-		}
-	}
-	var runs []*store.Run
-	for _, ev := range fresh {
-		r, err := s.Engine.Run(ctx, fl, ev)
-		if err != nil {
-			return runs, err
-		}
-		runs = append(runs, r)
-	}
-	return runs, nil
+	err = drain()
+	return runs, err
 }
 
 // Serve polls all triggered flows until ctx is cancelled. Each flow runs its
