@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mlloyd5/mola/internal/secret"
@@ -209,7 +210,13 @@ func (s *Store) StartRun(ctx context.Context, r *Run, token string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO run_profiles VALUES(?,?,?,?,?)", r.ID, s.Secrets.Redact(r.Profile.Description), r.Profile.TaskClass, s.Secrets.RedactJSON(string(constraints)), r.Profile.Holdout)
+	saved := s.Secrets.RedactJSON(string(constraints))
+	// A whole-array credential becomes a marker. Keep the []string contract
+	// used by LookupRun and handoffs.
+	if strings.HasPrefix(saved, `"`) {
+		saved = "[" + saved + "]"
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO run_profiles VALUES(?,?,?,?,?)", r.ID, s.Secrets.Redact(r.Profile.Description), r.Profile.TaskClass, saved, r.Profile.Holdout)
 	if err != nil {
 		return err
 	}
@@ -268,13 +275,13 @@ func (s *Store) AddStep(ctx context.Context, st *StepRecord, candidates ...Candi
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO steps(run_id, seq, step, kind, status, next, output, score, cost_usd, error, started_at, finished_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		st.RunID, st.Seq, st.Step, st.Kind, st.Status, st.Next, s.Secrets.Redact(st.Output), st.Score, st.CostUSD, s.Secrets.Redact(st.Error),
+		st.RunID, st.Seq, st.Step, st.Kind, st.Status, st.Next, s.Secrets.RedactJSON(st.Output), st.Score, st.CostUSD, s.Secrets.Redact(st.Error),
 		st.StartedAt.UTC().Format(ts), st.FinishedAt.UTC().Format(ts))
 	if err != nil {
 		return err
 	}
 	if st.Judgment != "" {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO judgments VALUES(?,?,?)", st.RunID, st.Seq, s.Secrets.Redact(st.Judgment)); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO judgments VALUES(?,?,?)", st.RunID, st.Seq, s.Secrets.RedactJSON(st.Judgment)); err != nil {
 			return err
 		}
 	}

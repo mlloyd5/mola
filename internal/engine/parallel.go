@@ -242,7 +242,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 		r.Agent, info.Agent = agent, agent
 	}
 	outFile := filepath.Join(c.RunDir, fmt.Sprintf("%03d-%s-b%d.out", c.Iteration, st.ID, i))
-	if writeErr := writeArtifact(outFile, e.Store.Secrets.Redact(hr.Text)); writeErr != nil {
+	if writeErr := writeArtifact(outFile, e.Store.Secrets.RedactJSON(hr.Text)); writeErr != nil {
 		r.Error = fmt.Sprintf("branch output: %v", writeErr)
 		return
 	}

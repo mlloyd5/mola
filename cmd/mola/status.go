@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -15,7 +14,7 @@ import (
 )
 
 func cmdStatus(ctx context.Context, st *store.Store, args []string) error {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs := newFlags("status")
 	watch := fs.Bool("watch", false, "refresh every second until interrupted")
 	asJSON := fs.Bool("json", false, "print a JSON array per snapshot")
 	if err := fs.Parse(args); err != nil {

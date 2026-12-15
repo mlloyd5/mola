@@ -57,12 +57,14 @@ New database and artifact files are created owner-only. Mola doesn't change perm
 
 ### Secrets in saved data
 
-Before saving, Mola replaces likely credentials with a marker such as `[REDACTED:github-token]`. This covers event payloads, step and branch outputs, judge replies and errors in SQLite, `event.json` and `.out` files, and log lines. It looks for:
+Before saving, Mola replaces likely credentials with a marker such as `[REDACTED:github-token]`. This covers event payloads, step and branch outputs, judge replies and errors in SQLite, `event.json` and `.out` files, and log lines. Mola also redacts CLI and dashboard errors, including failed trigger and verification output. It looks for:
 
-- Values of at least 12 characters from environment variables or `agents.*.env` entries whose names look secret (`*_TOKEN`, `*_PASSWORD`, `*_API_KEY` and similar), plus passwords inside connection URLs such as `DATABASE_URL`.
-- Private keys, JWTs and the key formats of common providers (GitHub, GitLab, AWS, Google, Slack, Stripe, OpenAI, Anthropic, npm, PyPI, Hugging Face).
+- Values of at least 12 characters from environment variables or `agents.*.env` entries whose names look secret (`*_TOKEN`, `*_PASSWORD`, `*_API_KEY` and similar), including URLs used as credentials and webhook URLs. A bare address with no path, query or login, such as `https://registry.npmjs.org`, is left alone.
+- Complete JSON objects or arrays used as credentials, even with reordered object keys, changed indentation or different JSON string escapes. This applies to saved data, `mola scan` and checkpoints. Array order and number spelling still matter.
+- Passwords and common token or signature parameters in environment URLs, even when the variable names a public endpoint. Ordinary endpoints such as `TOKEN_URL` are not themselves credentials. The same 12-character minimum applies.
+- Private keys, JWTs and the key formats of common providers (GitHub, GitLab, AWS, Google, Slack, Stripe, OpenAI, Anthropic, npm, PyPI, Hugging Face). AWS secret keys and session tokens lack a distinctive prefix, so detection also uses field names such as `SecretAccessKey` and `SessionToken`, matched case-insensitively.
 
-Templates in the same run still get the original output. Files that scripts read, such as `$MOLA_EVENT_FILE` and `$MOLA_LAST_OUTPUT_FILE`, hold the redacted copy, and so do events queued by a trigger. Checkpoints are **refused** rather than edited, because a changed patch would no longer reproduce the candidate.
+Templates in the same run still get the original output. Files that scripts read, such as `$MOLA_EVENT_FILE` and `$MOLA_LAST_OUTPUT_FILE`, hold the redacted copy, and so do events queued by a trigger. A complete JSON document remains valid JSON; a redacted number becomes a string. Scripts that require a specific type should check it before using the field. Checkpoints are **refused** rather than edited, because a changed patch would no longer reproduce the candidate.
 
 `mola validate` warns about likely secrets in `mola.yaml` and flow files, without failing. Export credentials before starting Mola instead: agents and scripts inherit them.
 
@@ -190,7 +192,7 @@ A script trigger receives `MOLA_CURSOR`. It can print `{"_cursor": "..."}` to st
 `poll` and `serve` drain saved work before polling. SQLite commits the payloads, deduplication IDs and cursor together. A stale concurrent cursor cannot overwrite a newer one. Use stable event IDs; this does not recover payloads lost before upgrading.
 
 ```bash
-mola inbox                          # pending and review items; no payloads
+mola inbox                          # pending, review and quarantined items; no payloads
 mola show <run-id>
 mola calls <run-id>
 # Only after confirming the old worker stopped and checking external effects:
@@ -198,6 +200,8 @@ mola inbox ack <delivery-id>        # don't repeat it
 mola inbox retry <delivery-id>      # queue a whole new run for the next poll
 mola reconcile <full-run-id>        # stale manual runs only, marks failed
 ```
+
+`quarantined` means Mola could not safely use the payload. If redaction removes the entire event object, a manual run is refused; a trigger records the delivery with an empty placeholder and never runs it. Polling also quarantines malformed or non-object payloads from older queues and continues with the next event. Use `mola inbox ack <delivery-id>` to dismiss a quarantined delivery. It cannot be retried; submit a corrected event with a **new ID** if work is still needed. Partial redactions inside a usable object do not block processing.
 
 Claims expire after 60 s without renewal. Polling automatically retries unstarted claims up to three claims total. A started delivery with an expired lease, interrupted run or worker timeout requires review; later queued items can still run. A normally finished run, including a failed flow, is consumed. A stale heartbeat alone never authorizes a replay. This is not exactly-once delivery to remote services. Use idempotency keys for external writes. Reconciliation doesn't kill a process, remove files or grant rewards.
 
@@ -285,6 +289,8 @@ After saving the step and candidates, Mola removes only clean, unchanged losing 
 Add `checkpoint: tracked` beside `worktree: true` **inside the parallel block** to save a binary-capable Git patch after each successful agent and **before** scoring. `mola experiments` includes `patch`, `patch_sha256` and `base_commit`. Patches are local owner-only files and may contain sensitive data. This feature is off by default.
 
 The patch compares the working tree against the pinned base, including committed edits and explicitly staged new files. Creating a checkpoint never stages files. Non-ignored untracked files fail that candidate before evaluation rather than silently losing new source. Ignored files, submodule contents, build environments and separate index state aren't archived. Checkpointing rejects common credential paths (including deletions), such as `.env*`, private keys, `.aws/`, `.ssh/`, `.mola/` and `.beads/`. It also refuses a patch whose text contains a [likely secret](#secrets-in-saved-data), including in removed or surrounding lines. Never put secrets in tracked source or prompts.
+
+Mola scans the complete patch in memory before writing it. It also checks both sides of each diff hunk without line prefixes, so a multiline JSON credential can be recognized in added, removed or unchanged lines within the hunk. It does not reconstruct omitted context between hunks. Each new patch and each Git file listing used to prepare it is limited to **16 MiB** per candidate. Exceeding that limit fails the candidate before scoring, leaves no partial patch and preserves the worktree for inspection. Existing patches are not rewritten.
 
 Default `settings.workspace.retention: keep-dirty` removes only clean, unchanged successful losers after step persistence, checking patch replay first when applicable. Set `retention: all` to retain even those. Use `mola cleanup <run-id>` to preview eligible checkouts for a successful run, then append `--apply` to recheck and remove. Neither mode deletes failed or dirty candidates, patches, Git branches or SQLite evidence.
 

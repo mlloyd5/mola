@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mlloyd5/mola/internal/proc"
+	"github.com/mlloyd5/mola/internal/secret"
 )
 
 // Source identifies the original checkout, including the relative working
@@ -17,6 +18,7 @@ import (
 type Source struct {
 	Repo, Prefix, Commit string
 	EvaluationFiles      []string
+	Secrets              *secret.Scanner
 }
 
 func Resolve(ctx context.Context, dir string) (Source, error) {
@@ -114,7 +116,9 @@ func (s Source) Replay(ctx context.Context, patch []byte, label, check string, t
 		return "", fmt.Errorf("%s: %w", label, err)
 	}
 	if r.ExitCode != 0 {
-		return "", fmt.Errorf("%s exited %d: %.1000s", label, r.ExitCode, r.Stderr+r.Stdout)
+		// Redact each stream before truncation can leave part of a value.
+		msg := s.Secrets.Redact(r.Stderr) + s.Secrets.Redact(r.Stdout)
+		return "", fmt.Errorf("%s exited %d: %.1000s", label, r.ExitCode, msg)
 	}
 	return r.Stdout, nil
 }

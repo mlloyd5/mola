@@ -69,7 +69,7 @@ func TestDashboardPatchAndApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &store.Candidate{Winner: true, Attempt: "abc", Experiment: "test", Patch: path, PatchSHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
-	m := dashboard{ctx: context.Background(), width: 76, height: 12, tab: 4, screen: snapshot{tab: 4, rows: []entry{{key: "abc", candidate: c}}}}
+	m := dashboard{ctx: context.Background(), eng: &engine.Engine{Store: &store.Store{}}, width: 76, height: 12, tab: 4, screen: snapshot{tab: 4, rows: []entry{{key: "abc", candidate: c}}}}
 	press := func(key rune) tea.Cmd {
 		next, cmd := m.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
 		m = next.(dashboard)

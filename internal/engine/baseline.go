@@ -129,7 +129,7 @@ func (e *Engine) Rollback(ctx context.Context, name, target string) error {
 			return fmt.Errorf("expected seed or a previously promoted attempt of %s", name)
 		}
 	}
-	src := workspace.Source{Repo: x.Repo, Prefix: x.Prefix, Commit: x.Base, EvaluationFiles: st.Parallel.EvaluationFiles}
+	src := workspace.Source{Repo: x.Repo, Prefix: x.Prefix, Commit: x.Base, EvaluationFiles: st.Parallel.EvaluationFiles, Secrets: e.Store.Secrets}
 	if err = src.Verify(ctx, patch, st.Parallel.Verify, stepTimeout(st)); err != nil {
 		return err
 	}

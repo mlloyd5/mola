@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -54,8 +55,8 @@ Commands:
   cleanup <run-id> [--apply]  preview or remove eligible clean losing checkouts
   handoff <run-id>       portable event with baselines, attempts and budget (JSON)
   calls <run-id>         agent timings, costs, usage and outcomes (JSON)
-  inbox                  pending deliveries and interrupted runs (JSON)
-  inbox <ack|retry> ID    reconcile a reviewed delivery after stopping its worker
+  inbox                  pending, interrupted and quarantined deliveries (JSON)
+  inbox <ack|retry> ID    reconcile a stopped delivery (quarantine: ack only)
   rollback NAME TARGET   re-verify and restore a prior attempt ID or seed
   experiments -history NAME  list baseline changes and repeated measurements
   promote <run-id> <seq> verify and accept the winning patch for a step visit
@@ -71,8 +72,37 @@ func main() {
 	}
 }
 
-func run(args []string) error {
-	global := flag.NewFlagSet("mola", flag.ContinueOnError)
+// flag normally echoes bad arguments to stderr before returning an error.
+// Keep usage available, but let run sanitize the error before printing it.
+func newFlags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	usage := fs.Usage
+	fs.Usage = func() {
+		fs.SetOutput(os.Stderr)
+		defer fs.SetOutput(io.Discard)
+		usage()
+	}
+	return fs
+}
+
+func run(args []string) (result error) {
+	// Not all commands use the structured logger (notably poll and promote).
+	// Before a project loads, only process credentials and formats are known.
+	var scan *secret.Scanner
+	defer func() {
+		if result == nil {
+			return
+		}
+		if scan == nil {
+			scan = secret.New(os.Environ(), nil)
+		}
+		msg := result.Error()
+		if clean := scan.Redact(msg); clean != msg {
+			result = errors.New(clean)
+		}
+	}()
+	global := newFlags("mola")
 	global.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	dir := global.String("C", envOr("MOLA_DIR", "."), "project directory")
 	verbose := global.Bool("v", false, "debug logging")
@@ -98,11 +128,12 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	scan = proj.Secrets()
 	if cmd == "scan" {
 		if len(cargs) != 0 {
 			return fmt.Errorf("usage: mola scan < text")
 		}
-		return cmdScan(proj.Secrets(), os.Stdin)
+		return cmdScan(scan, os.Stdin)
 	}
 	if cmd == "validate" {
 		warnings, err := proj.SecretWarnings()
@@ -127,7 +158,7 @@ func run(args []string) error {
 		return err
 	}
 	defer st.Close()
-	st.Secrets = proj.Secrets()
+	st.Secrets = scan
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl, ReplaceAttr: redactLog(st.Secrets)}))
 	eng := &engine.Engine{Project: proj, Store: st, Log: log}
 	srv := &server.Server{Engine: eng, Log: log}
@@ -139,7 +170,7 @@ func run(args []string) error {
 	case "run":
 		return cmdRun(ctx, eng, cargs)
 	case "poll":
-		fs := flag.NewFlagSet("poll", flag.ContinueOnError)
+		fs := newFlags("poll")
 		if err := fs.Parse(cargs); err != nil {
 			return err
 		}
@@ -221,7 +252,7 @@ func run(args []string) error {
 	case "status":
 		return cmdStatus(ctx, st, cargs)
 	case "runs":
-		fs := flag.NewFlagSet("runs", flag.ContinueOnError)
+		fs := newFlags("runs")
 		flow := fs.String("flow", "", "filter by flow")
 		n := fs.Int("n", 20, "how many")
 		if err := fs.Parse(cargs); err != nil {
@@ -326,7 +357,7 @@ func cmdScan(s *secret.Scanner, r io.Reader) error {
 }
 
 func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs := newFlags("run")
 	evFile := fs.String("event", "", "event JSON file ('-' for stdin)")
 	data := fs.String("data", "", "event JSON inline")
 	id := fs.String("id", "", "event id (default manual:<time>)")
@@ -425,7 +456,7 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		fmt.Printf("took     %s\n", r.FinishedAt.Sub(r.StartedAt).Round(time.Millisecond))
 	}
 	if r.Error != "" {
-		fmt.Printf("error    %s\n", r.Error)
+		fmt.Printf("error    %s\n", st.Secrets.Redact(r.Error))
 	}
 	for _, s := range steps {
 		extra := ""
@@ -442,7 +473,7 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		fmt.Printf("\n── %d. %s (%s) %s → %s%s  [%s]\n", s.Seq, s.Step, s.Kind, s.Status, next, extra,
 			s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond))
 		if s.Error != "" {
-			fmt.Printf("error: %s\n", s.Error)
+			fmt.Printf("error: %s\n", st.Secrets.Redact(s.Error))
 		}
 		if s.Judgment != "" {
 			fmt.Println("judge: " + displayName(truncate(s.Judgment, 2000)))
@@ -455,7 +486,7 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 }
 
 func cmdArms(ctx context.Context, eng *engine.Engine, args []string) error {
-	fs := flag.NewFlagSet("arms", flag.ContinueOnError)
+	fs := newFlags("arms")
 	class := fs.String("class", "", "filter task class")
 	if err := fs.Parse(args); err != nil {
 		return err

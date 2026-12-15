@@ -67,7 +67,7 @@ func (s *Store) insertCandidates(ctx context.Context, tx *sql.Tx, st *StepRecord
 			run_id,seq,branch_index,selection,winner,agent,harness,model,output,error,score,cost_usd,
 			workdir,backend,repo,worktree,branch,base_commit,head_commit,checkout_state)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			st.RunID, st.Seq, c.Index, c.Selection, c.Winner, c.Agent, c.Harness, c.Model, s.Secrets.Redact(c.Output), s.Secrets.Redact(c.Error), c.Score, c.CostUSD,
+			st.RunID, st.Seq, c.Index, c.Selection, c.Winner, c.Agent, c.Harness, c.Model, s.Secrets.RedactJSON(c.Output), s.Secrets.Redact(c.Error), c.Score, c.CostUSD,
 			c.Workdir, c.Backend, c.Repo, c.Worktree, c.Branch, c.Base, c.Head, c.State)
 		if err != nil {
 			return err

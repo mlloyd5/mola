@@ -1,11 +1,89 @@
 package store
 
 import (
-	"github.com/mlloyd5/mola/internal/event"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/mlloyd5/mola/internal/event"
+	"github.com/mlloyd5/mola/internal/secret"
 )
+
+func TestQuarantinePreservesProgress(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Secrets = secret.New([]string{`APP_CREDENTIALS={"z":"fictional-canary", "a":1}`}, nil)
+	bad := event.Event{ID: "sensitive", Data: map[string]any{"a": 1, "z": "fictional-canary"}}
+	if err := s.Enqueue(ctx, "f", "", "1", []event.Event{bad, {ID: "legacy"}, {ID: "corrupt"}, {ID: "next"}}); err != nil {
+		t.Fatal(err)
+	}
+	var payload, state string
+	if err := s.db.QueryRow("SELECT payload,state FROM inbox WHERE event_id='sensitive'").Scan(&payload, &state); err != nil || state != "quarantined" || payload != "{}" {
+		t.Fatalf("unsafe delivery: %q %q %v", payload, state, err)
+	}
+	for id, value := range map[string]string{"legacy": `"[REDACTED:env APP_CREDENTIALS]"`, "corrupt": `{"truncated":`} {
+		if _, err := s.db.Exec("UPDATE inbox SET payload=? WHERE event_id=?", value, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := s.Claim(ctx, "f")
+	if err != nil || c == nil || c.Event.ID != "next" || c.Event.Data == nil {
+		t.Fatalf("valid delivery blocked: %+v %v", c, err)
+	}
+	items, err := s.Inbox(ctx)
+	if err != nil || len(items) != 4 {
+		t.Fatalf("pending: %+v %v", items, err)
+	}
+	for _, item := range items[:3] {
+		if item.State != "quarantined" || s.Resolve(ctx, item.ID, "retry") == nil {
+			t.Fatalf("unsafe retry: %+v", item)
+		}
+		if err := s.Resolve(ctx, item.ID, "ack"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Enqueue(ctx, "f", "1", "2", []event.Event{bad}); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := s.Inbox(ctx); err != nil || len(pending) != 1 || pending[0].EventID != "next" {
+		t.Fatal("lost deduplication", pending, err)
+	}
+}
+
+func TestQuarantineAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := event.Event{ID: "old", Data: map[string]any{"opaque": "fictional-canary"}}
+	if err := s.Enqueue(ctx, "f", "", "cursor", []event.Event{ev}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Secrets = secret.New([]string{`APP_CREDENTIALS={"opaque":"fictional-canary"}`}, nil)
+	if c, err := s.Claim(ctx, "f"); c != nil || err != nil {
+		t.Fatal("replayed old credential", c, err)
+	}
+	if pending, err := s.Inbox(ctx); err != nil || len(pending) != 1 || pending[0].State != "quarantined" {
+		t.Fatal("quarantine was not committed without a successor", pending, err)
+	}
+	if cur, err := s.Cursor(ctx, "f"); err != nil || cur != "cursor" {
+		t.Fatal(cur, err)
+	}
+}
 
 func TestInboxAtomicAndFenced(t *testing.T) {
 	ctx := t.Context()

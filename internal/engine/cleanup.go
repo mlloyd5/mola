@@ -59,7 +59,7 @@ func (e *Engine) Cleanup(ctx context.Context, id string, apply bool) ([]Disposit
 				decision = "eligible"
 			}
 		}
-		out = append(out, Disposition{c.Worktree, decision})
+		out = append(out, Disposition{c.Worktree, e.Store.Secrets.Redact(decision)})
 	}
 	return out, ctx.Err()
 }
@@ -84,7 +84,7 @@ func (e *Engine) checkRemoval(ctx context.Context, c store.Candidate, apply bool
 		if err != nil {
 			return err
 		}
-		src := workspace.Source{Repo: c.Repo, Commit: c.Base}
+		src := workspace.Source{Repo: c.Repo, Commit: c.Base, Secrets: e.Store.Secrets}
 		if err = src.Verify(ctx, patch, "true", time.Minute); err != nil {
 			return err
 		}

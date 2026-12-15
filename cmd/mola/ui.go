@@ -243,7 +243,7 @@ func (m dashboard) View() tea.View {
 		}
 		footer = " ↑↓ scroll   esc close verified patch   q quit"
 	case m.screen.err != nil:
-		add(" " + displayName(m.screen.err.Error()))
+		add(" " + displayName(m.eng.Store.Secrets.Redact(m.screen.err.Error())))
 	case len(m.screen.rows) == 0:
 		if m.screen.at.IsZero() {
 			add(" Reading local state…")
@@ -273,7 +273,7 @@ func (m dashboard) View() tea.View {
 		add("")
 	}
 	add(muted.Render(" " + detail))
-	hint := m.message
+	hint := m.eng.Store.Secrets.Redact(m.message)
 	if m.confirm != nil {
 		hint = "Verify and promote " + m.confirm.Attempt + "? y / any other key cancels"
 	}

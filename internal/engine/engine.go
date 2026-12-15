@@ -120,13 +120,17 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if err != nil {
 		return nil, fmt.Errorf("event JSON: %w", err)
 	}
-	run := &store.Run{Profile: store.Profile{TaskClass: fl.TaskClass, Constraints: fl.Constraints, Description: fl.Description, Holdout: fl.Holdout}, ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: string(evJSON),
+	savedEvent, ok := e.Store.Secrets.RedactEvent(string(evJSON))
+	if !ok {
+		return nil, fmt.Errorf("refusing event: redaction removed the entire payload")
+	}
+	run := &store.Run{Profile: store.Profile{TaskClass: fl.TaskClass, Constraints: fl.Constraints, Description: fl.Description, Holdout: fl.Holdout}, ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: savedEvent,
 		Status: store.StatusRunning, StartedAt: time.Now()}
 	runDir := filepath.Join(e.Project.Settings.StateDir, "runs", run.ID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := writeArtifact(filepath.Join(runDir, "event.json"), e.Store.Secrets.RedactJSON(string(evJSON))); err != nil {
+	if err := writeArtifact(filepath.Join(runDir, "event.json"), savedEvent); err != nil {
 		return nil, err
 	}
 	if err := e.Store.StartRun(ctx, run, token); err != nil {
@@ -266,7 +270,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		}
 		rs.ctx.Last = state
 		state.OutputFile = filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.out", rs.ctx.Iteration, st.ID))
-		if writeErr := writeArtifact(state.OutputFile, e.Store.Secrets.Redact(res.output)); writeErr != nil {
+		if writeErr := writeArtifact(state.OutputFile, e.Store.Secrets.RedactJSON(res.output)); writeErr != nil {
 			err = errors.Join(err, fmt.Errorf("step output: %w", writeErr))
 			rec.Status, rec.Error = "error", err.Error()
 		}

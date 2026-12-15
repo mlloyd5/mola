@@ -94,6 +94,7 @@ func (e *Engine) prepareExperiment(ctx context.Context, st *config.Step, rs *run
 	}
 	src.Commit = x.Base
 	src.EvaluationFiles = pa.EvaluationFiles
+	src.Secrets = e.Store.Secrets
 	if pa.MeasureSeed && x.SeedScore == nil {
 		if _, err = e.measure(ctx, src, st, "", nil); err != nil {
 			return nil, fmt.Errorf("seed: %w", err)
@@ -181,7 +182,7 @@ func (e *Engine) promote(ctx context.Context, id string, seq int, source string)
 	if len(patch) == 0 || c.PatchSHA256 == x.PatchSHA256 {
 		return c, fmt.Errorf("checkpoint has no new changes")
 	}
-	src := workspace.Source{Repo: x.Repo, Prefix: x.Prefix, Commit: x.Base, EvaluationFiles: pa.EvaluationFiles}
+	src := workspace.Source{Repo: x.Repo, Prefix: x.Prefix, Commit: x.Base, EvaluationFiles: pa.EvaluationFiles, Secrets: e.Store.Secrets}
 	stage = "verification"
 	if err := src.Verify(ctx, patch, pa.Verify, stepTimeout(st)); err != nil {
 		return c, err

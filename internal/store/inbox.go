@@ -63,6 +63,9 @@ func (s *Store) Enqueue(ctx context.Context, flow, previous, next string, events
 		if ev.ID == "" {
 			return errors.New("empty event ID")
 		}
+		if ev.Data == nil {
+			ev.Data = map[string]any{}
+		}
 		payload, err := json.Marshal(ev.Data)
 		if err != nil {
 			return err
@@ -76,7 +79,12 @@ func (s *Store) Enqueue(ctx context.Context, flow, previous, next string, events
 		} else if n == 0 {
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO inbox(flow,event_id,payload) VALUES(?,?,?)", flow, ev.ID, s.Secrets.RedactJSON(string(payload))); err != nil {
+		state := "queued"
+		clean, ok := s.Secrets.RedactEvent(string(payload))
+		if !ok {
+			state = "quarantined"
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO inbox(flow,event_id,payload,state) VALUES(?,?,?,?)", flow, ev.ID, clean, state); err != nil {
 			return err
 		}
 	}
@@ -97,22 +105,30 @@ func (s *Store) Claim(ctx context.Context, flow string) (*Claim, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Claim{Token: rand.Text()}
-	var payload string
-	err = tx.QueryRowContext(ctx, `UPDATE inbox SET state='claimed',token=?,deadline=?,attempts=attempts+1
+	// Older databases can contain a scalar redaction marker or a malformed
+	// payload. Commit its quarantine with the next claim instead of rolling
+	// back and retrying the same head of the queue forever.
+	for {
+		c := &Claim{Token: rand.Text()}
+		var payload string
+		err = tx.QueryRowContext(ctx, `UPDATE inbox SET state='claimed',token=?,deadline=?,attempts=attempts+1
  WHERE id=(SELECT id FROM inbox WHERE flow=? AND state='queued' ORDER BY id LIMIT 1)
  AND NOT EXISTS(SELECT 1 FROM inbox WHERE flow=? AND state IN ('claimed','running'))
- RETURNING event_id,payload`, c.Token, t.Add(lease).Unix(), flow, flow).Scan(&c.Event.ID, &payload)
-	if err == sql.ErrNoRows {
-		return nil, tx.Commit()
+ RETURNING event_id,payload`, c.Token, time.Now().Add(lease).Unix(), flow, flow).Scan(&c.Event.ID, &payload)
+		if err == sql.ErrNoRows {
+			return nil, tx.Commit()
+		}
+		if err != nil {
+			return nil, err
+		}
+		clean, ok := s.Secrets.RedactEvent(payload)
+		if ok && json.Unmarshal([]byte(clean), &c.Event.Data) == nil && c.Event.Data != nil {
+			return c, tx.Commit()
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE inbox SET state='quarantined',token='',deadline=0 WHERE token=?", c.Token); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if err = json.Unmarshal([]byte(payload), &c.Event.Data); err != nil {
-		return nil, err
-	}
-	return c, tx.Commit()
 }
 
 // Inbox omits payloads and ownership tokens. Completed items remain deduplicated.
@@ -150,9 +166,9 @@ func (s *Store) Resolve(ctx context.Context, id int64, action string) error {
 	}
 	defer tx.Rollback()
 	var run string
-	err = tx.QueryRowContext(ctx, `UPDATE inbox SET state=?,token='',deadline=0 WHERE id=? AND state='review' RETURNING run_id`, state, id).Scan(&run)
+	err = tx.QueryRowContext(ctx, `UPDATE inbox SET state=?,token='',deadline=0 WHERE id=? AND (state='review' OR (state='quarantined' AND ?='ack')) RETURNING run_id`, state, id, action).Scan(&run)
 	if err == sql.ErrNoRows {
-		return fmt.Errorf("delivery %d is not awaiting review", id)
+		return fmt.Errorf("delivery %d is not awaiting review or cannot be retried (quarantine permits ack only)", id)
 	}
 	if err != nil {
 		return err

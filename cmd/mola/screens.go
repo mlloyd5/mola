@@ -95,7 +95,9 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 		}
 		for _, i := range items {
 			detail := fmt.Sprintf("attempt %d · %s", i.Attempts, i.RunID)
-			if i.State == "review" {
+			if i.State == "quarantined" {
+				detail = fmt.Sprintf("Unusable payload · ack only: mola inbox ack %d", i.ID)
+			} else if i.State == "review" {
 				detail = fmt.Sprintf("Stop worker and check effects first: mola inbox ack|retry %d · %s", i.ID, i.RunID)
 			}
 			s.add(fmt.Sprint(i.ID), fmt.Sprintf("#%-5d %-16s %-9s %s", i.ID, i.Flow, i.State, i.EventID), detail)

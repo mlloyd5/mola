@@ -14,6 +14,41 @@ import (
 	"github.com/mlloyd5/mola/internal/secret"
 )
 
+// Keep the whole diff available for multiline detection without spilling
+// unscanned bytes to disk. Bound Git's file lists as well as the patch.
+const maxCheckpointBytes = 16 << 20
+
+var errCheckpointSize = fmt.Errorf("refusing checkpoint: git output exceeds %d MiB", maxCheckpointBytes>>20)
+
+type checkpointBuffer struct {
+	data     strings.Builder
+	overflow bool
+}
+
+func (b *checkpointBuffer) Write(p []byte) (int, error) {
+	if len(p) > maxCheckpointBytes-b.data.Len() {
+		b.overflow = true
+		return 0, errCheckpointSize
+	}
+	return b.data.Write(p)
+}
+
+func (w *Checkout) checkpointGit(ctx context.Context, args ...string) (string, error) {
+	var buf checkpointBuffer
+	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: w.Root, Timeout: 2 * time.Minute, Args: args, Stdout: &buf})
+	// Git may exit with SIGPIPE instead of reporting the writer error.
+	if buf.overflow {
+		return "", errCheckpointSize
+	}
+	if err != nil {
+		return "", err
+	}
+	if r.ExitCode != 0 {
+		return "", fmt.Errorf("git %s: %s", args[0], r.Stderr)
+	}
+	return buf.data.String(), nil
+}
+
 func sensitive(path string) bool {
 	path = strings.ToLower(path)
 	for _, part := range strings.Split(path, "/") {
@@ -33,7 +68,7 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	if _, err := w.head(ctx); err != nil {
 		return "", err
 	}
-	unmerged, err := command(ctx, w.Root, Git, "ls-files", "--unmerged", "-z")
+	unmerged, err := w.checkpointGit(ctx, "ls-files", "--unmerged", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -41,7 +76,7 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 		return "", fmt.Errorf("resolve conflicts before checkpointing")
 	}
 	// Fail closed instead of advertising a patch with missing source files.
-	unknown, err := command(ctx, w.Root, Git, "ls-files", "--others", "--exclude-standard", "-z")
+	unknown, err := w.checkpointGit(ctx, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -50,48 +85,84 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	}
 	// Refuse common credential paths, including deleted files (a deletion
 	// patch also contains the old contents).
-	names, err := command(ctx, w.Root, Git, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", w.Base, "--")
+	names, err := w.checkpointGit(ctx, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", w.Base, "--")
 	if err != nil {
 		return "", err
 	}
-	for _, name := range strings.Split(names, "\x00") {
+	for name := range strings.SplitSeq(names, "\x00") {
 		if sensitive(name) {
 			return "", fmt.Errorf("refusing checkpoint of sensitive path %q", name)
 		}
 	}
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: w.Root, Timeout: 2 * time.Minute,
-		Args: []string{"diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", w.Base, "--"}})
+	patch, err := w.checkpointGit(ctx, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", w.Base, "--")
 	if err != nil {
 		return "", err
 	}
-	if r.ExitCode != 0 {
-		return "", fmt.Errorf("git diff: %s", r.Stderr)
-	}
 	// Refuse rather than redact: an edited patch no longer reproduces the
 	// candidate. Scan before writing so the secret never reaches the file.
-	if found := secrets.Find(r.Stdout); len(found) > 0 {
-		return "", fmt.Errorf("refusing checkpoint: patch contains %s in %s", found[0].Kind, patchFile(r.Stdout[:found[0].Start]))
+	if err := checkPatch(patch, secrets); err != nil {
+		return "", err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return "", err
 	}
-	_, err = f.WriteString(r.Stdout)
+	_, err = f.WriteString(patch)
 	if err = errors.Join(err, f.Close()); err != nil {
 		os.Remove(path)
 		return "", err
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(r.Stdout))), nil
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(patch))), nil
+}
+
+// Scan the exact patch first (including paths), then reconstruct each side
+// of each hunk. Diff prefixes and interleaved deletions would otherwise hide
+// multiline JSON. Never concatenate unrelated hunks or change saved bytes.
+func checkPatch(patch string, scan *secret.Scanner) error {
+	if scan == nil {
+		return nil
+	}
+	reject := func(kind string, at int) error {
+		return fmt.Errorf("refusing checkpoint: patch contains %s in %s", kind, patchFile(patch[:at]))
+	}
+	if f := scan.First(patch); f != nil {
+		return reject(f.Kind, f.Start)
+	}
+	const header = "\n@@ "
+	for rest := patch; ; {
+		_, hunk, ok := strings.Cut(rest, header)
+		if !ok {
+			return nil
+		}
+		_, rest, _ = strings.Cut(hunk, "\n")
+		for _, side := range []byte{'-', '+'} {
+			var body strings.Builder
+			for line := range strings.SplitAfterSeq(rest, "\n") {
+				if line == "" || !strings.ContainsRune(" +-\\", rune(line[0])) {
+					break
+				}
+				if line[0] == side || line[0] == ' ' {
+					body.WriteString(line[1:])
+				}
+			}
+			if f := scan.First(body.String()); f != nil {
+				return reject(f.Kind, len(patch)-len(rest))
+			}
+		}
+	}
 }
 
 // patchFile names the file whose diff is open at the end of patch. Added and
 // removed lines carry a prefix, so file content can't pose as a header.
 func patchFile(patch string) string {
 	const header = "diff --git "
-	i := strings.LastIndex("\n"+patch, "\n"+header)
-	if i < 0 {
+	i := strings.LastIndex(patch, "\n"+header) + 1
+	if !strings.HasPrefix(patch[i:], header) {
 		return "patch header"
 	}
-	line, _, _ := strings.Cut(patch[i+len(header):], "\n")
+	line, _, complete := strings.Cut(patch[i+len(header):], "\n")
+	if !complete {
+		return "patch header"
+	}
 	return line
 }
