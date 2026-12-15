@@ -23,6 +23,9 @@ type Request struct {
 	Workdir string
 	Env     []string
 	Timeout time.Duration
+	// Redact, if set, cleans CLI output quoted in errors. It runs before the
+	// text is shortened, so a cut can't leave part of a secret behind.
+	Redact func(string) string
 }
 
 // Result is what the agent produced.
@@ -61,10 +64,13 @@ func New(name string, custom map[string][]string) (Harness, error) {
 	return nil, fmt.Errorf("unknown harness %q", name)
 }
 
-func errWithOutput(what string, r proc.Result) error {
+func (req Request) errWithOutput(what string, r proc.Result) error {
 	msg := strings.TrimSpace(r.Stderr)
 	if msg == "" {
 		msg = strings.TrimSpace(r.Stdout)
+	}
+	if req.Redact != nil {
+		msg = req.Redact(msg)
 	}
 	if len(msg) > 2000 {
 		msg = msg[len(msg)-2000:]
@@ -94,7 +100,7 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	if jerr := json.Unmarshal([]byte(r.Stdout), &out); jerr != nil {
 		if r.ExitCode != 0 {
-			return Result{}, errWithOutput("claude", r)
+			return Result{}, req.errWithOutput("claude", r)
 		}
 		return Result{}, fmt.Errorf("claude: parse json output: %w", jerr)
 	}
@@ -134,7 +140,7 @@ func (Codex) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("codex: %w", err)
 	}
 	if r.ExitCode != 0 {
-		return Result{}, errWithOutput("codex", r)
+		return Result{}, req.errWithOutput("codex", r)
 	}
 	b, err := os.ReadFile(f.Name())
 	if err != nil {
@@ -167,7 +173,7 @@ func (c Command) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("%s: %w", argv[0], err)
 	}
 	if r.ExitCode != 0 {
-		return Result{}, errWithOutput(argv[0], r)
+		return Result{}, req.errWithOutput(argv[0], r)
 	}
 	return Result{Text: r.Stdout}, nil
 }

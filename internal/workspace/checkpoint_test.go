@@ -22,7 +22,7 @@ func TestNoCredentialPatch(t *testing.T) {
 	if _, err = command(ctx, w.Root, Git, "add", "-f", "sub/.env.production"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = w.Checkpoint(ctx, path); err == nil || !strings.Contains(err.Error(), "sensitive") {
+	if _, err = w.Checkpoint(ctx, path, nil); err == nil || !strings.Contains(err.Error(), "sensitive") {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(path); !os.IsNotExist(err) {

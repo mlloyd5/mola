@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/mlloyd5/mola/internal/secret"
 	_ "modernc.org/sqlite"
 )
 
@@ -23,7 +24,12 @@ const (
 	StatusPlateau   = "plateau" // score patience exhausted
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db *sql.DB
+	// Secrets redacts free text on its way into the database. Open covers the
+	// process environment; set it before use to add project settings.
+	Secrets *secret.Scanner
+}
 
 type Profile struct {
 	Description string   `json:"description,omitempty"`
@@ -138,7 +144,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, Secrets: secret.New(os.Environ(), nil)}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -195,7 +201,7 @@ func (s *Store) StartRun(ctx context.Context, r *Run, token string) error {
 		}
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO runs(id, flow, event_id, event, status, started_at) VALUES(?,?,?,?,?,?)`,
-		r.ID, r.Flow, r.EventID, r.Event, r.Status, r.StartedAt.UTC().Format(ts))
+		r.ID, r.Flow, r.EventID, s.Secrets.RedactJSON(r.Event), r.Status, r.StartedAt.UTC().Format(ts))
 	if err != nil {
 		return err
 	}
@@ -203,7 +209,7 @@ func (s *Store) StartRun(ctx context.Context, r *Run, token string) error {
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO run_profiles VALUES(?,?,?,?,?)", r.ID, r.Profile.Description, r.Profile.TaskClass, string(constraints), r.Profile.Holdout)
+	_, err = tx.ExecContext(ctx, "INSERT INTO run_profiles VALUES(?,?,?,?,?)", r.ID, s.Secrets.Redact(r.Profile.Description), r.Profile.TaskClass, s.Secrets.RedactJSON(string(constraints)), r.Profile.Holdout)
 	if err != nil {
 		return err
 	}
@@ -223,7 +229,7 @@ func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64,
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,error=?,cost_usd=?,steps=?,finished_at=? WHERE id=? AND status='running'
  AND NOT EXISTS(SELECT 1 FROM inbox WHERE run_id=? AND state='review')`,
-		r.Status, r.Error, r.CostUSD, r.Steps, r.FinishedAt.UTC().Format(ts), r.ID, r.ID)
+		r.Status, s.Secrets.Redact(r.Error), r.CostUSD, r.Steps, r.FinishedAt.UTC().Format(ts), r.ID, r.ID)
 	if err != nil {
 		return err
 	}
@@ -262,13 +268,13 @@ func (s *Store) AddStep(ctx context.Context, st *StepRecord, candidates ...Candi
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `INSERT INTO steps(run_id, seq, step, kind, status, next, output, score, cost_usd, error, started_at, finished_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		st.RunID, st.Seq, st.Step, st.Kind, st.Status, st.Next, st.Output, st.Score, st.CostUSD, st.Error,
+		st.RunID, st.Seq, st.Step, st.Kind, st.Status, st.Next, s.Secrets.Redact(st.Output), st.Score, st.CostUSD, s.Secrets.Redact(st.Error),
 		st.StartedAt.UTC().Format(ts), st.FinishedAt.UTC().Format(ts))
 	if err != nil {
 		return err
 	}
 	if st.Judgment != "" {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO judgments VALUES(?,?,?)", st.RunID, st.Seq, st.Judgment); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO judgments VALUES(?,?,?)", st.RunID, st.Seq, s.Secrets.Redact(st.Judgment)); err != nil {
 			return err
 		}
 	}
@@ -276,7 +282,7 @@ func (s *Store) AddStep(ctx context.Context, st *StepRecord, candidates ...Candi
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET steps=?,cost_usd=cost_usd+? WHERE id=? AND status='running'`, st.Seq, st.CostUSD, st.RunID); err != nil {
 		return err
 	}
-	if err := insertCandidates(ctx, tx, st, candidates); err != nil {
+	if err := s.insertCandidates(ctx, tx, st, candidates); err != nil {
 		return err
 	}
 	return tx.Commit()

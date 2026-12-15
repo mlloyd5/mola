@@ -76,7 +76,7 @@ func (s *Store) Enqueue(ctx context.Context, flow, previous, next string, events
 		} else if n == 0 {
 			continue
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO inbox(flow,event_id,payload) VALUES(?,?,?)", flow, ev.ID, string(payload)); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO inbox(flow,event_id,payload) VALUES(?,?,?)", flow, ev.ID, s.Secrets.RedactJSON(string(payload))); err != nil {
 			return err
 		}
 	}

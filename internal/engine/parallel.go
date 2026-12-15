@@ -242,7 +242,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 		r.Agent, info.Agent = agent, agent
 	}
 	outFile := filepath.Join(c.RunDir, fmt.Sprintf("%03d-%s-b%d.out", c.Iteration, st.ID, i))
-	if writeErr := writeArtifact(outFile, hr.Text); writeErr != nil {
+	if writeErr := writeArtifact(outFile, e.Store.Secrets.Redact(hr.Text)); writeErr != nil {
 		r.Error = fmt.Sprintf("branch output: %v", writeErr)
 		return
 	}
@@ -252,7 +252,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 	}
 	if st.Parallel.Checkpoint == "tracked" {
 		path := strings.TrimSuffix(outFile, ".out") + ".patch"
-		digest, err := r.checkout.Checkpoint(ctx, path)
+		digest, err := r.checkout.Checkpoint(ctx, path, e.Store.Secrets)
 		if err != nil {
 			r.Error = "checkpoint: " + err.Error()
 			return
@@ -281,7 +281,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 		rs.timedOut.Store(true)
 	}
 	if err == nil && pr.ExitCode != 0 {
-		err = fmt.Errorf("exited %d: %s", pr.ExitCode, tail(pr.Stderr))
+		err = fmt.Errorf("exited %d: %s", pr.ExitCode, e.tail(pr.Stderr))
 	}
 	if err == nil {
 		var s float64
@@ -320,7 +320,7 @@ func (e *Engine) judge(ctx context.Context, rs *runState, st *config.Step, c *Co
 	obj, _ := v.(map[string]any)
 	n, isNum := obj["winner"].(float64)
 	if !isNum {
-		return -1, hr.CostUSD, fmt.Errorf(`reply has no numeric "winner": %s`, truncateStr(hr.Text, 200))
+		return -1, hr.CostUSD, fmt.Errorf(`reply has no numeric "winner": %s`, truncateStr(e.Store.Secrets.Redact(hr.Text), 200))
 	}
 	for _, r := range ok {
 		if float64(r.Index) == n {

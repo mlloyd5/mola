@@ -24,6 +24,7 @@ import (
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/event"
+	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/trigger"
@@ -35,7 +36,8 @@ Usage:
   mola [-C dir] <command> [flags]
 
 Commands:
-  validate               load and check the project
+  validate               load and check the project; warn about secrets in its YAML
+  scan                   fail if stdin contains a likely secret (never prints it)
   flows                  list flows and their triggers
   run <flow>             run a flow once (-event file.json | -data '{...}' | -set k=v)
     -pin pool=agent      force a configured pool member for this run (repeatable)
@@ -88,8 +90,6 @@ func run(args []string) error {
 	if *verbose {
 		lvl = slog.LevelDebug
 	}
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
-
 	if cmd == "help" || cmd == "-h" {
 		global.Usage()
 		return nil
@@ -98,7 +98,23 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if cmd == "scan" {
+		if len(cargs) != 0 {
+			return fmt.Errorf("usage: mola scan < text")
+		}
+		return cmdScan(proj.Secrets(), os.Stdin)
+	}
 	if cmd == "validate" {
+		warnings, err := proj.SecretWarnings()
+		if err != nil {
+			return err
+		}
+		for _, w := range warnings {
+			fmt.Fprintf(os.Stderr, "warning: possible secret at %s\n", w)
+		}
+		if len(warnings) > 0 {
+			fmt.Fprintln(os.Stderr, "Export credentials before starting mola instead; agents and scripts inherit them.")
+		}
 		fmt.Printf("ok: %d agents, %d flows\n", len(proj.Agents), len(proj.Flows))
 		return nil
 	}
@@ -111,6 +127,8 @@ func run(args []string) error {
 		return err
 	}
 	defer st.Close()
+	st.Secrets = proj.Secrets()
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl, ReplaceAttr: redactLog(st.Secrets)}))
 	eng := &engine.Engine{Project: proj, Store: st, Log: log}
 	srv := &server.Server{Engine: eng, Log: log}
 
@@ -274,6 +292,37 @@ func run(args []string) error {
 		return cmdArms(ctx, eng, cargs)
 	}
 	return fmt.Errorf("unknown command %q (try mola help)", cmd)
+}
+
+// redactLog covers errors that quote agent or script output: serve's log often
+// ends up in a file.
+func redactLog(s *secret.Scanner) func([]string, slog.Attr) slog.Attr {
+	return func(_ []string, a slog.Attr) slog.Attr {
+		switch v := a.Value.Any().(type) {
+		case string:
+			a.Value = slog.StringValue(s.Redact(v))
+		case error:
+			a.Value = slog.StringValue(s.Redact(v.Error()))
+		}
+		return a
+	}
+}
+
+// cmdScan lets scripts check text before handing it to Beads or another
+// versioned store.
+func cmdScan(s *secret.Scanner, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	found := s.Find(string(b))
+	for _, f := range found {
+		fmt.Fprintf(os.Stderr, "line %d: %s\n", f.Line, f.Kind)
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("found %d likely secret(s)", len(found))
+	}
+	return nil
 }
 
 func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {

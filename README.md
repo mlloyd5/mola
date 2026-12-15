@@ -55,6 +55,25 @@ Mola has no analytics service or external monitoring dependency. It keeps run da
 
 New database and artifact files are created owner-only. Mola doesn't change permissions on existing state; check those separately. These controls apply to Mola-launched processes, not your global configuration. They are **not an outbound firewall**. Providers, session sharing, credentials, plugins, MCP, remote triggers and arbitrary scripts can still send data or override settings themselves. For confidential workloads use trusted local providers, disable external integrations, restrict network egress at the OS/container level and protect the state directory: events, outputs, errors and patches can contain sensitive data.
 
+### Secrets in saved data
+
+Before saving, Mola replaces likely credentials with a marker such as `[REDACTED:github-token]`. This covers event payloads, step and branch outputs, judge replies and errors in SQLite, `event.json` and `.out` files, and log lines. It looks for:
+
+- Values of at least 12 characters from environment variables or `agents.*.env` entries whose names look secret (`*_TOKEN`, `*_PASSWORD`, `*_API_KEY` and similar), plus passwords inside connection URLs such as `DATABASE_URL`.
+- Private keys, JWTs and the key formats of common providers (GitHub, GitLab, AWS, Google, Slack, Stripe, OpenAI, Anthropic, npm, PyPI, Hugging Face).
+
+Templates in the same run still get the original output. Files that scripts read, such as `$MOLA_EVENT_FILE` and `$MOLA_LAST_OUTPUT_FILE`, hold the redacted copy, and so do events queued by a trigger. Checkpoints are **refused** rather than edited, because a changed patch would no longer reproduce the candidate.
+
+`mola validate` warns about likely secrets in `mola.yaml` and flow files, without failing. Export credentials before starting Mola instead: agents and scripts inherit them.
+
+```yaml
+settings:
+  secrets:
+    allow: [fake-key-used-in-fixtures]   # exact text to leave alone
+```
+
+This catches accidents, not deliberate hiding. It misses encoded, split, short or unfamiliar secrets and binary files. Event IDs, trigger cursors, worker checkouts and records saved by earlier versions aren't changed. Rotate any credential that was exposed.
+
 For a directly network-restricted process tree, run a built binary through the included launcher:
 
 ```bash
@@ -193,6 +212,14 @@ mola run resolve -set issue=<issue-id> -set run=<plan-run-id> -set action=releas
 # OR, after independently checking the work, use -set action=complete
 ```
 
+Beads commits each write to its history by default, so check text **before** passing it to `bd`. `mola scan` reads stdin and fails if it finds a likely secret, naming the kind and line but not the value. Scripts run by Mola can use `$MOLA_BIN`:
+
+```bash
+printf '%s' "$note" | "$MOLA_BIN" scan && bd update "$issue" --append-notes "$note"
+```
+
+Mola can't check writes when an agent runs `bd` itself. The example script only writes run IDs.
+
 Only the named owner can release or complete its claim. `bd ready` enforces task dependencies. The example creates no follow-up issues and caps plan runs per issue at three. Keep automatic polling disabled if you don't want to claim real tasks. Run `MOLA_TEST_BEADS=1 go test ./cmd/mola -run TestBeadsClaim -count=1` for a temporary-repository integration test.
 
 ## Steps
@@ -257,7 +284,7 @@ After saving the step and candidates, Mola removes only clean, unchanged losing 
 
 Add `checkpoint: tracked` beside `worktree: true` **inside the parallel block** to save a binary-capable Git patch after each successful agent and **before** scoring. `mola experiments` includes `patch`, `patch_sha256` and `base_commit`. Patches are local owner-only files and may contain sensitive data. This feature is off by default.
 
-The patch compares the working tree against the pinned base, including committed edits and explicitly staged new files. Creating a checkpoint never stages files. Non-ignored untracked files fail that candidate before evaluation rather than silently losing new source. Ignored files, submodule contents, build environments and separate index state aren't archived. Checkpointing rejects common credential paths (including deletions), such as `.env*`, private keys, `.aws/`, `.ssh/`, `.mola/` and `.beads/`. This is a filename guard, **not secret detection**. Never put secrets in tracked source or prompts.
+The patch compares the working tree against the pinned base, including committed edits and explicitly staged new files. Creating a checkpoint never stages files. Non-ignored untracked files fail that candidate before evaluation rather than silently losing new source. Ignored files, submodule contents, build environments and separate index state aren't archived. Checkpointing rejects common credential paths (including deletions), such as `.env*`, private keys, `.aws/`, `.ssh/`, `.mola/` and `.beads/`. It also refuses a patch whose text contains a [likely secret](#secrets-in-saved-data), including in removed or surrounding lines. Never put secrets in tracked source or prompts.
 
 Default `settings.workspace.retention: keep-dirty` removes only clean, unchanged successful losers after step persistence, checking patch replay first when applicable. Set `retention: all` to retain even those. Use `mola cleanup <run-id>` to preview eligible checkouts for a successful run, then append `--apply` to recheck and remove. Neither mode deletes failed or dirty candidates, patches, Git branches or SQLite evidence.
 

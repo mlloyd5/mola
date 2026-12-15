@@ -3,10 +3,13 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mlloyd5/mola/internal/harness"
+	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/workspace"
 )
 
@@ -40,6 +44,9 @@ type Settings struct {
 		Retention   string `yaml:"retention"`
 		ProjectVars bool   `yaml:"project_vars"`
 	} `yaml:"workspace"`
+	Secrets struct {
+		Allow []string `yaml:"allow"` // harmless text that looks like a secret, e.g. fixture keys
+	} `yaml:"secrets"`
 	StateDir     string   `yaml:"state_dir"`     // default .mola
 	PollInterval Duration `yaml:"poll_interval"` // default poll cadence for triggers without `every`
 	Limits       Limits   `yaml:"limits"`        // defaults applied to every flow
@@ -219,6 +226,43 @@ type projectFile struct {
 type flowFile struct {
 	Flow  `yaml:",inline"`
 	Steps yaml.Node `yaml:"steps"`
+}
+
+// Secrets returns a scanner for the process environment, agent env values and
+// common key formats.
+func (p *Project) Secrets() *secret.Scanner {
+	env := os.Environ()
+	for _, name := range slices.Sorted(maps.Keys(p.Agents)) {
+		agent := p.Agents[name].Env
+		for _, k := range slices.Sorted(maps.Keys(agent)) {
+			env = append(env, k+"="+agent[k])
+		}
+	}
+	return secret.New(env, p.Settings.Secrets.Allow)
+}
+
+// SecretWarnings locates likely credentials in mola.yaml and the flow files,
+// which are usually committed. It never repeats the value.
+func (p *Project) SecretWarnings() ([]string, error) {
+	files := []string{filepath.Join(p.Dir, "mola.yaml")}
+	for _, name := range slices.Sorted(maps.Keys(p.Flows)) {
+		files = append(files, p.Flows[name].Path)
+	}
+	scan := p.Secrets()
+	var out []string
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, found := range scan.Find(string(b)) {
+			out = append(out, fmt.Sprintf("%s:%d: %s", rel(p.Dir, f), found.Line, found.Kind))
+		}
+	}
+	return out, nil
 }
 
 // Load reads and validates the project rooted at dir.

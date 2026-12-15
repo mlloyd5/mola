@@ -49,13 +49,13 @@ func runJSON(ctx context.Context, req Request, name string, args []string, parse
 		return result, fmt.Errorf("%s: %w", name, err)
 	}
 	if r.ExitCode != 0 && strings.TrimSpace(r.Stderr) != "" {
-		return result, errWithOutput(name, r)
+		return result, req.errWithOutput(name, r)
 	}
 	if parseErr != nil {
 		return result, fmt.Errorf("%s: %w", name, parseErr)
 	}
 	if r.ExitCode != 0 {
-		return result, errWithOutput(name, r)
+		return result, req.errWithOutput(name, r)
 	}
 	return result, nil
 }

@@ -84,6 +84,7 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 - [x] Bound work per flow and stable objective fields across runs, including PR updates. Flag final-step overruns, reserve parallel estimates atomically and reject unpriced work under an objective spend policy.
 - [x] Share admissions and reservations using an explicit objective group and stable root identifiers across flows. Require provider enforcement for hard caps; local limits are soft.
 - [x] Save and validate the PR review directly, never injecting its content into shell source. No privileged publisher in the starter.
+- [x] Redact likely credentials before SQLite, run files and logs; refuse patches containing them. `mola scan` checks text bound for Beads and `validate` warns about literals in project YAML. Accident prevention, not a barrier against a worker that hides or encodes a secret.
 - [ ] Build an isolated opt-in repair/test flow and a separate operator-approved publisher with idempotency keys.
 - [x] Finalize status, ordinary rewards and inbox state in one transaction. Recover expired delivery leases on poll. Ambiguous effects require operator review.
 - [x] Operator-confirmed stale manual run reconciliation, interrupted invocation accounting and non-destructive inspection of retained worktrees.

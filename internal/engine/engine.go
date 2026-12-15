@@ -126,7 +126,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return nil, err
 	}
-	if err := writeArtifact(filepath.Join(runDir, "event.json"), string(evJSON)); err != nil {
+	if err := writeArtifact(filepath.Join(runDir, "event.json"), e.Store.Secrets.RedactJSON(string(evJSON))); err != nil {
 		return nil, err
 	}
 	if err := e.Store.StartRun(ctx, run, token); err != nil {
@@ -190,7 +190,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 		rewards = e.rewards(rs, status)
 	}
 	if runErr != nil {
-		run.Error = runErr.Error()
+		run.Error = e.Store.Secrets.Redact(runErr.Error())
 	}
 	run.CostUSD = rs.ctx.Cost
 	run.Steps = rs.ctx.Iteration
@@ -266,7 +266,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		}
 		rs.ctx.Last = state
 		state.OutputFile = filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.out", rs.ctx.Iteration, st.ID))
-		if writeErr := writeArtifact(state.OutputFile, res.output); writeErr != nil {
+		if writeErr := writeArtifact(state.OutputFile, e.Store.Secrets.Redact(res.output)); writeErr != nil {
 			err = errors.Join(err, fmt.Errorf("step output: %w", writeErr))
 			rec.Status, rec.Error = "error", err.Error()
 		}
@@ -320,7 +320,7 @@ func (e *Engine) exec(ctx context.Context, fl *config.Flow, st *config.Step, rs 
 		}
 		if r.ExitCode != 0 {
 			return stepResult{output: r.Stdout, exit: r.ExitCode},
-				fmt.Errorf("step %s: shell exited %d: %s", st.ID, r.ExitCode, tail(r.Stderr))
+				fmt.Errorf("step %s: shell exited %d: %s", st.ID, r.ExitCode, e.tail(r.Stderr))
 		}
 		return stepResult{output: r.Stdout, next: st.Next}, nil
 	case config.KindGate:
@@ -335,7 +335,7 @@ func (e *Engine) exec(ctx context.Context, fl *config.Flow, st *config.Step, rs 
 		case 1:
 			res.next = st.Else
 		default:
-			return res, fmt.Errorf("step %s: gate exited %d (0=then, 1=else): %s", st.ID, r.ExitCode, tail(r.Stderr))
+			return res, fmt.Errorf("step %s: gate exited %d (0=then, 1=else): %s", st.ID, r.ExitCode, e.tail(r.Stderr))
 		}
 		return res, nil
 	case config.KindScore:
@@ -448,7 +448,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		}
 		return harness.Result{}, agentName, err
 	}
-	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Env: env, Timeout: timeout})
+	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Env: env, Timeout: timeout, Redact: e.Store.Secrets.Redact})
 	call.Cost, call.Known, call.Input, call.Output = r.CostUSD, r.CostKnown, r.InputTokens, r.OutputTokens
 	call.Outcome = "ok"
 	switch {
@@ -505,7 +505,7 @@ func (e *Engine) execScore(ctx context.Context, st *config.Step, rs *runState, t
 		return res, err
 	}
 	if r.ExitCode != 0 {
-		return res, fmt.Errorf("step %s: score exited %d: %s", st.ID, r.ExitCode, tail(r.Stderr))
+		return res, fmt.Errorf("step %s: score exited %d: %s", st.ID, r.ExitCode, e.tail(r.Stderr))
 	}
 	score, err := parseScore(r.Stdout)
 	if err != nil {
@@ -567,7 +567,7 @@ func (e *Engine) script(ctx context.Context, stepID, cmdTmpl string, rs *runStat
 	return r, nil
 }
 
-// Never follow a pre-existing output symlink or reuse stale evidence.
+// Callers redact data first. Never follow a pre-existing output symlink or reuse stale evidence.
 func writeArtifact(path, data string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -591,6 +591,10 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 		"MOLA_EVENT_FILE=" + filepath.Join(c.RunDir, "event.json"),
 		"MOLA_ITERATION=" + strconv.Itoa(c.Iteration),
 		"MOLA_COST_USD=" + strconv.FormatFloat(c.Cost, 'f', -1, 64),
+	}
+	// Lets scripts call "$MOLA_BIN" scan without mola on PATH.
+	if bin, err := os.Executable(); err == nil {
+		env = append(env, "MOLA_BIN="+bin)
 	}
 	if c.Last != nil {
 		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+c.Last.OutputFile)
@@ -661,8 +665,9 @@ func extractJSON(s string) (any, error) {
 	return nil, errors.New("no JSON value found")
 }
 
-func tail(s string) string {
-	s = strings.TrimSpace(s)
+// tail redacts before cutting, so a cut can't leave part of a secret behind.
+func (e *Engine) tail(s string) string {
+	s = e.Store.Secrets.Redact(strings.TrimSpace(s))
 	if len(s) > 1000 {
 		return "…" + s[len(s)-1000:]
 	}
