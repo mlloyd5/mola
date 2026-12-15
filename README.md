@@ -12,17 +12,20 @@ Agents, prompts, harnesses and models are all set in mola's own YAML. Scheduling
 
 ## Quick start
 
+**[Getting started with Mola](GETTING_STARTED.md)** walks you through the dashboard, an offline optimization experiment, switching between Pi and OpenCode, and setting up your own project.
+
+From the repository root, try these examples without an API key or model calls:
+
 ```bash
 go build -o mola ./cmd/mola
+./mola -C examples/starter validate
 ./mola -C examples/starter flows
-./mola -C examples/starter run climb-demo      # offline loop demo, no model calls
-./mola -C examples/starter run bandit-demo     # offline agent-pool demo; then: ./mola -C examples/starter arms
-./mola -C examples/starter run pr-digest       # real Claude call
-./mola -C examples/starter runs
-./mola -C examples/starter show <run-id>
-./mola -C examples/starter experiments <run-id>  # parallel candidates as JSON
-./mola -C examples/starter serve               # poll every triggered flow
+./mola -C examples/starter run climb-demo
+./mola -C examples/starter run best-of-n
+./mola -C examples/starter ui
 ```
+
+Press **3** for Runs, then **Enter** to inspect a run. For a noninteractive summary, use `./mola -C examples/starter runs`.
 
 ## Monitoring active flows
 
