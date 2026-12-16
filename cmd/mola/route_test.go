@@ -55,9 +55,27 @@ func TestUIOpensFirstProjectThatLoads(t *testing.T) {
 	if err := os.CopyFS(good, os.DirFS("../../examples/beads")); err != nil {
 		t.Fatal(err)
 	}
-	refs := []config.ProjectRef{{Name: "broken", Dir: broken}, {Name: "good", Dir: good}}
+	// Valid config, but a database that is not SQLite.
+	corrupt := t.TempDir()
+	if err := os.CopyFS(corrupt, os.DirFS("../../examples/beads")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := config.Load(corrupt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(p.Settings.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Settings.StateDir, "mola.db"), []byte(strings.Repeat("not a database ", 512)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refs := []config.ProjectRef{{Name: "broken", Dir: broken}, {Name: "corrupt", Dir: corrupt}, {Name: "good", Dir: good}}
 	if got := uiProject(refs, "."); got != good {
 		t.Fatal("opened", got)
+	}
+	if _, err := os.Stat(filepath.Join(good, ".mola", "mola.db")); err == nil {
+		t.Fatal("choosing a project created its database")
 	}
 	if got := uiProject(refs[:1], "."); got != broken {
 		t.Fatal("with nothing loadable, want the first so its error shows; got", got)

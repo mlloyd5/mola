@@ -80,6 +80,8 @@ func TestRouteValidation(t *testing.T) {
 		{"routes: [{match: {priority: high}, flow: f}]", ticketFlow, "high"},
 		{"agents: {}", ticketFlow, "no route sends it tickets"},
 		{"routes: [{match: {}, flow: f}]", unbounded, "objective_fields: [issue]"},
+		{"routes: [{match: {labels: [bug, approved]}, flow: f}]", ticketFlow, "approval label approved"},
+		{"tickets: {approve_label: go}\nroutes: [{match: {labels: go}, flow: f}]", ticketFlow, "approval label go"},
 	} {
 		_, err := Load(routeProject(t, c.yaml, map[string]string{"f": c.flow}))
 		if err == nil || !strings.Contains(err.Error(), c.want) {

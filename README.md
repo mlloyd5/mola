@@ -38,7 +38,7 @@ In another terminal pointing to the same project, run:
 ./mola -C examples/starter status -json     # combine with -watch for one JSON array per line
 ```
 
-**Mission control.** `mola ui` is a Go/Bubble Tea terminal application, not a chat or web service. It opens on what needs you, across the current project and every project in `mola projects`. Run it outside a project and it uses that list alone. See [the dashboard guide](docs/tui.md) for a mockup of every screen.
+**Mission control.** `mola ui` is a Go/Bubble Tea terminal application, not a chat or web service. It opens on what needs you, across the current project and every project in `mola projects`. Run it outside a project and it uses that list alone, starting from the first project that opens; any that don't are shown as `broken`. See [the dashboard guide](docs/tui.md) for a mockup of every screen.
 
 | Screen | Shows |
 |---|---|
@@ -245,7 +245,7 @@ routes:                              # tried in order; the first match wins
     flow: plan
 ```
 
-`type` and `priority` match any listed value. `labels` must all be present. Every condition in a rule has to hold. Each destination is a flow with a ticket trigger and a limit on runs per ticket:
+`type` and `priority` match any listed value. `labels` must all be present, and may not include the approval label, so approving or holding a ticket never changes its flow. Every condition in a rule has to hold. Each destination is a flow with a ticket trigger and a limit on runs per ticket:
 
 ```yaml
 trigger: {type: ticket, every: 1m}
