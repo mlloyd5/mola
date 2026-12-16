@@ -341,13 +341,19 @@ steps:
       minimize: false
       judge: reviewer            # judge: agent that picks a winner
       judge_prompt: ...          # judge: optional; must make it reply {"winner": <index>}
+      vote_fields: [effort]      # vote: decide each JSON field by its own majority
+      quorum: 2                  # vote: branches that must agree; otherwise else, or fail
       concurrency: 0             # max branches at once, 0 = all
     next: apply
 ```
 
 - **all** has no winner; the output is a JSON array of `{index, agent, output, score, error, ...}`.
 - **best** runs `score` per branch (with `MOLA_BRANCH_INDEX` and `MOLA_BRANCH_OUTPUT_FILE`) and takes the highest (lowest with `minimize`), breaking ties by lowest index. An optional `threshold` rejects the entire round if even the winner falls short (above the threshold for minimization).
-- **vote** takes the most common output (JSON compared structurally; ties go to the lowest index). Good for classification.
+- **vote** takes the most common output (JSON compared structurally; ties go to the lowest index). Good for classification. `.Steps.<id>.Agreement` is the share of successful branches that gave the winning output.
+
+**Councils.** To have several agents classify something along more than one axis, ask for a JSON object and list the fields in `vote_fields`. Each field gets its own majority, so `{easy, narrow}`, `{easy, broad}` and `{hard, narrow}` give `{"effort": "easy", "scope": "narrow"}`. String values compare trimmed and case-insensitively. A branch whose reply lacks a field, or isn't a JSON object, still counts toward the total but backs no value. The step's output is the verdict object, so add `output: json` to read `.Steps.<id>.JSON.effort`. `.Steps.<id>.Votes.<field>` has `.Value`, `.Count`, `.Total` and `.Agreement`, and `.Agreement` on the step is the lowest across fields. `.Winner` is the first branch that matches every field, or -1 if none does.
+
+`quorum: N` requires at least N branches to agree on the output, or on every vote field. A step that misses it takes its `else` edge (allowed only with a quorum), for example to escalate to a stronger model or a person; without `else` the step fails. `examples/starter/flows/triage-council.yaml` has Haiku, Sonnet and Opus size up a task this way.
 - **judge** shows the judge agent every successful output as `.Candidates` and parses `{"winner": n}` from its reply. With `blind: true` the candidate list contains only indices and output; this does not redact identities in the text itself. `mola show` includes the judge reply.
 
 Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` Mola creates a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/` and preserves the workdir's relative location inside the checkout. Repeated visits add a visit suffix. Each source checkout's committed HEAD is pinned once per parallel step visit; uncommitted source edits are not copied. Failed branches are excluded from selection. If every branch fails, the step fails. A worker or branch scorer timeout also stops the run even if another branch answered; check external effects before retrying. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir` and `.WinnerBranch`. Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.

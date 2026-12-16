@@ -47,6 +47,8 @@ type Parallel struct {
 	Minimize          bool     `yaml:"minimize"`     // select: best — lower is better
 	Judge             string   `yaml:"judge"`        // select: judge — agent name
 	JudgePrompt       string   `yaml:"judge_prompt"` // select: judge — optional template
+	VoteFields        []string `yaml:"vote_fields"`  // select: vote — vote on each of these JSON fields separately
+	Quorum            int      `yaml:"quorum"`       // select: vote — branches that must agree (per field); else edge or failure
 	Concurrency       int      `yaml:"concurrency"`  // max branches at once, 0 = all
 }
 
@@ -209,6 +211,19 @@ func (p *Project) validateParallel(st *Step) error {
 	}
 	if pa.Score != "" && mode != SelectBest {
 		return fmt.Errorf("step %s: parallel: score only applies to select: best", st.ID)
+	}
+	if (len(pa.VoteFields) > 0 || pa.Quorum != 0) && mode != SelectVote {
+		return fmt.Errorf("step %s: parallel: vote_fields and quorum only apply to select: vote", st.ID)
+	}
+	if pa.Quorum < 0 || pa.Quorum > len(branches) {
+		return fmt.Errorf("step %s: parallel: quorum must be between 1 and the %d branches", st.ID, len(branches))
+	}
+	seen := map[string]bool{}
+	for _, f := range pa.VoteFields {
+		if strings.TrimSpace(f) == "" || seen[f] {
+			return fmt.Errorf("step %s: parallel: vote_fields must be distinct, non-empty names", st.ID)
+		}
+		seen[f] = true
 	}
 	if (pa.Judge != "" || pa.JudgePrompt != "" || pa.Blind) && mode != SelectJudge {
 		return fmt.Errorf("step %s: parallel: judge only applies to select: judge", st.ID)

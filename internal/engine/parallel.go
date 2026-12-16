@@ -63,6 +63,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	state.Branches, state.Winner, state.WinnerWorkdir, state.WinnerBranch = nil, -1, "", ""
 	state.experiment = nil
 	state.Judgment = ""
+	state.Agreement, state.Votes = 0, nil
 
 	// Everything derived from shared run state is prepared here, before any
 	// goroutine starts; branches only read their own copies.
@@ -182,7 +183,31 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			return fail(fmt.Errorf("best score %g misses threshold %g", *res.score, *pa.Threshold))
 		}
 	case config.SelectVote:
-		winner = vote(ok)
+		var short string
+		if len(pa.VoteFields) > 0 {
+			var verdict map[string]any
+			winner, verdict, state.Votes, short = voteFields(ok, pa.VoteFields, pa.Quorum)
+			state.Agreement = 1
+			for _, v := range state.Votes {
+				state.Agreement = min(state.Agreement, v.Agreement)
+			}
+			b, _ := json.Marshal(verdict)
+			res.output = string(b)
+		} else {
+			var count int
+			winner, count = vote(ok)
+			state.Agreement = float64(count) / float64(len(ok))
+			if count < max(pa.Quorum, 1) {
+				short = fmt.Sprintf("%d of %d branches agree", count, len(ok))
+			}
+		}
+		if short != "" {
+			if st.Else == "" {
+				state.Winner = winner
+				return fail(fmt.Errorf("quorum %d not met: %s", pa.Quorum, short))
+			}
+			res.next = st.Else
+		}
 	case config.SelectJudge:
 		w, cost, err := e.judge(ctx, rs, st, rs.ctx, ok, baseEnv, timeout)
 		res.cost += cost
@@ -200,7 +225,9 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	state.Branches, state.Winner = results, winner
 	if winner >= 0 {
 		w := results[winner]
-		res.output = w.Output
+		if len(pa.VoteFields) == 0 {
+			res.output = w.Output
+		}
 		state.WinnerWorkdir, state.WinnerBranch = w.Workdir, w.Branch
 	}
 	return res, nil
@@ -331,26 +358,104 @@ func (e *Engine) judge(ctx context.Context, rs *runState, st *config.Step, c *Co
 }
 
 // vote returns the index of the most common output (JSON outputs compare
-// structurally); ties go to the group with the lowest branch index.
-func vote(ok []BranchResult) int {
+// structurally) and how many branches gave it; ties go to the group with the
+// lowest branch index.
+func vote(ok []BranchResult) (int, int) {
+	keys := make([]string, len(ok))
+	for i, r := range ok {
+		keys[i] = voteKey(r.Output)
+	}
+	i, n := plurality(keys)
+	return ok[i].Index, n
+}
+
+// plurality returns the position of the first occurrence of the most common
+// non-empty key and its count; ties go to the key seen first. With no
+// non-empty key it returns -1, 0.
+func plurality(keys []string) (int, int) {
 	counts := map[string]int{}
-	first := map[string]int{}
-	var order []string
-	for _, r := range ok {
-		k := voteKey(r.Output)
-		if _, seen := first[k]; !seen {
-			first[k] = r.Index
-			order = append(order, k)
-		}
-		counts[k]++
-	}
-	best := order[0]
-	for _, k := range order[1:] {
-		if counts[k] > counts[best] {
-			best = k
+	for _, k := range keys {
+		if k != "" {
+			counts[k]++
 		}
 	}
-	return first[best]
+	best := -1
+	for i, k := range keys {
+		if k != "" && (best < 0 || counts[k] > counts[keys[best]]) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return -1, 0
+	}
+	return best, counts[keys[best]]
+}
+
+// Vote is the result of voting on one field: the winning value, how many of
+// Total successful branches gave it, and that share as Agreement. A branch
+// whose output lacks the field (or isn't a JSON object) counts in Total but
+// votes for nothing.
+type Vote struct {
+	Value     any     `json:"value"`
+	Count     int     `json:"count"`
+	Total     int     `json:"total"`
+	Agreement float64 `json:"agreement"`
+}
+
+// voteFields votes on each field independently. Strings compare trimmed and
+// case-insensitively; the winning value is reported as the first branch that
+// gave it wrote it. The winner is the lowest-index branch that matches every
+// field's verdict, or -1. short describes the first field under quorum.
+func voteFields(ok []BranchResult, fields []string, quorum int) (winner int, verdict map[string]any, votes map[string]Vote, short string) {
+	objs := make([]map[string]any, len(ok))
+	for i, r := range ok {
+		v, _ := extractJSON(r.Output)
+		objs[i], _ = v.(map[string]any)
+	}
+	verdict, votes = map[string]any{}, map[string]Vote{}
+	keys := make([][]string, len(fields))
+	winKeys := make([]string, len(fields))
+	for f, name := range fields {
+		keys[f] = make([]string, len(ok))
+		for i, o := range objs {
+			if v, has := o[name]; has && v != nil {
+				keys[f][i] = fieldKey(v)
+			}
+		}
+		i, n := plurality(keys[f])
+		vt := Vote{Count: n, Total: len(ok), Agreement: float64(n) / float64(len(ok))}
+		if i >= 0 {
+			vt.Value, winKeys[f] = objs[i][name], keys[f][i]
+			verdict[name] = vt.Value
+		}
+		votes[name] = vt
+		if short == "" && n < max(quorum, 1) {
+			short = fmt.Sprintf("%s has %d of %d branches agreeing", name, n, len(ok))
+		}
+	}
+	winner = -1
+	for i := range ok {
+		match := true
+		for f := range fields {
+			if winKeys[f] == "" || keys[f][i] != winKeys[f] {
+				match = false
+				break
+			}
+		}
+		if match {
+			winner = ok[i].Index
+			break
+		}
+	}
+	return winner, verdict, votes, short
+}
+
+func fieldKey(v any) string {
+	if s, isStr := v.(string); isStr {
+		v = strings.ToLower(strings.TrimSpace(s))
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 func voteKey(out string) string {

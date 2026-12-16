@@ -168,6 +168,92 @@ steps:
 	}
 }
 
+func TestParallelVoteFields(t *testing.T) {
+	e, fl := setupProject(t, twoAgents, `
+steps:
+  triage:
+    parallel:
+      branches:
+        - {agent: dry, prompt: '{"effort": "easy", "scope": "narrow"}'}
+        - {agent: dry, prompt: 'Sure: {"effort": " Easy", "scope": "broad"}'}
+        - {agent: dry2, prompt: '{"effort": "hard", "scope": "narrow"}'}
+      select: vote
+      vote_fields: [effort, scope]
+      quorum: 2
+    output: json
+    next: check
+  check:
+    gate: test '{{ .Steps.triage.Winner }} {{ .Steps.triage.JSON.effort }} {{ .Steps.triage.JSON.scope }} {{ .Steps.triage.Votes.effort.Count }}/{{ .Steps.triage.Votes.effort.Total }} {{ printf "%.2f" .Steps.triage.Agreement }}' = '0 easy narrow 2/3 0.67'
+    then: done
+    else: fail
+`)
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	if steps[0].Output != `{"effort":"easy","scope":"narrow"}` {
+		t.Fatalf("verdict: %s", steps[0].Output)
+	}
+}
+
+func TestParallelVoteFieldsNoUnanimousBranch(t *testing.T) {
+	e, fl := setupProject(t, twoAgents, `
+steps:
+  triage:
+    parallel:
+      branches:
+        - {prompt: '{"a": 1, "b": 3}'}
+        - {prompt: '{"a": 1}'}
+        - {prompt: '{"b": 2}'}
+        - {prompt: 'not json'}
+        - {prompt: '{"b": 2}'}
+      agent: dry
+      select: vote
+      vote_fields: [a, b]
+    next: check
+  check:
+    gate: test '{{ .Steps.triage.Winner }} {{ .Steps.triage.Output }} {{ .Steps.triage.Agreement }}' = '-1 {"a":1,"b":2} 0.4'
+    then: done
+    else: fail
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+}
+
+func TestParallelQuorum(t *testing.T) {
+	const branches = `
+      branches:
+        - {prompt: '{"effort": "easy"}'}
+        - {prompt: '{"effort": "hard"}'}
+        - {prompt: 'unsure'}
+      agent: dry
+      select: vote
+      quorum: 2
+`
+	// A split council takes else when there is one.
+	e, fl := setupProject(t, twoAgents, `
+steps:
+  triage:
+    parallel:`+branches+`      vote_fields: [effort]
+    next: fail
+    else: escalate
+  escalate:
+    gate: test '{{ .Steps.triage.Votes.effort.Count }} {{ .Steps.triage.JSON }}' = '1 <no value>'
+    then: done
+    else: fail
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+
+	// Without else, a missed quorum fails the step; whole-output votes count too.
+	e, fl = setupProject(t, twoAgents, `
+steps:
+  triage:
+    parallel:`+branches)
+	r, steps := runFlow(t, e, fl, nil)
+	if r.Status != store.StatusFailed || !strings.Contains(steps[0].Error, "quorum 2 not met: 1 of 3 branches agree") {
+		t.Fatalf("status=%s err=%s", r.Status, steps[0].Error)
+	}
+}
+
 func TestParallelPartialFailure(t *testing.T) {
 	e, fl := setupProject(t, `
 agents:
