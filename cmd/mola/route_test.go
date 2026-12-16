@@ -105,9 +105,9 @@ func TestUIViewsProjectWithoutDatabase(t *testing.T) {
 	if !uiOpens(dir) {
 		t.Fatal("a project that has never run should open")
 	}
-	st, err := openState(p, true)
-	if err != nil {
-		t.Fatal("read-only state directory:", err)
+	st, temp, err := openState(p, true)
+	if err != nil || !temp {
+		t.Fatal("read-only state directory:", temp, err)
 	}
 	defer st.Close()
 	db := filepath.Join(p.Settings.StateDir, "mola.db")
@@ -115,7 +115,7 @@ func TestUIViewsProjectWithoutDatabase(t *testing.T) {
 		t.Fatal("viewing created a database:", err)
 	}
 	eng := &engine.Engine{Project: p, Store: st}
-	sites, err := openSites(eng)
+	sites, err := openSites(eng, temp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +139,43 @@ func TestUIViewsProjectWithoutDatabase(t *testing.T) {
 	got := next.(dashboard).eng
 	if got == eng || got.Project.Dir != p.Dir {
 		t.Fatal("dashboard still shows the in-memory store")
+	}
+	t.Cleanup(func() { got.Store.Close() })
+}
+
+// A run may create the database while the dashboard starts. The store chosen
+// first must still be known as temporary, or nothing would ever replace it.
+func TestUIFollowsDatabaseCreatedDuringStartup(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../examples/beads")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MOLA_PROJECTS", filepath.Join(t.TempDir(), "projects.yaml"))
+	p, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, temp, err := openState(p, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	real, err := store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	real.Close()
+	eng := &engine.Engine{Project: p, Store: st}
+	sites, err := openSites(eng, temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	m := dashboard{ctx: t.Context(), eng: eng, sites: sites, width: 90, height: 24, tab: tabLive, screen: snapshot{at: at}}
+	next, _ := m.Update(refresh{at})
+	got := next.(dashboard).eng
+	if got == eng {
+		t.Fatal("dashboard kept the in-memory store")
 	}
 	t.Cleanup(func() { got.Store.Close() })
 }

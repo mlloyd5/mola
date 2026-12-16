@@ -56,7 +56,7 @@ esac
 	db, err := store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
 	c.check(err)
 	eng := &engine.Engine{Project: p, Store: db}
-	sites, err := openSites(eng)
+	sites, err := openSites(eng, false)
 	c.check(err)
 	t.Cleanup(func() {
 		for _, s := range sites {

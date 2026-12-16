@@ -29,7 +29,8 @@ type site struct {
 }
 
 // openSites lists the current project and every project in the user's list.
-func openSites(current *engine.Engine) ([]*site, error) {
+// temp says the current project is shown from an in-memory store.
+func openSites(current *engine.Engine, temp bool) ([]*site, error) {
 	refs, err := config.Projects()
 	if err != nil {
 		return nil, err
@@ -39,12 +40,12 @@ func openSites(current *engine.Engine) ([]*site, error) {
 	for _, r := range refs {
 		s := &site{name: r.Name, dir: r.Dir}
 		if sameDir(r.Dir, current.Project.Dir) {
-			s.eng, s.temp, found = current, noDatabase(current.Project), true
+			s.eng, s.temp, found = current, temp, true
 		}
 		out = append(out, s)
 	}
 	if !found {
-		out = slices.Insert(out, 0, &site{name: filepath.Base(current.Project.Dir), dir: current.Project.Dir, eng: current, temp: noDatabase(current.Project)})
+		out = slices.Insert(out, 0, &site{name: filepath.Base(current.Project.Dir), dir: current.Project.Dir, eng: current, temp: temp})
 	}
 	return out, nil
 }
