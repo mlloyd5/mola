@@ -154,9 +154,9 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 | `in progress` | Started, but not by a run that this project knows | `h` hold if approved |
 | `waiting` | Blocked, deferred or assigned to someone | `h` hold if approved |
 
-- **Approve** adds the approval label. It fails if the ticket was edited after it was last read, so you can't approve text you haven't seen. An edit in the moment between that check and the label being added would be missed.
+- **Approve** adds the approval label. It fails if the ticket was edited after it was last read, or if a label change now sends it to a different flow, so you can't approve text or a flow you haven't seen. An edit in the moment between that check and the label being added would be missed.
 - **Hold** removes the label. It doesn't stop a run that has started.
-- **Complete** closes the ticket and notes the accepted run.
+- **Complete** closes the ticket and notes the accepted run. It fails if the ticket was edited after it was last read.
 - **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.
 
 To send a ticket to another flow, change its type, labels or priority in Beads.

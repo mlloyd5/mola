@@ -146,17 +146,22 @@ const ClaimPrefix = "mola:"
 // The functions below change tickets. Only call them for an explicit operator
 // decision; flows make their own changes.
 
-// Approve labels t as ready to run, provided it still reads as the operator
-// saw it. Beads cannot guard a label by revision, so this check is best effort.
-func Approve(ctx context.Context, dir, label string, t Ticket) error {
-	now, err := Show(ctx, dir, t.ID)
+// Approve labels t to run in the flow the operator saw, provided it still
+// reads as they saw it. Labels can change the route without changing the
+// text, so the route is decided again. Beads can't guard a label by revision,
+// so an edit between this check and the write is still missed.
+func Approve(ctx context.Context, p *config.Project, t Ticket, seen Decision) error {
+	now, err := Show(ctx, p.Dir, t.ID)
 	if err != nil {
 		return err
 	}
-	if now.EventID() != t.EventID() || now.Status != t.Status {
+	if now.EventID() != t.EventID() || now.Status != t.Status || now.Assignee != t.Assignee {
 		return fmt.Errorf("%s changed since you read it; check it again", t.ID)
 	}
-	_, err = run(ctx, dir, "label", "add", t.ID, label)
+	if d := Decide(p, now, true); d.Flow != seen.Flow || d.Rule != seen.Rule {
+		return fmt.Errorf("%s is now routed by %s; check it again", t.ID, d.Why)
+	}
+	_, err = run(ctx, p.Dir, "label", "add", t.ID, p.Tickets.ApproveLabel)
 	return err
 }
 
@@ -172,10 +177,18 @@ func Release(ctx context.Context, dir string, t Ticket) error {
 	return err
 }
 
-// Complete closes a ticket after the operator accepted a run's work.
+// Complete closes a ticket after the operator accepted a run's work, provided
+// its requirements are still the ones they judged the work against.
 func Complete(ctx context.Context, dir string, t Ticket, runID string) error {
-	_, err := run(ctx, dir, "update", t.ID, "--if-assignee", t.Assignee, "--if-status", t.Status, "--status", "closed",
-		"--append-notes", "Operator accepted Mola run "+runID)
+	now, err := Show(ctx, dir, t.ID)
+	if err != nil {
+		return err
+	}
+	if now.EventID() != t.EventID() || now.Status != t.Status || now.Assignee != t.Assignee {
+		return fmt.Errorf("%s changed since you read it; check it again", t.ID)
+	}
+	_, err = run(ctx, dir, "update", t.ID, "--if-revision", now.Revision, "--if-assignee", t.Assignee, "--if-status", t.Status,
+		"--status", "closed", "--append-notes", "Operator accepted Mola run "+runID)
 	return err
 }
 

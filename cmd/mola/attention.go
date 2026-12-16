@@ -231,6 +231,7 @@ func (s *snapshot) work() {
 // ticket adds the ticket's text and the decisions its state allows.
 func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	dir, label, t := p.dir, eng.Project.Tickets.ApproveLabel, r.t
+	seen := r.Decision
 	scan := eng.Store.Secrets
 	e.title = r.Ticket
 	orNone := func(s string) string {
@@ -267,7 +268,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	}
 	if state == workUnapproved {
 		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?", run: func(ctx context.Context) (string, error) {
-			return "Approved " + t.ID, ticket.Approve(ctx, dir, label, t)
+			return "Approved " + t.ID, ticket.Approve(ctx, eng.Project, t, seen)
 		}})
 	}
 	if state != workRunning && slices.Contains(t.Labels, label) {

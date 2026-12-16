@@ -133,8 +133,8 @@ func run(args []string) (result error) {
 	}
 	// The dashboard covers every listed project, so it can open from anywhere.
 	if _, err := os.Stat(filepath.Join(*dir, "mola.yaml")); cmd == "ui" && errors.Is(err, os.ErrNotExist) {
-		if refs, err := config.Projects(); err == nil && len(refs) > 0 {
-			*dir = refs[0].Dir
+		if refs, err := config.Projects(); err == nil {
+			*dir = uiProject(refs, *dir)
 		}
 	}
 	proj, err := config.Load(*dir)
@@ -583,6 +583,21 @@ type multi []string
 
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
+
+// uiProject picks the first listed project that loads. The others still
+// appear in Attention, where a broken one is reported. If none loads, the
+// first is used so that its error is shown.
+func uiProject(refs []config.ProjectRef, fallback string) string {
+	for _, r := range refs {
+		if _, err := config.Load(r.Dir); err == nil {
+			return r.Dir
+		}
+	}
+	if len(refs) > 0 {
+		return refs[0].Dir
+	}
+	return fallback
+}
 
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {

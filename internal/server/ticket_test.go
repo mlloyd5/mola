@@ -163,6 +163,22 @@ func TestEditedTicketRunsWithNewContent(t *testing.T) {
 	}
 }
 
+// A label change that keeps the same flow must still reach the run.
+func TestQueuedTicketRunsWithCurrentLabels(t *testing.T) {
+	b := newBoard(t)
+	b.set(ready("bug", "1", "approved"))
+	b.queue("fix")
+	b.set(ready("bug", "1", "approved", "security"))
+	if b.run("fix") != 1 {
+		t.Fatal("did not run")
+	}
+	runs, err := b.srv.Engine.Store.ListRuns(t.Context(), "fix", 10)
+	b.check(err)
+	if !strings.Contains(runs[0].Event, `"labels":["approved","security"]`) {
+		t.Fatal(runs[0].Event)
+	}
+}
+
 func TestBeadsOutageKeepsTicketQueued(t *testing.T) {
 	b := newBoard(t)
 	b.set(ready("bug", "1", "approved"))
