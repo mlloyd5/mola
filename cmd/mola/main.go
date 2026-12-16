@@ -171,7 +171,7 @@ func run(args []string) (result error) {
 		return cmdRoute(ctx, proj, cargs, os.Stdout)
 	}
 
-	st, err := openState(proj, cmd == "ui")
+	st, temp, err := openState(proj, cmd == "ui")
 	if err != nil {
 		return err
 	}
@@ -266,7 +266,7 @@ func run(args []string) (result error) {
 		}
 		return st.Resolve(ctx, id, cargs[0])
 	case "ui":
-		return cmdUI(ctx, eng, cargs)
+		return cmdUI(ctx, eng, temp, cargs)
 	case "status":
 		return cmdStatus(ctx, st, cargs)
 	case "runs":
@@ -617,13 +617,17 @@ func uiOpens(dir string) bool {
 }
 
 // openState opens p's database. Only viewing a project that has never run
-// uses an empty in-memory store instead, so that it creates no state; the
-// dashboard moves to the database once a run creates it (see site.refresh).
-func openState(p *config.Project, viewing bool) (*store.Store, error) {
+// uses an empty in-memory store instead, so that it creates no state, and
+// reports temp; the dashboard moves to the database once a run creates it
+// (see site.handoff). Callers must use temp rather than check the file
+// again, as a run may create it in between.
+func openState(p *config.Project, viewing bool) (st *store.Store, temp bool, err error) {
 	if viewing && noDatabase(p) {
-		return store.Open(":memory:")
+		st, err = store.Open(":memory:")
+		return st, true, err
 	}
-	return store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
+	st, err = store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
+	return st, false, err
 }
 
 // noDatabase reports whether p has never run, so has no local state yet.

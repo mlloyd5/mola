@@ -74,11 +74,11 @@ type dashboard struct {
 	offset                  int
 }
 
-func cmdUI(ctx context.Context, e *engine.Engine, args []string) error {
+func cmdUI(ctx context.Context, e *engine.Engine, temp bool, args []string) error {
 	if len(args) != 0 {
 		return fmt.Errorf("usage: mola ui")
 	}
-	sites, err := openSites(e)
+	sites, err := openSites(e, temp)
 	if err != nil {
 		return err
 	}
