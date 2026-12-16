@@ -1,0 +1,248 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/ticket"
+)
+
+// site is one project shown on the dashboard.
+type site struct {
+	name, dir string
+
+	mu   sync.Mutex
+	eng  *engine.Engine
+	err  error
+	temp bool // no database yet: viewing a project must not create one
+}
+
+// openSites lists the current project and every project in the user's list.
+func openSites(current *engine.Engine) ([]*site, error) {
+	refs, err := config.Projects()
+	if err != nil {
+		return nil, err
+	}
+	var out []*site
+	found := false
+	for _, r := range refs {
+		s := &site{name: r.Name, dir: r.Dir}
+		if sameDir(r.Dir, current.Project.Dir) {
+			s.eng, found = current, true
+		}
+		out = append(out, s)
+	}
+	if !found {
+		out = slices.Insert(out, 0, &site{name: filepath.Base(current.Project.Dir), dir: current.Project.Dir, eng: current})
+	}
+	return out, nil
+}
+
+func sameDir(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return a == b
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
+
+func (s *site) engine() (*engine.Engine, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.eng, s.err
+}
+
+// refresh opens the project, or retries one that failed or had no database.
+func (s *site) refresh() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.eng != nil && !s.temp {
+		return
+	}
+	p, err := config.Load(s.dir)
+	if err != nil {
+		s.err = err
+		return
+	}
+	path := filepath.Join(p.Settings.StateDir, "mola.db")
+	_, err = os.Stat(path)
+	temp := errors.Is(err, os.ErrNotExist)
+	if temp && s.eng != nil {
+		return
+	}
+	if temp {
+		path = ":memory:"
+	}
+	db, err := store.Open(path)
+	if err != nil {
+		s.err = err
+		return
+	}
+	db.Secrets = p.Secrets()
+	// A temporary store may still be in use by a reader; it holds nothing and
+	// is released with the process.
+	s.eng, s.err, s.temp = &engine.Engine{Project: p, Store: db, Log: slog.New(slog.DiscardHandler)}, nil, temp
+}
+
+func (s *site) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.eng != nil {
+		s.eng.Store.Close()
+	}
+}
+
+// board is one reading of every project's tickets. Beads is too slow to ask
+// on each redraw, so readers share the latest board. It is never modified.
+type board struct {
+	started, at time.Time
+	sites       map[*site]siteWork
+}
+
+type siteWork struct {
+	rows     []routeRow
+	noRoutes bool
+	err      error
+}
+
+const boardAge = 30 * time.Second
+
+func loadBoard(ctx context.Context, sites []*site) *board {
+	b := &board{started: time.Now(), sites: map[*site]siteWork{}}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, s := range sites {
+		wg.Go(func() {
+			s.refresh()
+			eng, err := s.engine()
+			if err != nil {
+				return // reported from the site itself
+			}
+			w := siteWork{noRoutes: len(eng.Project.Routes) == 0}
+			if !w.noRoutes {
+				w.rows, w.err = workRows(ctx, eng)
+			}
+			mu.Lock()
+			b.sites[s] = w
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	b.at = time.Now()
+	return b
+}
+
+// workRows is the dry run plus tickets in progress and the runs behind them.
+func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
+	rows, err := ticketRows(ctx, eng.Project, "open", "in_progress", "blocked")
+	if err != nil {
+		return nil, err
+	}
+	if err := addDeliveries(ctx, eng.Store, rows); err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		r := &rows[i]
+		id, claimed := strings.CutPrefix(r.t.Assignee, ticket.ClaimPrefix)
+		if !claimed && r.Delivery != nil {
+			id = r.Delivery.RunID
+		}
+		if id == "" {
+			continue
+		}
+		// The run may belong to another checkout's database.
+		if run, err := eng.Store.LookupRun(ctx, id); err == nil && run.ID == id {
+			r.run = run
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b routeRow) int {
+		return slices.Index(workStates, a.state()) - slices.Index(workStates, b.state())
+	})
+	return rows, nil
+}
+
+// States on the Work screen, in display order.
+const (
+	workReview     = "review"  // a run finished; judge its result
+	workFailed     = "failed"  // a run failed and the ticket is still held
+	workRunning    = "running" // a run is in progress
+	workQueued     = "queued"  // in the flow's inbox
+	workRouted     = "routed"  // the flow will pick it up
+	workUnrouted   = "unrouted"
+	workUnapproved = "unapproved"
+	workInProgress = "in progress" // someone else has it
+	workWaiting    = "waiting"
+)
+
+var workStates = []string{workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workUnapproved, workInProgress, workWaiting}
+
+func (r routeRow) state() string {
+	switch {
+	case r.run != nil && r.run.Status == store.StatusRunning:
+		return workRunning
+	case r.run != nil && r.run.Status == store.StatusSucceeded:
+		return workReview
+	case r.run != nil:
+		return workFailed
+	case r.t.Status == "in_progress":
+		return workInProgress
+	case r.Delivery != nil:
+		return workQueued
+	}
+	switch r.Decision.State {
+	case ticket.Routed:
+		return workRouted
+	case ticket.Unapproved:
+		return workUnapproved
+	case ticket.Unrouted:
+		return workUnrouted
+	}
+	return workWaiting
+}
+
+// flow is where the ticket is, or would go.
+func (r routeRow) flow() string {
+	if r.run != nil {
+		return r.run.Flow
+	}
+	return r.Decision.Flow
+}
+
+// reason explains the state in one line.
+func (r routeRow) reason() string {
+	switch r.state() {
+	case workReview:
+		return "run " + r.run.ID + " finished; check its work"
+	case workFailed:
+		return "run " + r.run.ID + " " + r.run.Status + ": " + r.run.Error
+	case workRunning:
+		return "run " + r.run.ID
+	case workInProgress:
+		return "assigned to " + r.t.Assignee
+	}
+	return r.why()
+}
+
+func age(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}

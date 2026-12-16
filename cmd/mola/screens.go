@@ -21,7 +21,11 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 		return s.timeline(ctx, db)
 	}
 	switch s.tab {
-	case 0:
+	case tabAttention:
+		s.attention(ctx)
+	case tabWork:
+		s.work()
+	case tabLive:
 		active, err := db.Active(ctx)
 		if err != nil {
 			return err
@@ -51,7 +55,7 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 				s.rows[len(s.rows)-1].run = a.RunID
 			}
 		}
-	case 1:
+	case tabFlows:
 		active, err := db.Active(ctx)
 		if err != nil {
 			return err
@@ -79,7 +83,7 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 				s.add(name+"/"+st.ID, fmt.Sprintf("%s %-17s %-9s → %s", marker, st.ID, st.Kind, strings.Join(edges, "  /  ")), name+" · "+st.Agent)
 			}
 		}
-	case 2:
+	case tabRuns:
 		runs, err := db.ListRuns(ctx, "", 40)
 		if err != nil {
 			return err
@@ -88,7 +92,7 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 			s.add(r.ID, fmt.Sprintf("%-16s %-11s %s   %d steps   $%.4f", r.Flow, r.Status, r.ID, r.Steps, r.CostUSD), "mola show "+r.ID+"  ·  mola calls "+r.ID)
 			s.rows[len(s.rows)-1].run = r.ID
 		}
-	case 3:
+	case tabInbox:
 		items, err := db.Inbox(ctx)
 		if err != nil {
 			return err
@@ -102,7 +106,7 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 			}
 			s.add(fmt.Sprint(i.ID), fmt.Sprintf("#%-5d %-16s %-9s %s", i.ID, i.Flow, i.State, i.EventID), detail)
 		}
-	case 4:
+	case tabExperiments:
 		xs, err := db.Experiments(ctx)
 		if err != nil {
 			return err
@@ -141,9 +145,12 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 				}
 				s.add(c.Attempt, fmt.Sprintf("  └ %-10s %-14s %s   %s", state, c.Agent, score, c.Attempt), c.Branch+" · "+c.PatchSHA256)
 				s.rows[len(s.rows)-1].candidate = c
+				if state == "winner" && c.Score != nil && c.Patch != "" {
+					s.rows[len(s.rows)-1].actions = []action{promote(e, c)}
+				}
 			}
 		}
-	case 5:
+	case tabPools:
 		for _, name := range slices.Sorted(maps.Keys(e.Project.Agents)) {
 			a := e.Project.Agents[name]
 			if !a.IsPool() {

@@ -40,6 +40,9 @@ Commands:
   validate               load and check the project; warn about secrets in its YAML
   scan                   fail if stdin contains a likely secret (never prints it)
   flows                  list flows and their triggers
+  route [-json] [-all]   dry run: where each open ticket would go, and why
+  route <ticket>         show how every routing rule judged one ticket
+  projects [add|remove]  list the projects covered by route -all
   run <flow>             run a flow once (-event file.json | -data '{...}' | -set k=v)
     -pin pool=agent      force a configured pool member for this run (repeatable)
   poll <flow>            poll the flow's trigger once and run new events
@@ -124,6 +127,16 @@ func run(args []string) (result error) {
 		global.Usage()
 		return nil
 	}
+	// The list must stay usable when the current project doesn't load.
+	if cmd == "projects" {
+		return cmdProjects(cargs, os.Stdout)
+	}
+	// The dashboard covers every listed project, so it can open from anywhere.
+	if _, err := os.Stat(filepath.Join(*dir, "mola.yaml")); cmd == "ui" && errors.Is(err, os.ErrNotExist) {
+		if refs, err := config.Projects(); err == nil && len(refs) > 0 {
+			*dir = refs[0].Dir
+		}
+	}
 	proj, err := config.Load(*dir)
 	if err != nil {
 		return err
@@ -152,6 +165,11 @@ func run(args []string) (result error) {
 	if cmd == "flows" {
 		return listFlows(proj)
 	}
+	if cmd == "route" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return cmdRoute(ctx, proj, cargs, os.Stdout)
+	}
 
 	st, err := store.Open(filepath.Join(proj.Settings.StateDir, "mola.db"))
 	if err != nil {
@@ -178,7 +196,7 @@ func run(args []string) (result error) {
 		if err != nil {
 			return err
 		}
-		p, err := trigger.New(fl.Trigger, proj.Dir, proj.Settings.PollInterval.D())
+		p, err := trigger.For(proj, fl)
 		if err != nil {
 			return err
 		}

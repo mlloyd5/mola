@@ -2,11 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/ticket"
 )
 
 // Exercise real embedded Beads only in a disposable Git repo. Two workers
@@ -53,11 +59,17 @@ func TestBeadsClaim(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ready := run("sh", script, "ready")
-	if !strings.Contains(ready, id) {
-		t.Fatalf("ready: %s", ready)
+	ready := func() string { return run("bd", "ready", "--unassigned", "--limit", "0", "--json") }
+	// The same fields that a ticket trigger puts in its event.
+	packet := func() string {
+		var rows []struct{ Revision string }
+		if err := json.Unmarshal([]byte(run("bd", "show", id, "--json")), &rows); err != nil || len(rows) != 1 {
+			t.Fatal(rows, err)
+		}
+		b, _ := json.Marshal(map[string]string{"issue": id, "revision": rows[0].Revision})
+		return string(b)
 	}
-	save(ready)
+	save(packet())
 	results := make(chan string, 2)
 	for _, owner := range []string{"a", "b"} {
 		go func() {
@@ -74,8 +86,8 @@ func TestBeadsClaim(t *testing.T) {
 	if len(owner) != 1 {
 		t.Fatal("expected exactly one owner, got", owner)
 	}
-	if out := run("sh", script, "ready"); out != "" {
-		t.Fatal("blocked task offered", out)
+	if out := ready(); strings.Contains(out, other) || strings.Contains(out, id) {
+		t.Fatal("claimed or blocked task offered", out)
 	}
 	resolve := func(who, action string) *exec.Cmd {
 		packet, _ := json.Marshal(map[string]string{"issue": id, "run": who, "action": action})
@@ -90,7 +102,7 @@ func TestBeadsClaim(t *testing.T) {
 	if out, err := resolve(owner, "release").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	save(run("sh", script, "ready"))
+	save(packet())
 	cmd := command("sh", script, "claim")
 	cmd.Env = append(cmd.Env, "MOLA_RUN_ID=c")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -99,7 +111,149 @@ func TestBeadsClaim(t *testing.T) {
 	if out, err := resolve("c", "complete").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	if out := run("sh", script, "ready"); !strings.Contains(out, other) {
+	if out := ready(); !strings.Contains(out, other) {
 		t.Fatal("dependent not released", out)
+	}
+}
+
+// Drive the example project from approval to release with real Beads.
+func TestBeadsRouting(t *testing.T) {
+	if os.Getenv("MOLA_TEST_BEADS") != "1" {
+		t.Skip("set MOLA_TEST_BEADS=1 for installed bd integration")
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "work")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(os.CopyFS(repo, os.DirFS("../../examples/beads")))
+	for k, v := range map[string]string{"HOME": dir, "XDG_CONFIG_HOME": dir, "XDG_CACHE_HOME": dir, "MOLA_PROJECTS": filepath.Join(dir, "projects.yaml"),
+		"BD_DISABLE_METRICS": "1", "BD_OTEL_ENABLED": "false", "DOLT_DISABLE_EVENT_FLUSH": "1", "OTEL_SDK_DISABLED": "true"} {
+		t.Setenv(k, v)
+	}
+	sh := func(name string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), name, args...)
+		cmd.Dir = repo
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s %v: %v %s", name, args, err, stderr.String())
+		}
+		return strings.TrimSpace(string(out))
+	}
+	sh("git", "init", "-q")
+	sh("git", "config", "user.name", "test")
+	sh("git", "config", "user.email", "test@example.invalid")
+	sh("bd", "init", "-q", "--skip-hooks", "--stealth", "-p", "demo")
+	bug := sh("bd", "create", "Crash on empty input", "-t", "bug", "-p", "1", "-l", "approved", "--silent")
+	later := sh("bd", "create", "Follow-up", "-t", "task", "-l", "approved", "--silent")
+	sh("bd", "dep", "add", later, bug)
+	draft := sh("bd", "create", "Draft idea", "-t", "feature", "--silent")
+	chore := sh("bd", "create", "Tidy", "-t", "chore", "-l", "approved", "--silent")
+
+	proj, err := config.Load(repo)
+	check(err)
+	routes := func() map[string]string {
+		t.Helper()
+		var out strings.Builder
+		check(cmdRoute(t.Context(), proj, []string{"-json"}, &out))
+		var rows []routeRow
+		check(json.Unmarshal([]byte(out.String()), &rows))
+		got := map[string]string{}
+		for _, r := range rows {
+			got[r.Ticket] = r.destination()
+		}
+		return got
+	}
+	want := map[string]string{bug: "→ fix", later: "waiting (plan)", draft: "unapproved (plan)", chore: "unrouted"}
+	if got := routes(); !maps.Equal(got, want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".mola")); !os.IsNotExist(err) {
+		t.Fatal("the dry run created state", err)
+	}
+
+	check(run([]string{"-C", repo, "poll", "plan"}))
+	check(run([]string{"-C", repo, "poll", "fix"}))
+	var rows []struct{ Status, Assignee, Notes string }
+	show := func(id string) {
+		t.Helper()
+		rows = nil
+		check(json.Unmarshal([]byte(sh("bd", "show", id, "--json")), &rows))
+	}
+	show(bug)
+	owner, ok := strings.CutPrefix(rows[0].Assignee, "mola:")
+	if !ok || rows[0].Status != "in_progress" || !strings.Contains(rows[0].Notes, owner) {
+		t.Fatalf("bug not claimed and noted: %+v", rows)
+	}
+	for _, id := range []string{later, draft, chore} {
+		if show(id); rows[0].Assignee != "" || rows[0].Status != "open" {
+			t.Fatalf("%s should be untouched: %+v", id, rows)
+		}
+	}
+
+	// Releasing offers the bug again; completing it unblocks the follow-up.
+	resolve := func(action string) {
+		t.Helper()
+		check(run([]string{"-C", repo, "run", "resolve", "-set", "issue=" + bug, "-set", "run=" + owner, "-set", "action=" + action}))
+	}
+	resolve("release")
+	if got := routes()[bug]; got != "→ fix" {
+		t.Fatal("released bug:", got)
+	}
+	check(run([]string{"-C", repo, "poll", "fix"}))
+	show(bug)
+	owner, _ = strings.CutPrefix(rows[0].Assignee, "mola:")
+	resolve("complete")
+	if got := routes()[later]; got != "→ plan" {
+		t.Fatal("follow-up:", got)
+	}
+
+	// The same decisions, as the dashboard makes them.
+	st, err := store.Open(filepath.Join(proj.Settings.StateDir, "mola.db"))
+	check(err)
+	defer st.Close()
+	eng := &engine.Engine{Project: proj, Store: st}
+	find := func(id, state string) routeRow {
+		t.Helper()
+		rows, err := workRows(t.Context(), eng)
+		check(err)
+		for _, r := range rows {
+			if r.Ticket == id {
+				if r.state() != state {
+					t.Fatalf("%s is %s, want %s", id, r.state(), state)
+				}
+				return r
+			}
+		}
+		t.Fatal("missing", id)
+		return routeRow{}
+	}
+	seen := find(draft, workUnapproved).t
+	sh("bd", "update", draft, "--description", "changed")
+	if err := ticket.Approve(t.Context(), repo, "approved", seen); err == nil || !strings.Contains(err.Error(), "changed since") {
+		t.Fatal("approved an edited ticket", err)
+	}
+	check(ticket.Approve(t.Context(), repo, "approved", find(draft, workUnapproved).t))
+	find(draft, workRouted)
+	check(ticket.Hold(t.Context(), repo, "approved", draft))
+	find(draft, workUnapproved)
+	check(run([]string{"-C", repo, "poll", "plan"}))
+	claimed := find(later, workReview)
+	check(ticket.Release(t.Context(), repo, claimed.t))
+	if err := ticket.Release(t.Context(), repo, claimed.t); err == nil || !strings.Contains(err.Error(), "nothing was written") {
+		t.Fatal("released twice", err)
+	}
+	find(later, workRouted)
+	check(run([]string{"-C", repo, "poll", "plan"}))
+	claimed = find(later, workReview)
+	check(ticket.Complete(t.Context(), repo, claimed.t, claimed.run.ID))
+	if show(later); rows[0].Status != "closed" {
+		t.Fatalf("%+v", rows)
 	}
 }

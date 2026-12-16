@@ -35,7 +35,7 @@ In one terminal at the repository root, run:
 ./mola -C examples/starter ui
 ```
 
-Leave it open and run the next section in a second terminal at the **same repository root**. An empty Live screen is normal. The examples often finish between refreshes, so press **3** to find them in Runs.
+Leave it open and run the next section in a second terminal at the **same repository root**. It opens on Attention, which lists anything that needs you, so an empty screen is normal. The examples often finish between refreshes; press **5** to find them in Runs.
 
 | Key | View | What to look for |
 |---|---|---|
@@ -109,7 +109,7 @@ first_id=${first%% *}
 ./mola -C "$demo" experiments "$first_id"
 ```
 
-Look for `"winner": true` in the JSON. The winning score is **2**, but the baseline hasn't changed. **Winning and promotion are separate decisions.** To inspect the diff first, open `./mola -C "$demo" ui`, press **5**, select the winner, press `d`, then `Esc` and `q`. The UI you opened for `examples/starter` won't show this separate project.
+Look for `"winner": true` in the JSON. The winning score is **2**, but the baseline hasn't changed. **Winning and promotion are separate decisions.** To inspect the diff first, open `./mola -C "$demo" ui`, press **7**, select the winner, press `d`, then `Esc` and `q`. The UI you opened for `examples/starter` won't show this separate project.
 
 Promote the winner and run a second competition:
 
@@ -261,7 +261,7 @@ Keep manual promotion until you trust the benchmark and independent checks. A lo
 ## 8. Add optional tools and scheduling
 
 - **Worktrunk:** With `wt` installed, change `settings.workspace.backend` to `worktrunk`. Set `project_vars: true` alongside it to expose candidate labels in Worktrunk. See [workspace configuration](README.md#optional-worktrunk-backend).
-- **Beads:** Try the [guarded claim and release example](README.md#optional-beads-project) in a disposable Beads project. It modifies issues.
+- **Beads:** See how [tickets are routed to flows](README.md#routing-tickets), then try the [guarded claim and release example](README.md#optional-beads-project) in a disposable Beads project. It modifies issues.
 - **Scheduling:** Add a trigger at the flow root, alongside `steps`. For example, `trigger: {type: cron, schedule: "0 */4 * * *"}` schedules a run every four hours. `mola serve` watches **all triggered flows in the selected project**. Review them before starting it; the starter includes real GitHub and Claude integrations. Open `mola ui` in a second terminal to monitor it.
 
 If a worker stops unexpectedly, inspect `mola inbox` and [the recovery instructions](README.md#durable-delivery-and-recovery) before retrying. For the full configuration reference, see the [README](README.md).

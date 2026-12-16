@@ -1,0 +1,278 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/ticket"
+)
+
+// action is an operator decision offered on a row. Every action asks first,
+// and the operation itself must refuse if the item has moved on since.
+type action struct {
+	key, verb string
+	ask       string // what y will do, as a question
+	tickets   bool   // changes tickets, so the board must be read again
+	run       func(context.Context) (string, error)
+}
+
+const (
+	failureAge   = 7 * 24 * time.Hour
+	failureLimit = 50
+)
+
+// attention lists what needs an operator, most urgent kind first.
+func (s *snapshot) attention(ctx context.Context) {
+	byRank := make([][]entry, 8)
+	put := func(rank int, kind string, p *site, what, age, detail string) *entry {
+		eng, _ := p.engine()
+		byRank[rank] = append(byRank[rank], entry{eng: eng, key: kind + p.dir + what,
+			label: fmt.Sprintf("%-11s %-14s %-4s %s", kind, ansi.Truncate(p.name, 14, "…"), age, what), detail: detail})
+		return &byRank[rank][len(byRank[rank])-1]
+	}
+	for _, p := range s.sites {
+		eng, err := p.engine()
+		if err != nil {
+			put(0, "broken", p, "project does not load", "", err.Error())
+			continue
+		}
+		if eng == nil {
+			continue // still opening
+		}
+		if err := s.attentionFor(ctx, p, eng, put); err != nil {
+			put(0, "broken", p, "could not read local state", "", eng.Store.Secrets.Redact(err.Error()))
+		}
+	}
+	for _, rows := range byRank {
+		s.rows = append(s.rows, rows...)
+	}
+}
+
+func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine, put func(int, string, *site, string, string, string) *entry) error {
+	db := eng.Store
+	items, err := db.Inbox(ctx)
+	if err != nil {
+		return err
+	}
+	for _, i := range items {
+		what := fmt.Sprintf("%s #%d  %s", i.Flow, i.ID, i.EventID)
+		ack := action{key: "a", verb: "ack", ask: fmt.Sprintf("Dismiss delivery #%d without running it again?", i.ID), run: func(ctx context.Context) (string, error) {
+			return fmt.Sprintf("Acknowledged #%d", i.ID), db.Resolve(ctx, i.ID, "ack")
+		}}
+		switch i.State {
+		case "review":
+			e := put(1, "interrupted", p, what, "", "Stop the worker and check its effects before choosing · "+i.RunID)
+			e.run = i.RunID
+			ack.ask = fmt.Sprintf("Worker stopped and effects checked? Close #%d without running it again?", i.ID)
+			e.actions = []action{{key: "r", verb: "retry", ask: fmt.Sprintf("Worker stopped and effects checked? Run #%d again from the start?", i.ID), run: func(ctx context.Context) (string, error) {
+				return fmt.Sprintf("Queued #%d for the next poll", i.ID), db.Resolve(ctx, i.ID, "retry")
+			}}, ack}
+		case "quarantined":
+			put(1, "quarantined", p, what, "", "The payload could not be used safely; send a corrected event with a new ID").actions = []action{ack}
+		}
+	}
+
+	active, err := db.Active(ctx)
+	if err != nil {
+		return err
+	}
+	for _, a := range active {
+		if a.State != "stale" {
+			continue
+		}
+		e := put(2, "stale", p, fmt.Sprintf("%s  %s", a.Flow, a.RunID), age(s.at.Sub(a.StartedAt)), "No heartbeat: crashed, asleep or very busy. A triggered run moves to interrupted at the next poll")
+		e.run = a.RunID
+		e.actions = []action{{key: "m", verb: "mark failed", ask: "Manual run, worker stopped and effects checked? Mark " + a.RunID + " failed?", run: func(ctx context.Context) (string, error) {
+			return "Marked " + a.RunID + " failed", db.ReconcileManual(ctx, a.RunID)
+		}}}
+	}
+
+	// A ticket still held by a failed run is shown as the ticket.
+	held := map[string]bool{}
+	work := siteWork{}
+	if s.board != nil {
+		work = s.board.sites[p]
+	}
+	unapproved := 0
+	for _, r := range work.rows {
+		what := r.Ticket + "  " + r.Title
+		switch st := r.state(); st {
+		case workReview, workFailed:
+			rank, kind := 5, "review"
+			if st == workFailed {
+				rank, kind = 3, "failed"
+			}
+			if ended := r.run.FinishedAt; ended != nil {
+				held[r.run.ID] = true
+				s.ticket(put(rank, kind, p, what, age(s.at.Sub(*ended)), r.reason()), p, eng, r)
+			}
+		case workUnrouted:
+			if slices.Contains(r.t.Labels, eng.Project.Tickets.ApproveLabel) {
+				s.ticket(put(6, "unrouted", p, what, "", "Approved, but no rule matches. Add a route or change its type or labels"), p, eng, r)
+			}
+		case workUnapproved:
+			unapproved++
+		}
+	}
+	if unapproved > 0 {
+		put(7, "approval", p, countTickets(unapproved)+" to approve", "", "Read and approve them on the Work screen").tab = tabWork
+	}
+	if work.err != nil {
+		put(0, "broken", p, "could not read tickets", "", eng.Store.Secrets.Redact(work.err.Error()))
+	}
+
+	failures, err := db.Failures(ctx, s.at.Add(-failureAge), failureLimit)
+	if err != nil {
+		return err
+	}
+	for _, r := range failures {
+		if held[r.ID] {
+			continue
+		}
+		e := put(3, "failed", p, fmt.Sprintf("%s  %s", r.Flow, r.EventID), age(s.at.Sub(r.StartedAt)), r.ID+" "+r.Status+": "+r.Error)
+		e.run = r.ID
+		e.actions = []action{dismiss(db, store.DismissRun, r.ID)}
+	}
+
+	winners, err := db.Winners(ctx, failureLimit)
+	if err != nil {
+		return err
+	}
+	best, why := map[string]store.Candidate{}, map[string]string{}
+	var names []string
+	for _, c := range winners {
+		x, err := db.Experiment(ctx, c.Experiment)
+		if err != nil {
+			return err
+		}
+		if !engine.Improves(x, *c.Score) {
+			continue
+		}
+		b, ok := best[c.Experiment]
+		if !ok {
+			names = append(names, c.Experiment)
+		}
+		if !ok || x.Minimize && *c.Score < *b.Score || !x.Minimize && *c.Score > *b.Score {
+			best[c.Experiment], why[c.Experiment] = c, "First result; there is no measured baseline to compare with"
+			if x.Score != nil {
+				why[c.Experiment] = fmt.Sprintf("Beats the accepted score %g", *x.Score)
+			}
+		}
+	}
+	for _, name := range names {
+		c := best[name]
+		e := put(4, "winner", p, fmt.Sprintf("%s  score %g  %s", name, *c.Score, c.Agent), "", why[name]+" · "+c.Attempt)
+		e.run, e.candidate = c.RunID, &c
+		e.actions = []action{promote(eng, &c), dismiss(db, store.DismissAttempt, c.Attempt)}
+	}
+	return nil
+}
+
+func countTickets(n int) string {
+	if n == 1 {
+		return "1 ticket"
+	}
+	return fmt.Sprintf("%d tickets", n)
+}
+
+func dismiss(db *store.Store, kind, id string) action {
+	return action{key: "x", verb: "dismiss", ask: "Hide " + id + " from this list? Its history is kept.", run: func(ctx context.Context) (string, error) {
+		return "Dismissed " + id, db.Dismiss(ctx, kind, id)
+	}}
+}
+
+func promote(e *engine.Engine, c *store.Candidate) action {
+	return action{key: "p", verb: "promote", ask: "Verify and promote " + c.Attempt + "?", run: func(ctx context.Context) (string, error) {
+		result, err := e.Promote(ctx, c.RunID, c.Seq)
+		return "Accepted " + result.Attempt, err
+	}}
+}
+
+// work lists every project's tickets with their destination and state.
+func (s *snapshot) work() {
+	for _, p := range s.sites {
+		eng, err := p.engine()
+		w, read := siteWork{}, false
+		if s.board != nil {
+			w, read = s.board.sites[p]
+		}
+		head, detail := countTickets(len(w.rows)), p.dir
+		switch {
+		case err != nil:
+			head, detail = "project does not load", err.Error()
+		case !read:
+			head = "reading tickets…"
+		case w.noRoutes:
+			head = "no routes in mola.yaml"
+		case w.err != nil:
+			head, detail = "could not read tickets", eng.Store.Secrets.Redact(w.err.Error())
+		}
+		s.rows = append(s.rows, entry{eng: eng, key: p.dir, label: p.name + "   ·   " + head, detail: detail})
+		for _, r := range w.rows {
+			to := ""
+			if f := r.flow(); f != "" {
+				to = "→ " + f
+			}
+			s.rows = append(s.rows, entry{eng: eng, key: p.dir + r.Ticket,
+				label:  fmt.Sprintf("  %-11s %-14s %-12s P%d  %s", r.state(), to, r.Ticket, r.Priority, r.Title),
+				detail: eng.Store.Secrets.Redact(r.reason())})
+			s.ticket(&s.rows[len(s.rows)-1], p, eng, r)
+		}
+	}
+}
+
+// ticket adds the ticket's text and the decisions its state allows.
+func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
+	dir, label, t := p.dir, eng.Project.Tickets.ApproveLabel, r.t
+	scan := eng.Store.Secrets
+	e.title = r.Ticket
+	orNone := func(s string) string {
+		if strings.TrimSpace(s) == "" {
+			return "(none)"
+		}
+		return scan.Redact(s)
+	}
+	e.text = []string{r.Title, "", fmt.Sprintf("%s · priority %d · %s", r.Type, r.Priority, t.Status),
+		"labels: " + strings.Join(r.Labels, ", "), r.state() + ": " + scan.Redact(r.reason()), "", "Description"}
+	for _, part := range []string{orNone(t.Description), "", "Done when", orNone(t.Acceptance)} {
+		e.text = append(e.text, strings.Split(part, "\n")...)
+	}
+	state := r.state()
+	if r.run != nil {
+		e.run = r.run.ID
+	}
+	settle := func(ctx context.Context, msg string, err error) (string, error) {
+		// The operator has dealt with this run, whatever its outcome.
+		if err == nil {
+			err = eng.Store.Dismiss(ctx, store.DismissRun, r.run.ID)
+		}
+		return msg, err
+	}
+	if state == workReview || state == workFailed {
+		e.actions = append(e.actions, action{key: "c", verb: "complete", tickets: true, ask: "Accept the work and close " + t.ID + "?", run: func(ctx context.Context) (string, error) {
+			return settle(ctx, "Closed "+t.ID, ticket.Complete(ctx, dir, t, r.run.ID))
+		}})
+		if strings.HasPrefix(t.Assignee, ticket.ClaimPrefix) {
+			e.actions = append(e.actions, action{key: "r", verb: "release", tickets: true, ask: "Release " + t.ID + "? If still approved, it will run again.", run: func(ctx context.Context) (string, error) {
+				return settle(ctx, "Released "+t.ID, ticket.Release(ctx, dir, t))
+			}})
+		}
+	}
+	if state == workUnapproved {
+		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?", run: func(ctx context.Context) (string, error) {
+			return "Approved " + t.ID, ticket.Approve(ctx, dir, label, t)
+		}})
+	}
+	if state != workRunning && slices.Contains(t.Labels, label) {
+		e.actions = append(e.actions, action{key: "h", verb: "hold", tickets: true, ask: "Remove approval from " + t.ID + "? It won't start again until approved.", run: func(ctx context.Context) (string, error) {
+			return "Holding " + t.ID, ticket.Hold(ctx, dir, label, t.ID)
+		}})
+	}
+}

@@ -244,6 +244,9 @@ func (e *Engine) promote(ctx context.Context, id string, seq int, source string)
 	return c, e.Store.AcceptReviewed(ctx, c, review)
 }
 
+// Improves reports whether score beats the accepted baseline, if there is one.
+func Improves(x store.Experiment, score float64) bool { return improves(x, score) }
+
 func improves(x store.Experiment, score float64) bool {
 	return x.Score == nil || (x.Minimize && score < *x.Score) || (!x.Minimize && score > *x.Score)
 }
