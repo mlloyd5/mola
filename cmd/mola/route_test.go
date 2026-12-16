@@ -45,3 +45,21 @@ func TestRouteAllReportsBrokenProjects(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// One broken project must not stop the dashboard opening the others.
+func TestUIOpensFirstProjectThatLoads(t *testing.T) {
+	broken, good := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(broken, "mola.yaml"), []byte("routes: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(good, os.DirFS("../../examples/beads")); err != nil {
+		t.Fatal(err)
+	}
+	refs := []config.ProjectRef{{Name: "broken", Dir: broken}, {Name: "good", Dir: good}}
+	if got := uiProject(refs, "."); got != good {
+		t.Fatal("opened", got)
+	}
+	if got := uiProject(refs[:1], "."); got != broken {
+		t.Fatal("with nothing loadable, want the first so its error shows; got", got)
+	}
+}

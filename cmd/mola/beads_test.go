@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -146,6 +147,11 @@ func TestBeadsRouting(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
+	// A label can change where a ticket goes without changing its text.
+	cfg := filepath.Join(repo, "mola.yaml")
+	data, err := os.ReadFile(cfg)
+	check(err)
+	check(os.WriteFile(cfg, []byte(strings.Replace(string(data), "routes:\n", "routes:\n  - match: {labels: urgent}\n    flow: fix\n", 1)), 0o600))
 	sh("git", "init", "-q")
 	sh("git", "config", "user.name", "test")
 	sh("git", "config", "user.email", "test@example.invalid")
@@ -180,7 +186,10 @@ func TestBeadsRouting(t *testing.T) {
 
 	check(run([]string{"-C", repo, "poll", "plan"}))
 	check(run([]string{"-C", repo, "poll", "fix"}))
-	var rows []struct{ Status, Assignee, Notes string }
+	var rows []struct {
+		Status, Assignee, Notes string
+		Labels                  []string
+	}
 	show := func(id string) {
 		t.Helper()
 		rows = nil
@@ -234,12 +243,22 @@ func TestBeadsRouting(t *testing.T) {
 		t.Fatal("missing", id)
 		return routeRow{}
 	}
-	seen := find(draft, workUnapproved).t
+	approve := func(r routeRow) error { return ticket.Approve(t.Context(), proj, r.t, r.Decision) }
+	seen := find(draft, workUnapproved)
+	sh("bd", "label", "add", draft, "urgent")
+	if err := approve(seen); err == nil || !strings.Contains(err.Error(), "now routed") {
+		t.Fatal("approved a ticket for a flow the operator didn't see", err)
+	}
+	sh("bd", "label", "remove", draft, "urgent")
+	seen = find(draft, workUnapproved)
 	sh("bd", "update", draft, "--description", "changed")
-	if err := ticket.Approve(t.Context(), repo, "approved", seen); err == nil || !strings.Contains(err.Error(), "changed since") {
+	if err := approve(seen); err == nil || !strings.Contains(err.Error(), "changed since") {
 		t.Fatal("approved an edited ticket", err)
 	}
-	check(ticket.Approve(t.Context(), repo, "approved", find(draft, workUnapproved).t))
+	if show(draft); slices.Contains(rows[0].Labels, "approved") {
+		t.Fatal("a refused approval wrote the label")
+	}
+	check(approve(find(draft, workUnapproved)))
 	find(draft, workRouted)
 	check(ticket.Hold(t.Context(), repo, "approved", draft))
 	find(draft, workUnapproved)
@@ -251,6 +270,14 @@ func TestBeadsRouting(t *testing.T) {
 	}
 	find(later, workRouted)
 	check(run([]string{"-C", repo, "poll", "plan"}))
+	claimed = find(later, workReview)
+	sh("bd", "update", later, "--acceptance", "a new requirement")
+	if err := ticket.Complete(t.Context(), repo, claimed.t, claimed.run.ID); err == nil || !strings.Contains(err.Error(), "changed since") {
+		t.Fatal("closed a ticket whose requirements changed", err)
+	}
+	if show(later); rows[0].Status != "in_progress" {
+		t.Fatalf("a refused completion wrote: %+v", rows)
+	}
 	claimed = find(later, workReview)
 	check(ticket.Complete(t.Context(), repo, claimed.t, claimed.run.ID))
 	if show(later); rows[0].Status != "closed" {

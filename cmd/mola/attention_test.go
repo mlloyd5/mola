@@ -180,7 +180,7 @@ func TestAttention(t *testing.T) {
 	c.check(db.Finalize(ctx, run, nil, true))
 
 	c.write("api/issues.json", tickets(t,
-		map[string]any{"id": "a-1", "title": "Done one", "issue_type": "bug", "status": "in_progress", "assignee": "mola:ticket-run"},
+		map[string]any{"id": "a-1", "title": "Done one", "issue_type": "bug", "status": "in_progress", "assignee": "mola:ticket-run", "revision": "7"},
 		map[string]any{"id": "a-2", "title": "Failed one", "issue_type": "bug", "status": "in_progress", "assignee": "mola:lost-run"},
 	))
 	c.write("web/issues.json", tickets(t,
@@ -220,7 +220,7 @@ func TestAttention(t *testing.T) {
 	c.decide("r")
 	writes := c.writes("api")
 	for _, want := range []string{
-		"update|a-1|--if-assignee|mola:ticket-run|--if-status|in_progress|--status|closed|",
+		"update|a-1|--if-revision|7|--if-assignee|mola:ticket-run|--if-status|in_progress|--status|closed|",
 		"update|a-2|--if-assignee|mola:lost-run|--if-status|in_progress|--status|open|--assignee||",
 	} {
 		if !strings.Contains(writes, want) {
