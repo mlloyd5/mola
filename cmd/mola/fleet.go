@@ -96,6 +96,18 @@ func (s *site) refresh() {
 	s.eng, s.err, s.temp = &engine.Engine{Project: p, Store: db, Log: slog.New(slog.DiscardHandler)}, nil, temp
 }
 
+// handoff opens the database of a project shown from a temporary store once
+// a run has created it. Until then it only checks for the file, so it is
+// cheap enough to call on every refresh.
+func (s *site) handoff() {
+	s.mu.Lock()
+	ready := s.temp && s.eng != nil && !noDatabase(s.eng.Project)
+	s.mu.Unlock()
+	if ready {
+		s.refresh()
+	}
+}
+
 func (s *site) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
