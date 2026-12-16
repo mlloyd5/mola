@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
@@ -118,7 +119,12 @@ func TestUIViewsProjectWithoutDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := dashboard{ctx: t.Context(), eng: eng, sites: sites, width: 90, height: 24}
+	// Live never reads tickets, so only its refresh tick can notice the handoff.
+	at := time.Now()
+	m := dashboard{ctx: t.Context(), eng: eng, sites: sites, width: 90, height: 24, tab: tabLive, screen: snapshot{at: at}}
+	if next, _ := m.Update(refresh{at}); next.(dashboard).eng != eng {
+		t.Fatal("switched store before a database existed")
+	}
 
 	// A run elsewhere creates the database.
 	if err := os.Chmod(p.Settings.StateDir, 0o700); err != nil {
@@ -129,7 +135,7 @@ func TestUIViewsProjectWithoutDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	real.Close()
-	next, _ := m.Update(loadBoard(t.Context(), sites))
+	next, _ := m.Update(refresh{at})
 	got := next.(dashboard).eng
 	if got == eng || got.Project.Dir != p.Dir {
 		t.Fatal("dashboard still shows the in-memory store")

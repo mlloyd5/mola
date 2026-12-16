@@ -122,7 +122,13 @@ func (m dashboard) project() string {
 
 // follow moves to the database of the project on screen once its first run
 // has created one; until then it was shown from an empty in-memory store.
+// Every screen checks on each refresh; the ticket board also reopens it.
 func (m *dashboard) follow() bool {
+	for _, s := range m.sites {
+		if eng, _ := s.engine(); eng == m.eng {
+			s.handoff()
+		}
+	}
 	for _, s := range m.sites {
 		if eng, err := s.engine(); err == nil && eng != nil && eng != m.eng && sameDir(s.dir, m.eng.Project.Dir) {
 			m.eng = eng
@@ -189,6 +195,7 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = max(1, v.Width), max(1, v.Height)
 	case refresh:
 		if v.at == m.screen.at {
+			m.follow()
 			cmd = m.load()
 		}
 		if m.tab <= tabWork && m.run == "" && m.board != nil && time.Since(m.board.at) > boardAge {
