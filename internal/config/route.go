@@ -112,6 +112,11 @@ func (p *Project) validateRoutes() error {
 				return fmt.Errorf("route %d: %s must not be empty", i+1, name)
 			}
 		}
+		// Approving or holding a ticket changes this label; if a route read it,
+		// the operator's decision would move the ticket to a flow they never saw.
+		if slices.Contains(r.Match.Labels, p.Tickets.ApproveLabel) {
+			return fmt.Errorf("route %d: labels must not include the approval label %s; approval gates a route, it can't choose one", i+1, p.Tickets.ApproveLabel)
+		}
 		if r.Match.empty() && i != len(p.Routes)-1 {
 			return fmt.Errorf("route %d accepts any ticket, so the routes after it can never match", i+1)
 		}

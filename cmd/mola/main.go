@@ -584,12 +584,12 @@ type multi []string
 func (m *multi) String() string     { return strings.Join(*m, ",") }
 func (m *multi) Set(v string) error { *m = append(*m, v); return nil }
 
-// uiProject picks the first listed project that loads. The others still
-// appear in Attention, where a broken one is reported. If none loads, the
-// first is used so that its error is shown.
+// uiProject picks the first listed project whose config and local state
+// open. The others still appear in Attention, where a broken one is
+// reported. If none opens, the first is used so that its error is shown.
 func uiProject(refs []config.ProjectRef, fallback string) string {
 	for _, r := range refs {
-		if _, err := config.Load(r.Dir); err == nil {
+		if uiOpens(r.Dir) {
 			return r.Dir
 		}
 	}
@@ -597,6 +597,24 @@ func uiProject(refs []config.ProjectRef, fallback string) string {
 		return refs[0].Dir
 	}
 	return fallback
+}
+
+// uiOpens reports whether the dashboard could start in dir. A project with no
+// database yet counts, as its first run creates one; this check does not.
+func uiOpens(dir string) bool {
+	p, err := config.Load(dir)
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(p.Settings.StateDir, "mola.db")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	st, err := store.Open(path)
+	if err != nil {
+		return false
+	}
+	return st.Close() == nil
 }
 
 func envOr(k, def string) string {
