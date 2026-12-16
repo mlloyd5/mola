@@ -1,62 +1,189 @@
 # Terminal dashboard (`mola ui`)
 
-This page shows every screen of `mola ui` as it works today. Start it with `mola -C PROJECT ui`. It takes no other arguments and reads the project's local database about once a second.
+This page shows every screen of `mola ui` as it works today. Start it with `mola ui` in a project, or `mola -C PROJECT ui`. Outside a project it opens the first one in `mola projects`. It takes no other arguments.
 
-**What it can change:** only one thing, the accepted baseline of an experiment, through [promote](#promote-confirmation). Every other screen is read-only. Closing the dashboard doesn't stop runs started elsewhere.
+**What it can change:** nothing without asking. Decisions such as approving a ticket or promoting a winner each show a [question](#answering-a-question) first. Closing the dashboard doesn't stop runs started elsewhere.
 
-- [Common layout](#common-layout)
-- Tabs: [Live](#1-live), [Flows](#2-flows), [Runs](#3-runs), [Inbox](#4-inbox), [Experiments](#5-experiments), [Pools](#6-pools)
-- Opened from a tab: [run timeline](#run-timeline), [verified patch](#verified-patch), [promote confirmation](#promote-confirmation)
+- [Common layout](#common-layout) and [answering a question](#answering-a-question)
+- All projects: [Attention](#1-attention), [Work](#2-work)
+- One project at a time: [Live](#3-live), [Flows](#4-flows), [Runs](#5-runs), [Inbox](#6-inbox), [Experiments](#7-experiments), [Pools](#8-pools)
+- Opened from a screen: [ticket](#ticket), [run timeline](#run-timeline), [verified patch](#verified-patch)
 - [Empty, loading and error states](#empty-loading-and-error-states)
 - [Small terminals](#small-terminals)
 - [Key reference](#key-reference)
 
 ## How these mockups were made
 
-The mockups are screen text captured from the real program in a pseudo-terminal, 100 columns by 16 rows unless stated. The data comes from disposable copies of [examples/starter](../examples/starter) and [examples/experiment](../examples/experiment), with no model calls. Exceptions:
+The mockups are screen text captured from the real program in a pseudo-terminal, 100 columns by 16 rows unless stated. The data comes from disposable copies of [examples/starter](../examples/starter), [examples/experiment](../examples/experiment) and [examples/beads](../examples/beads), with no model calls. Exceptions:
 
-- **Live** and the active timeline use two small flows added to the copy, `slow-par` and `slow-worker`, whose shell agents sleep so there is something to see.
-- **Inbox** rows were created with Mola's own storage functions, because reaching `review` and `quarantined` otherwise needs a crashed worker and an unusable payload. The screen itself is a normal capture.
+- **Live** and the active timeline use two small flows added to the copy, `slow-par` and `slow-worker`, whose shell agents sleep so there is something to see. The stale run in the copied data never finished.
+- **Inbox** rows, also seen in Attention, were created with Mola's own storage functions, because reaching `review` and `quarantined` otherwise needs a crashed worker and an unusable payload.
 - **The database error** was forced by renaming a table while the dashboard was open.
 - **The loading screen** was rendered directly from the dashboard code, because it normally disappears too quickly to capture.
 
-Plain text can't show color. In the terminal the open tab and the selected row have a blue background, the ` MOLA ` title and the message line are green, and the clock, other tabs, detail line and key hints are gray.
+Plain text can't show color. In the terminal the open screen's tab and the selected row have a blue background, the ` MOLA ` title and the message line are green, and the clock, other tabs, project line, detail line and key hints are gray.
 
 ## Common layout
 
 | Part | Position | Contents |
 |---|---|---|
 | Title | Line 1 | Time of the last refresh, in local time |
-| Tabs | Line 2 | The six tabs. Highlighting marks the open one. |
-| Run ID | Line 3 | Blank, except in a run timeline |
+| Tabs | Line 2 | The eight screens. Highlighting marks the open one. |
+| Project | Line 3 | `all projects` and when tickets were last read, or the project shown. A timeline adds its run ID. |
 | Rows | Middle | The list. `›` marks the selected row. A long list scrolls to keep the selection in view, with no scroll indicator. |
 | Detail | Third from last | More about the selected row |
-| Message | Second from last | The promote prompt, its result, or an error from `d` or `p`. Normally blank. |
-| Key hints | Last line | Keys for the current screen. `j`/`k` and `1`–`6` also work but aren't listed. |
+| Message | Second from last | A question, the result of a decision, or an error. Normally blank. |
+| Key hints | Last line | What the selected row offers, then general keys. `j`/`k` and `1`–`8` also work but aren't listed. |
+
+Local state refreshes about once a second. Tickets are slower to read, so they refresh every 30 seconds while Attention or Work is open, after a decision about a ticket, or when you press `g`.
 
 The selection follows its row when a refresh reorders the list. Anything too wide is cut with `…`; there is no sideways scrolling. Control characters in names and text are shown as `?`.
 
-## 1 Live
+A message stays until you press `Esc`, change screens or make another decision.
+
+## Answering a question
+
+Pressing a decision key, such as `a` to approve, never acts by itself. The question replaces the detail and message lines, and the key hints show how to answer:
+
+```text
+ MOLA  / mission control    15:52:34
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 15:52:24
+   api   ·   4 tickets
+     review      → fix          api-jas      P1  Crash on empty input
+     unrouted                   api-1yu      P2  Tidy build scripts
+ ›   unapproved  → plan         api-opz      P2  Add CSV export
+     waiting     → plan         api-op9      P2  Document CSV export
+   web   ·   2 tickets
+     routed      → plan         web-qs1      P2  Dark mode
+     unapproved  → plan         web-hql      P2  Faster search
+   counter   ·   no routes in mola.yaml
+
+
+ Approve api-opz to run plan?
+ y yes   any other key cancels
+```
+
+Press `y` to go ahead. Any other key cancels, except `q` and `Ctrl-C`, which quit the dashboard.
+
+While a decision is being carried out, the message line says `Working:` and the decision's name. You can change screens, but other decisions and `d` do nothing until it finishes, although their hints stay visible. Most decisions are checked again at that point: if the item has since changed, the decision fails with a reason and changes nothing. [Approving a ticket](#2-work) has one small gap, described there.
+
+## 1 Attention
+
+What needs you, across the current project and every project in `mola projects`. The dashboard opens here (100 by 18):
+
+```text
+ MOLA  / mission control    15:52:06
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 15:52:01
+ › interrupted ops                 sync #1  example/repo#40@9f8e7d6
+   quarantined ops                 digest #5  example/repo#44@c3d4e5f
+   stale       starter        32m  slow-worker  20261215-221951-fa76e9
+   failed      starter        35m  bandit-demo  manual:2026-12-15T22:16:35.190973Z
+   failed      starter        35m  bandit-demo  manual:2026-12-15T22:16:35.166978Z
+   winner      counter             counter  score 2  double-step
+   review      api            now  api-jas  Crash on empty input
+   unrouted    api                 api-1yu  Tidy build scripts
+   approval    api                 1 ticket to approve
+   approval    web                 1 ticket to approve
+
+
+ Stop the worker and check its effects before choosing · r-sync-0001
+
+ r retry   a ack   enter timeline   ↑↓ select   ←→ tabs   q quit
+```
+
+**Columns:** kind, project, age and the item. The age counts from the start of a run, or from the end of the run for a ticket. Other kinds have no age.
+
+| Kind | What happened | Decisions |
+|---|---|---|
+| `broken` | A project, its local state or its tickets can't be read. The detail line says why. | None |
+| `interrupted` | A worker stopped reporting after its run started. Mola won't retry it by itself. | `r` retry, `a` ack |
+| `quarantined` | A delivery's payload can't be used safely | `a` ack |
+| `stale` | An unfinished run hasn't sent a heartbeat for more than 30 seconds | `m` mark failed |
+| `failed` | A run failed or hit a limit in the last seven days | `x` dismiss |
+| `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
+| `review` | A run finished a ticket and its result needs checking | `c` complete, `r` release |
+| `unrouted` | An approved ticket that no route matches | `h` hold |
+| `approval` | How many tickets are waiting for approval | `Enter` opens Work |
+
+Rows appear in that order, with `interrupted` and `quarantined` together. A ticket whose run failed appears once, as `failed`, with the decisions for a `review` ticket. Tickets that still have the approval label also offer `h` hold.
+
+A failed run disappears by itself once a later run of the same flow for the same event, ticket or schedule is running or has succeeded. Winners that failed verification aren't listed.
+
+**Before you choose** `retry`, `ack` or `mark failed`, stop the old worker and check what it already did. Mola can't check either for you. `mark failed` works only for runs started by hand; a triggered run moves to `interrupted` when its flow is next polled.
+
+**Dismissing** hides the row here and changes nothing else. The run stays in Runs and the candidate in Experiments.
+
+**Other keys:** `Enter` opens the [ticket](#ticket) or [timeline](#run-timeline), and `t` opens a ticket's timeline.
+
+## 2 Work
+
+Every project's tickets, with where each one is or would go. A project needs [routes](../README.md#routing-tickets) to list any.
+
+```text
+ MOLA  / mission control    15:52:32
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 15:52:24
+   api   ·   4 tickets
+     review      → fix          api-jas      P1  Crash on empty input
+     unrouted                   api-1yu      P2  Tidy build scripts
+ ›   unapproved  → plan         api-opz      P2  Add CSV export
+     waiting     → plan         api-op9      P2  Document CSV export
+   web   ·   2 tickets
+     routed      → plan         web-qs1      P2  Dark mode
+     unapproved  → plan         web-hql      P2  Faster search
+   counter   ·   no routes in mola.yaml
+
+ needs label approved
+
+ a approve   enter read   ↑↓ select   ←→ tabs   q quit
+```
+
+**Project row:** name and number of tickets, or why there are none. The detail line is the project's folder. **Ticket row:** state, flow, ticket ID, priority and title. The detail line explains the state.
+
+| State | Meaning | Decisions |
+|---|---|---|
+| `review` | A run finished; check its result | `c` complete, `r` release, `h` hold if approved |
+| `failed` | A run failed or hit a limit | `c` complete, `r` release, `h` hold if approved |
+| `running` | A run is in progress | None |
+| `queued` | In its flow's inbox | `h` hold |
+| `routed` | Approved; its flow picks it up at the next poll | `h` hold |
+| `unrouted` | No route matches its type, labels and priority | `h` hold if approved |
+| `unapproved` | Ready, but missing the approval label | `a` approve |
+| `in progress` | Started, but not by a run that this project knows | `h` hold if approved |
+| `waiting` | Blocked, deferred or assigned to someone | `h` hold if approved |
+
+- **Approve** adds the approval label. It fails if the ticket was edited after it was last read, so you can't approve text you haven't seen. An edit in the moment between that check and the label being added would be missed.
+- **Hold** removes the label. It doesn't stop a run that has started.
+- **Complete** closes the ticket and notes the accepted run.
+- **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.
+
+To send a ticket to another flow, change its type, labels or priority in Beads.
+
+**Other keys:** `Enter` reads the [ticket](#ticket) and `t` opens the timeline of its run.
+
+## 3 Live
 
 Runs that haven't finished, oldest first, with the agent calls in their current step.
 
 ```text
- MOLA  / mission control    15:15:31
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
- › slow-par         running     20261215-221502-fd0ac7  #1 attempts ×1   29s   $0.0000
+ MOLA  / mission control    15:54:21
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ starter
+ › slow-worker      stale       20261215-221951-fa76e9  #1 work ×1   34m30s   $0.0000
+     └ worker     slow-a         running    34m30s  $0.0000 + ?
+   slow-par         running     20261215-225353-2aa555  #1 attempts ×1   27s   $0.0000
+     └ branch 2   slow-c         ok         20s  $0.0000 + ?
      └ branch 1   slow-b         ok         20s  $0.0000 + ?
      └ branch 0   slow-a         ok         20s  $0.0000 + ?
-     └ branch 2   slow-c         ok         20s  $0.0000 + ?
-     └ judge      judge          running    9s  $0.0000 + ?
+     └ judge      judge          running    7s  $0.0000 + ?
 
 
 
+ 0 completed steps · reported cost · prompt
 
-
- 0 completed steps · reported cost · parallel
-
- ↑↓ select   ←→ tabs   q quit   enter timeline
+ ↑↓ select   ←→ tabs   q quit   enter timeline   o next project
 ```
 
 **Run row:** flow, state, run ID, `#` step number and step name, `×` visit number (above 1 in a loop), time since the **run** started, and cost of completed steps.
@@ -65,23 +192,23 @@ Runs that haven't finished, oldest first, with the agent calls in their current 
 |---|---|
 | `running` | The step is in progress and the worker sent a heartbeat in the last 30 seconds |
 | `finishing` | The displayed step has been recorded and the run is moving on |
-| `stale` | No heartbeat for more than 30 seconds. The worker may be dead, suspended or blocked. |
+| `stale` | No heartbeat for more than 30 seconds. The worker may be dead, suspended or blocked. Its calls still say `running`. |
 | `unverified` | No step has reported yet. The step shows as `#0  ×0`. |
 
 **Call rows (`└`):** role, agent, outcome, call duration and cost. The role is `worker` for a single agent, `branch N` for a parallel branch, or `judge`. Branches are listed by start time, not number. Outcomes are `running`, `ok`, `error`, `timeout`, `cancelled` and `interrupted`. `+ ?` means the cost isn't known, either because the call is still running or because its harness doesn't report one. Steps that don't call an agent, such as shell steps, have no call rows.
 
 **Detail line:** completed steps and the step kind for a run row; harness and model for a call row.
 
-**Keys:** `Enter` on either kind of row opens the [timeline](#run-timeline). **Changes:** nothing. You can't stop or retry a run here.
+**Keys:** `Enter` on either kind of row opens the [timeline](#run-timeline), and `o` shows the next project. **Changes:** nothing. Stale runs can be marked failed from [Attention](#1-attention).
 
-## 2 Flows
+## 4 Flows
 
 Every flow in the project, in name order, with its steps and where each one leads.
 
 ```text
- MOLA  / mission control    15:15:52
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:52:50
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ starter
  › ask   ·   manual   → answer
      ├ answer            prompt    → done
    bandit-demo   ·   manual   → attempt
@@ -94,73 +221,73 @@ Every flow in the project, in name order, with its steps and where each one lead
 
  Ask Pi or OpenCode via the assistant pool (real model call)
 
- ↑↓ select   ←→ tabs   q quit
+ ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 While a run is in progress, `●` replaces `├` on its current step:
 
 ```text
- MOLA  / mission control    15:19:28
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:54:42
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ starter
      ├ summarize         prompt    → save
      ├ save              shell     → done
    pr-review   ·   github_pr   → review
      ├ review            prompt    → report
      ├ report            shell     → done
    slow-par   ·   manual   → attempts
-     ├ attempts          parallel  → done
- › slow-worker   ·   manual   → work
+ ›   ├ attempts          parallel  → done
+   slow-worker   ·   manual   → work
      ● work              prompt    → done
 
- Slow single-agent demo (custom shell harness)
+ slow-par ·
 
- ↑↓ select   ←→ tabs   q quit
+ ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
-**Flow row:** name, trigger type (`manual`, `cron`, `github_pr` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step. `done` and `fail` end the run.
+**Flow row:** name, trigger type (`manual`, `cron`, `github_pr`, `ticket` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step. `done` and `fail` end the run.
 
 **Detail line:** the description for a flow row; the flow name and agent for a step row. The agent is blank for steps without one and for parallel steps.
 
-**Keys:** selection only. `Enter` does nothing here. **Changes:** nothing. You can't start a run from this screen. The flow files are read once at startup, so restart the dashboard to see edits.
+**Keys:** `o` shows the next project. `Enter` does nothing here. **Changes:** nothing. You can't start a run from this screen. The flow files are read once at startup, so restart the dashboard to see edits.
 
-## 3 Runs
+## 5 Runs
 
 The 40 most recently started runs, newest first. This capture is scrolled down.
 
 ```text
- MOLA  / mission control    15:17:52
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:52:55
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ starter
+   bandit-demo      succeeded   20261215-221635-7f58fa   2 steps   $0.0000
    bandit-demo      succeeded   20261215-221635-2e2224   2 steps   $0.0000
    bandit-demo      succeeded   20261215-221635-d5b0de   2 steps   $0.0000
    bandit-demo      succeeded   20261215-221635-458aea   2 steps   $0.0000
-   bandit-demo      succeeded   20261215-221635-d2cb34   2 steps   $0.0000
- › bandit-demo      failed      20261215-221635-c8652f   2 steps   $0.0000
+ › bandit-demo      succeeded   20261215-221635-d2cb34   2 steps   $0.0000
+   bandit-demo      failed      20261215-221635-c8652f   2 steps   $0.0000
    bandit-demo      succeeded   20261215-221635-7fdad8   2 steps   $0.0000
    bandit-demo      failed      20261215-221635-c7fce1   2 steps   $0.0000
    best-of-n        succeeded   20261215-221634-030472   2 steps   $0.0000
-   climb-demo       succeeded   20261215-221634-b2c69e   8 steps   $0.0000
 
- mola show 20261215-221635-c8652f  ·  mola calls 20261215-221635-c8652f
+ mola show 20261215-221635-d2cb34  ·  mola calls 20261215-221635-d2cb34
 
- ↑↓ select   ←→ tabs   q quit   enter timeline
+ ↑↓ select   ←→ tabs   q quit   enter timeline   o next project
 ```
 
 **Columns:** flow, status, run ID, recorded steps and cost. The status is `running`, `succeeded`, `failed`, `limit` (stopped by a step, cost or time limit) or `plateau` (the score stopped improving).
 
-**Detail line:** the two commands that show more about the run. The dashboard doesn't show outputs or error messages; `mola show` does.
+**Detail line:** the two commands that show more about the run. This screen doesn't show outputs or error messages; `mola show` does, and [Attention](#1-attention) shows the error of a recent failure.
 
-**Keys:** `Enter` opens the [timeline](#run-timeline). **Changes:** nothing.
+**Keys:** `Enter` opens the [timeline](#run-timeline), and `o` shows the next project. **Changes:** nothing.
 
-## 4 Inbox
+## 6 Inbox
 
 Deliveries from triggers that aren't finished, in arrival order. Completed deliveries disappear.
 
 ```text
- MOLA  / mission control    15:16:29
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:53:05
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ ops
  › #1     sync             review    example/repo#40@9f8e7d6
    #2     nightly-report   claimed   example/repo#41@0c1d2e3
    #3     triage           running   example/repo#42@a1b2c3d
@@ -173,7 +300,7 @@ Deliveries from triggers that aren't finished, in arrival order. Completed deliv
 
  Stop worker and check effects first: mola inbox ack|retry 1 · r-sync-0001
 
- ↑↓ select   ←→ tabs   q quit
+ ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 **Columns:** delivery number, flow, state and event ID.
@@ -188,19 +315,19 @@ Deliveries from triggers that aren't finished, in arrival order. Completed deliv
 
 An abandoned delivery moves to `review` only when a worker next looks for work in that flow. Until then it still says `running`.
 
-**Keys:** selection only. **Changes:** nothing. Run the command from the detail line in another terminal. `N` is the delivery number from the first column.
+**Keys:** `o` shows the next project. **Changes:** nothing. Decide about `review` and `quarantined` deliveries from [Attention](#1-attention), or run the command from the detail line in another terminal.
 
-## 5 Experiments
+## 7 Experiments
 
 Each named experiment with up to 20 of its most recent candidates, newest first. Here one competition has finished and nothing has been promoted:
 
 ```text
- MOLA  / mission control    15:15:08
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:53:20
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ counter
    counter   g0    best unmeasured
- ›   └ winner     double-step    2   20261215-221447-3f8a14:1:1
-     └ candidate  increment      1   20261215-221447-3f8a14:1:0
+ ›   └ winner     double-step    2   20261215-225154-7ca677:1:1
+     └ candidate  increment      1   20261215-225154-7ca677:1:0
 
 
 
@@ -208,34 +335,34 @@ Each named experiment with up to 20 of its most recent candidates, newest first.
 
 
 
- mola/20261215-221447-3f8a14/attempt-1 · 49b3c1213fc9e5da06c07a541d1b3924276285c817340c158216f9ddff…
+ mola/20261215-225154-7ca677/attempt-1 · 49b3c1213fc9e5da06c07a541d1b3924276285c817340c158216f9ddff…
 
- ↑↓ select   ←→ tabs   q quit   d patch   p promote
+ p promote   d patch   ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 After two promotions and a third competition, most candidate states are visible (100 by 20):
 
 ```text
- MOLA  / mission control    15:16:10
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
- › counter   g2    best 4   20261215-221548-bc21d2:1:1
-     └ winner     double-step    6   20261215-221607-5e8fb4:1:1
-     └ candidate  increment      5   20261215-221607-5e8fb4:1:0
-     └ accepted   double-step    4   20261215-221548-bc21d2:1:1
-     └ stale      increment      3   20261215-221548-bc21d2:1:0
-     └ prior      double-step    2   20261215-221534-440824:1:1
-     └ stale      increment      1   20261215-221534-440824:1:0
-
-
+ MOLA  / mission control    15:53:50
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ counter
+ › counter   g2    best 4   20261215-225328-24a38c:1:1
+     └ winner     double-step    6   20261215-225342-c7ec0a:1:1
+     └ candidate  increment      5   20261215-225342-c7ec0a:1:0
+     └ accepted   double-step    4   20261215-225328-24a38c:1:1
+     └ stale      increment      3   20261215-225328-24a38c:1:0
+     └ prior      double-step    2   20261215-225154-7ca677:1:1
+     └ stale      increment      1   20261215-225154-7ca677:1:0
 
 
 
 
 
- improve/attempt · 73ed4cd41238dadb0e346652278a6a08008fee45
 
- ↑↓ select   ←→ tabs   q quit
+
+ improve/attempt · 02f6ae76a87930d9da26a43e1490c1478db76ed3
+
+ ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 **Experiment row:** name, generation (`g0`, then up by one for each accepted change), `best` score and accepted attempt. `best` is the score of the **accepted** baseline, not the highest candidate. It reads `unmeasured` until a baseline has a score.
@@ -248,23 +375,71 @@ After two promotions and a third competition, most candidate states are visible 
 | `candidate` | Competed against the current baseline but wasn't selected |
 | `accepted` | The current baseline |
 | `prior` | Was the baseline earlier |
-| `stale` | Competed against an older baseline |
+| `stale` | Competed against an older baseline, so it can no longer be promoted |
 | `failed` | Its agent, checkpoint or scoring failed |
 
 **Detail line:** flow, step and base commit for an experiment row; Git branch and patch digest for a candidate.
 
-**Keys:** `d` opens the [patch](#verified-patch) of a candidate that has one. `p` starts a [promotion](#promote-confirmation) of an unpromoted winner. Each appears in the key hints when the selected row supports it. A `stale` row that won its own round still offers `p`, but promoting it fails with `stale promotion: experiment baseline changed`.
+**Keys:** `d` opens the [patch](#verified-patch) of a candidate that has one, `p` promotes a `winner`, and `o` shows the next project.
 
-**Changes:** the accepted baseline, through `p`. Rollback is only available on the command line.
+### Promoting
 
-## 6 Pools
+The patch isn't shown with the question, so press `d` first if you want to read it.
+
+```text
+ MOLA  / mission control    15:53:22
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ counter
+   counter   g0    best unmeasured
+ ›   └ winner     double-step    2   20261215-225154-7ca677:1:1
+     └ candidate  increment      1   20261215-225154-7ca677:1:0
+
+
+
+
+
+
+
+
+ Verify and promote 20261215-225154-7ca677:1:1?
+ y yes   any other key cancels
+```
+
+After `y`, Mola applies the patch in a fresh clone and runs the flow's `verify` command, which is trusted project code. When it succeeds:
+
+```text
+ MOLA  / mission control    15:53:27
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ counter
+   counter   g1    best 2   20261215-225154-7ca677:1:1
+ ›   └ accepted   double-step    2   20261215-225154-7ca677:1:1
+     └ stale      increment      1   20261215-225154-7ca677:1:0
+
+
+
+
+
+
+
+ mola/20261215-225154-7ca677/attempt-1 · 49b3c1213fc9e5da06c07a541d1b3924276285c817340c158216f9ddff…
+ Accepted 20261215-225154-7ca677:1:1
+ d patch   ↑↓ select   ←→ tabs   q quit   o next project
+```
+
+The generation goes up, the winner becomes `accepted` and the other candidates from that round become `stale`.
+
+If it fails, the baseline doesn't change and the message line shows the reason, such as `verify exited 1:` followed by any output from the command.
+
+**Changes:** the accepted baseline in Mola's local database. Promoting doesn't merge, commit or push anything. Rollback is only available on the command line.
+
+## 8 Pools
 
 One row for each member of each agent pool, with the results the pool uses to choose between them.
 
 ```text
- MOLA  / mission control    15:18:11
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:52:58
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ starter
  › assistant      pi             0 pulls   mean 0.000   pending 0   $0.0000
    assistant      opencode       0 pulls   mean 0.000   pending 0   $0.0000
    dry-pool       dry            2 pulls   mean 0.000   pending 0   $0.0000
@@ -277,23 +452,50 @@ One row for each member of each agent pool, with the results the pool uses to ch
 
  round_robin · reward: run · reported costs only
 
- ↑↓ select   ←→ tabs   q quit
+ ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 **Columns:** pool, member, `pulls` (settled uses), `mean` reward, `pending` (uses in runs that haven't finished) and reported cost. A mean of `0.000` with 0 pulls means no data, not a bad result.
 
 **Detail line:** the selection strategy and what counts as a reward. Harnesses that don't report a price add nothing to the cost.
 
-**Keys:** selection only. **Changes:** nothing.
+**Keys:** `o` shows the next project. **Changes:** nothing.
+
+## Ticket
+
+Press `Enter` on a ticket in Attention or Work.
+
+```text
+ MOLA  / mission control    15:52:33
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 15:52:24
+ Add CSV export
+
+ feature · priority 2 · open
+ labels:
+ unapproved: needs label approved
+
+ Description
+ Export the report table as CSV, one row per run.
+ Keep the existing JSON output unchanged.
+
+
+
+ ↑↓ scroll   esc close api-opz   q quit
+```
+
+It shows the title, type, priority, Beads status, labels, routing state, description and acceptance criteria. Long lines wrap. Likely secrets are redacted. The text is as of the last ticket refresh.
+
+**Keys:** `↑`/`↓` scroll one line at a time. `Esc` or `Enter` closes it. Decisions are made from the list, not from here.
 
 ## Run timeline
 
-Press `Enter` on a row in Live or Runs. This is a finished competition:
+Press `Enter` on a row in Live or Runs, or on a run in Attention. For a ticket with a run, press `t`. This is a finished competition:
 
 ```text
- MOLA  / mission control    15:18:00
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
- 20261215-221634-030472
+ MOLA  / mission control    15:57:05
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ starter  20261215-221634-030472
  › 15:16:34  #1 attempts · parallel   ok               159ms  $0.0000  score 57
    15:16:34    └ b2 dry               ok                  0s  $0.0000  score 57  ★
    15:16:34    └ b0 dry               ok                  0s  $0.0000  score 31
@@ -306,17 +508,17 @@ Press `Enter` on a row in Live or Runs. This is a finished competition:
 
  20261215-221634-030472
 
- ↑↓ select   ←→ tabs   q quit   esc back
+ ↑↓ select   ←→ tabs   q quit   esc back   o next project
 ```
 
 This one is still running, so its times keep increasing:
 
 ```text
- MOLA  / mission control    15:16:10
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
- 20261215-221602-d2b000
- › 15:16:02  #1 work · prompt         active          7.854s  $0.0000 + ?
-   15:16:02    └ slow-a               running         7.854s  $0.0000 + ?
+ MOLA  / mission control    15:54:46
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ starter  20261215-225428-4d37b2
+ › 15:54:28  #1 work · prompt         active         18.486s  $0.0000 + ?
+   15:54:28    └ slow-a               running        18.485s  $0.0000 + ?
 
 
 
@@ -325,27 +527,27 @@ This one is still running, so its times keep increasing:
 
 
 
- 20261215-221602-d2b000
+ 20261215-225428-4d37b2
 
- ↑↓ select   ←→ tabs   q quit   esc back
+ ↑↓ select   ←→ tabs   q quit   esc back   o next project
 ```
 
-Line 3 shows the run ID. **Step rows** start with `#` and show the step name and kind. **Call rows** (`└`) show the agent, with `bN` for a branch or `judge`.
+Line 3 shows the project and run ID. **Step rows** start with `#` and show the step name and kind. **Call rows** (`└`) show the agent, with `bN` for a branch or `judge`.
 
-**Columns:** start time, step or call, status, duration, cost, then `score` if there is one and `★` for the winning branch. `+ ?` means the cost isn't fully known. A step's status is `active`, `ok` or `error`; calls use the same outcomes as [Live](#1-live). `ok` on a gate means it ran, not that it passed, so a run that ends through `else: fail` has no failed row. Check its status in Runs.
+**Columns:** start time, step or call, status, duration, cost, then `score` if there is one and `★` for the winning branch. `+ ?` means the cost isn't fully known. A step's status is `active`, `ok` or `error`; calls use the same outcomes as [Live](#3-live). `ok` on a gate means it ran, not that it passed, so a run that ends through `else: fail` has no failed row. Check its status in Runs.
 
 **Detail line:** the run ID, plus the model for a call that set one.
 
-**Keys:** `↑`/`↓` move through the rows. `Esc` returns to the tab with the run still selected. Switching tabs also closes the timeline. **Changes:** nothing.
+**Keys:** `↑`/`↓` move through the rows. `Esc` returns to the list with the same row selected. Changing screens also closes the timeline. Opening a run from Attention or Work also makes its project the one shown by screens 3 to 8. **Changes:** nothing.
 
 ## Verified patch
 
-Press `d` on a candidate in Experiments. Mola checks the saved patch against its recorded SHA-256 digest before showing it.
+Press `d` on a candidate in Experiments or a winner in Attention. Mola checks the saved patch against its recorded SHA-256 digest before showing it.
 
 ```text
- MOLA  / mission control    15:15:15
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:53:21
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ counter
  diff --git a/value.txt b/value.txt
  index 573541ac9702dd3969c9bc859d2b91ec1f7e6e56..0cfbf08886fca9a91cb753ec8734c84fcbe52c9f 100644
  --- a/value.txt
@@ -361,72 +563,41 @@ Press `d` on a candidate in Experiments. Mola checks the saved patch against its
  ↑↓ scroll   esc close verified patch   q quit
 ```
 
-"Verified" means only that the file matches its digest. It doesn't mean the patch passed any tests. The text is uncolored, long lines are cut off, and tab characters appear as `?`.
+"Verified" means only that the file matches its digest. It doesn't mean the patch passed any tests. The text is uncolored, long lines are cut off, and each tab character is shown as four spaces.
 
 If the digest doesn't match, the patch stays closed and the message line says `checkpoint SHA-256 mismatch:` followed by the file's path.
 
-**Keys:** `↑`/`↓` scroll one line at a time. `Esc` or `d` closes the patch. Tab keys do nothing until then. **Changes:** nothing.
-
-## Promote confirmation
-
-Press `p` on a winner in Experiments. The prompt appears in the message line, above the key hints:
-
-```text
- MOLA  / mission control    15:15:23
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
-   counter   g0    best unmeasured
- ›   └ winner     double-step    2   20261215-221447-3f8a14:1:1
-     └ candidate  increment      1   20261215-221447-3f8a14:1:0
-
-
-
-
-
-
-
- mola/20261215-221447-3f8a14/attempt-1 · 49b3c1213fc9e5da06c07a541d1b3924276285c817340c158216f9ddff…
- Verify and promote 20261215-221447-3f8a14:1:1? y / any other key cancels
- ↑↓ select   ←→ tabs   q quit   d patch   p promote
-```
-
-Press `y` to continue. Any other key cancels, except `q` and `Ctrl-C`, which quit the dashboard. The patch isn't shown here, so press `d` first if you want to read it.
-
-After `y`, the message line reads `Verifying ATTEMPT_ID`. Mola applies the patch in a fresh clone and runs the flow's `verify` command, which is trusted project code. `d` and `p` do nothing while this runs, although their hints stay visible. You can still switch tabs. When it succeeds:
-
-```text
- MOLA  / mission control    15:15:44
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
-   counter   g1    best 2   20261215-221534-440824:1:1
- ›   └ accepted   double-step    2   20261215-221534-440824:1:1
-     └ stale      increment      1   20261215-221534-440824:1:0
-
-
-
-
-
-
-
- mola/20261215-221534-440824/attempt-1 · 49b3c1213fc9e5da06c07a541d1b3924276285c817340c158216f9ddff…
- Accepted 20261215-221534-440824:1:1
- ↑↓ select   ←→ tabs   q quit   d patch
-```
-
-The generation goes up, the winner becomes `accepted` and the other candidates from that round become `stale`.
-
-If it fails, the baseline doesn't change and the message line shows the reason, such as `verify exited 1:` followed by any output from the command. The message stays until you press `Esc` or another one replaces it, even if you change tabs.
-
-**Changes:** the accepted baseline in Mola's local database. It doesn't merge, commit or push anything.
+**Keys:** `↑`/`↓` scroll one line at a time. `Esc`, `d` or `Enter` closes the patch. Tab keys do nothing until then. **Changes:** nothing.
 
 ## Empty, loading and error states
 
-**Empty.** Every tab shows the same text when it has no rows:
+**Nothing to do.** Attention says so only after tickets have been read. Before that it says `Nothing local needs you. Reading tickets…`.
 
 ```text
- MOLA  / mission control    15:14:56
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
+ MOLA  / mission control    15:55:06
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 15:55:02
+ Nothing needs you.
 
+
+
+
+
+
+
+
+
+
+
+ ↑↓ select   ←→ tabs   q quit
+```
+
+**Empty.** The single-project screens show the same text when they have no rows:
+
+```text
+ MOLA  / mission control    15:55:08
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ new
  No entries.
 
 
@@ -442,12 +613,12 @@ If it fails, the baseline doesn't change and the message line shows the reason, 
  ↑↓ select   ←→ tabs   q quit   enter timeline
 ```
 
-**Loading.** Shown until the first read of a tab or timeline finishes. The clock isn't meaningful here, because nothing has been read yet:
+**Loading.** Shown until the first read of a screen or timeline finishes. The clock isn't meaningful here, because nothing has been read yet:
 
 ```text
  MOLA  / mission control    17:00:04
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ starter
  Reading local state…
 
 
@@ -460,15 +631,15 @@ If it fails, the baseline doesn't change and the message line shows the reason, 
 
 
 
- ↑↓ select   ←→ tabs   q quit
+ ↑↓ select   ←→ tabs   q quit   enter timeline
 ```
 
-**Error.** If a read fails, the error replaces the rows. Likely secrets are redacted. The dashboard keeps retrying every second and the rows return when a read succeeds:
+**Error.** If a read fails on a single-project screen, the error replaces the rows. Likely secrets are redacted. The dashboard keeps retrying every second and the rows return when a read succeeds:
 
 ```text
- MOLA  / mission control    15:17:19
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:55:19
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ err
  SQL logic error: no such table: inbox (1)
 
 
@@ -484,50 +655,71 @@ If it fails, the baseline doesn't change and the message line shows the reason, 
  ↑↓ select   ←→ tabs   q quit
 ```
 
-Errors from `d` and `p` go to the message line instead and leave the rows in place.
+In Attention the same problem is one `broken` row, so other projects stay visible:
+
+```text
+ MOLA  / mission control    15:55:21
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 15:55:09
+ › broken      err                 could not read local state
+
+
+
+
+
+
+
+
+
+ SQL logic error: no such table: inbox (1)
+
+ ↑↓ select   ←→ tabs   q quit
+```
+
+A project that doesn't load is retried at each ticket refresh. Errors from decisions and from `d` go to the message line and leave the rows in place.
 
 ## Small terminals
 
-**Under 65 columns**, the tab bar becomes the number and name of the open tab. All the keys still work. Nothing else adapts, so the right-hand columns are lost. In Live that includes the step name, elapsed time and run cost (60 by 16):
+**When the tab bar doesn't fit** (under 79 columns), it becomes the number and name of the open screen. All the keys still work. Columns don't adapt, so the right-hand ones are lost. In Live that includes the step name, elapsed time and run cost (60 by 16):
 
 ```text
- MOLA  / mission control    15:18:45
- 1 / Live
+ MOLA  / mission control    15:54:28
+ 3 / Live
+ starter
+ › slow-worker      stale       20261215-221951-fa76e9  #1 …
+     └ worker     slow-a         running    34m37s  $0.0000…
+   slow-par         running     20261215-225353-2aa555  #1 …
+     └ branch 2   slow-c         ok         20s  $0.0000 + ?
+     └ branch 1   slow-b         ok         20s  $0.0000 + ?
+     └ branch 0   slow-a         ok         20s  $0.0000 + ?
+     └ judge      judge          running    14s  $0.0000 + ?
 
- › slow-par         running     20261215-221837-24b306  #1 …
-     └ branch 1   slow-b         running    8s  $0.0000 + ?
-     └ branch 0   slow-a         running    8s  $0.0000 + ?
-     └ branch 2   slow-c         running    8s  $0.0000 + ?
 
 
+ 0 completed steps · reported cost · prompt
 
-
-
-
- 0 completed steps · reported cost · parallel
-
- ↑↓ select   ←→ tabs   q quit   enter timeline
+ ↑↓ select   ←→ tabs   q quit   enter timeline   o next pro…
 ```
 
-The promote prompt also loses its end (60 by 16):
+Questions wrap instead of being cut off (60 by 16):
 
 ```text
- MOLA  / mission control    15:17:09
- 5 / Experiments
+ MOLA  / mission control    15:52:43
+ 1 / Attention
+ all projects · tickets read 15:52:36
+ › interrupted ops                 sync #1  example/repo#40…
+   quarantined ops                 digest #5  example/repo#…
+   stale       starter        32m  slow-worker  20261215-22…
+   failed      starter        36m  bandit-demo  manual:2026…
+   failed      starter        36m  bandit-demo  manual:2026…
+   winner      counter             counter  score 2  double…
+   review      api            now  api-jas  Crash on empty …
+   unrouted    api                 api-1yu  Tidy build scri…
+   approval    api                 1 ticket to approve
 
-   counter   g0    best unmeasured
- ›   └ winner     double-step    2   20261215-221447-3f8a14…
-     └ candidate  increment      1   20261215-221447-3f8a14…
-
-
-
-
-
-
-
- mola/20261215-221447-3f8a14/attempt-1 · 49b3c1213fc9e5da06…
- Verify and promote 20261215-221447-3f8a14:1:1? y / any oth…
- ↑↓ select   ←→ tabs   q quit   d patch   p promote
+ Worker stopped and effects checked? Run #1 again from the
+ start?
+ y yes   any other key cancels
 ```
 
 Run timelines lose durations, costs and scores at this width. Full Runs rows need more than 65 columns too.
@@ -535,9 +727,9 @@ Run timelines lose durations, costs and scores at this width. Full Runs rows nee
 **Under 7 rows**, the key hints are cut off first (100 by 6):
 
 ```text
- MOLA  / mission control    15:18:47
- 1 Live  2 Flows  3 Runs  4 Inbox  5 Experiments  6 Pools
-
+ MOLA  / mission control    15:53:13
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ ops
  › #1     sync             review    example/repo#40@9f8e7d6
  Stop worker and check effects first: mola inbox ack|retry 1 · r-sync-0001
 ```
@@ -546,17 +738,26 @@ Run timelines lose durations, costs and scores at this width. Full Runs rows nee
 
 | Key | Where | Action |
 |---|---|---|
-| `1`–`6` | Tabs and timeline | Open that tab |
-| `→` or `Tab` | Tabs and timeline | Next tab, wrapping around |
-| `←` or `Shift-Tab` | Tabs and timeline | Previous tab, wrapping around |
+| `1`–`8` | Lists and timeline | Open that screen |
+| `→` or `Tab` | Lists and timeline | Next screen, wrapping around |
+| `←` or `Shift-Tab` | Lists and timeline | Previous screen, wrapping around |
 | `↓` or `j`, `↑` or `k` | Lists | Move the selection |
-| `↓` or `j`, `↑` or `k` | Patch | Scroll one line |
+| `↓` or `j`, `↑` or `k` | Ticket, patch | Scroll one line |
+| `Enter` | Attention, Work | Read the ticket, or open the run or screen |
 | `Enter` | Live, Runs | Open the run timeline |
-| `Esc` | Timeline | Go back to the tab |
-| `Esc` | Any list | Clear the message line, unless a promotion is running |
-| `d` | Experiments | Open the candidate's patch |
-| `Esc` or `d` | Patch | Close the patch |
-| `p` | Experiments | Ask to promote the selected winner |
-| `y` | Promote prompt | Verify and promote |
-| Any other key | Promote prompt | Cancel |
-| `q` or `Ctrl-C` | Everywhere | Quit, including from the promote prompt |
+| `t` | Rows with a run | Open the run timeline |
+| `d` | Experiments, winners in Attention | Open the candidate's patch |
+| `o` | Screens 3–8 | Show the next project |
+| `g` | Attention, Work | Read tickets now |
+| `Esc` | Ticket, patch, timeline | Go back to the list |
+| `Esc` | Any list | Clear the message line, unless a decision is being carried out |
+| `a` | Attention, Work | Approve a ticket, or acknowledge a delivery |
+| `c` | Attention, Work | Complete a ticket |
+| `h` | Attention, Work | Hold a ticket |
+| `m` | Attention | Mark a stale manual run failed |
+| `p` | Attention, Experiments | Promote a winner |
+| `r` | Attention, Work | Release a ticket, or retry a delivery |
+| `x` | Attention | Dismiss a failed run or winner |
+| `y` | Question | Go ahead |
+| Any other key | Question | Cancel |
+| `q` or `Ctrl-C` | Everywhere | Quit, including from a question |

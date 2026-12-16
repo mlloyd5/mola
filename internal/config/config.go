@@ -34,6 +34,8 @@ type Project struct {
 	Agents    map[string]Agent
 	Harnesses map[string]HarnessDef
 	Flows     map[string]*Flow
+	Tickets   Tickets
+	Routes    []Route
 }
 
 // Settings are project-wide knobs from mola.yaml.
@@ -123,9 +125,9 @@ func (l Limits) merge(def Limits) Limits {
 
 // Trigger describes how events for a flow are produced.
 type Trigger struct {
-	Type     string   `yaml:"type"`     // manual | cron | script | github_pr
+	Type     string   `yaml:"type"`     // manual | cron | script | github_pr | ticket
 	Schedule string   `yaml:"schedule"` // cron expression (cron)
-	Every    Duration `yaml:"every"`    // poll interval (script, github_pr)
+	Every    Duration `yaml:"every"`    // poll interval (script, github_pr, ticket)
 	Command  string   `yaml:"command"`  // script trigger command, run via sh -c
 	Repos    []string `yaml:"repos"`    // github_pr
 	State    string   `yaml:"state"`    // github_pr: open | closed | merged | all (default open)
@@ -220,6 +222,8 @@ type projectFile struct {
 	Settings  Settings              `yaml:"settings"`
 	Agents    map[string]Agent      `yaml:"agents"`
 	Harnesses map[string]HarnessDef `yaml:"harnesses"`
+	Tickets   Tickets               `yaml:"tickets"`
+	Routes    []Route               `yaml:"routes"`
 }
 
 // flowFile mirrors Flow but keeps steps as a node so their order survives.
@@ -281,7 +285,10 @@ func Load(dir string) (*Project, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	p.Settings = pf.Settings
+	p.Settings, p.Tickets, p.Routes = pf.Settings, pf.Tickets, pf.Routes
+	if p.Tickets.ApproveLabel == "" {
+		p.Tickets.ApproveLabel = "approved"
+	}
 	switch p.Settings.Workspace.Backend {
 	case "":
 		p.Settings.Workspace.Backend = workspace.Git
@@ -430,7 +437,7 @@ func (p *Project) validate() error {
 			experiments[name] = fl.Name + "/" + st.ID
 		}
 	}
-	return nil
+	return p.validateRoutes()
 }
 
 func (p *Project) validateFlow(fl *Flow) error {
@@ -458,7 +465,7 @@ func (p *Project) validateFlow(fl *Flow) error {
 		return fmt.Errorf("trigger: every must not be negative")
 	}
 	switch fl.Trigger.Type {
-	case "manual":
+	case "manual", TriggerTicket:
 	case "cron":
 		if fl.Trigger.Schedule == "" {
 			return fmt.Errorf("trigger: cron needs schedule")

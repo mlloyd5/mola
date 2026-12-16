@@ -1,0 +1,128 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const ticketFlow = `trigger: {type: ticket}
+limits: {objective_fields: [issue], max_objective_runs: 3}
+steps:
+  s: {shell: "true"}
+`
+
+func routeProject(t *testing.T, yaml string, flows map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "flows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"mola.yaml": yaml}
+	for name, body := range flows {
+		files["flows/"+name+".yaml"] = body
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestRoutes(t *testing.T) {
+	p, err := Load(routeProject(t, `routes:
+  - {match: {type: bug, labels: [perf, parser], priority: 0}, flow: f}
+  - {match: {}, flow: f}
+`, map[string]string{"f": ticketFlow}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Tickets.ApproveLabel != "approved" {
+		t.Fatal("default label", p.Tickets.ApproveLabel)
+	}
+	m := p.Routes[0].Match
+	if got := m.String(); got != "type bug, label perf + parser, priority 0" {
+		t.Fatal(got)
+	}
+	for _, c := range []struct {
+		typ    string
+		labels []string
+		prio   int
+		want   string
+	}{
+		{"bug", []string{"parser", "perf", "x"}, 0, ""},
+		{"task", []string{"parser", "perf"}, 0, "type is task"},
+		{"bug", []string{"perf"}, 0, "no label parser"},
+		{"bug", []string{"parser", "perf"}, 1, "priority is 1"},
+	} {
+		if got := m.Check(c.typ, c.labels, c.prio); (c.want == "") != (got == "") || !strings.HasPrefix(got, c.want) {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+	if p.Routes[1].Match.Check("anything", nil, 4) != "" {
+		t.Error("catch-all rejected a ticket")
+	}
+}
+
+func TestRouteValidation(t *testing.T) {
+	manual := "steps:\n  s: {shell: 'true'}\n"
+	unbounded := "trigger: {type: ticket}\nsteps:\n  s: {shell: 'true'}\n"
+	for _, c := range []struct{ yaml, flow, want string }{
+		{"routes: [{flow: f}]", ticketFlow, "match is required"},
+		{"routes: [{match: {}, flow: nope}]", ticketFlow, "unknown flow"},
+		{"routes: [{match: {}, flow: f}]", manual, "needs trigger type ticket"},
+		{"routes: [{match: {}, flow: f}, {match: {type: bug}, flow: f}]", ticketFlow, "can never match"},
+		{"routes: [{match: {labels: []}, flow: f}]", ticketFlow, "labels must not be empty"},
+		{"routes: [{match: {type: ''}, flow: f}]", ticketFlow, "type must not be empty"},
+		{"routes: [{match: {typo: bug}, flow: f}]", ticketFlow, "typo"},
+		{"routes: [{match: {priority: high}, flow: f}]", ticketFlow, "high"},
+		{"agents: {}", ticketFlow, "no route sends it tickets"},
+		{"routes: [{match: {}, flow: f}]", unbounded, "objective_fields: [issue]"},
+	} {
+		_, err := Load(routeProject(t, c.yaml, map[string]string{"f": c.flow}))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want %q, got %v", c.yaml, c.want, err)
+		}
+	}
+}
+
+func TestProjectList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new", "projects.yaml")
+	t.Setenv("MOLA_PROJECTS", path)
+	if refs, err := Projects(); err != nil || len(refs) != 0 {
+		t.Fatal(refs, err)
+	}
+	a := routeProject(t, "agents: {}", map[string]string{})
+	b := routeProject(t, "agents: {}", map[string]string{})
+	if _, err := AddProject("a", a); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, dir, want string }{
+		{"a", b, "already points"}, {"again", a, "already listed"}, {"x", t.TempDir(), "not a mola project"},
+	} {
+		if _, err := AddProject(c.name, c.dir); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.want, err)
+		}
+	}
+	if _, err := AddProject("", b); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := Projects()
+	if err != nil || len(refs) != 2 || refs[0].Dir != a || refs[1].Name != filepath.Base(b) {
+		t.Fatal(refs, err)
+	}
+	if err := RemoveProject("a"); err != nil {
+		t.Fatal(err)
+	}
+	if RemoveProject("a") == nil {
+		t.Fatal("removed twice")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal("list should be owner-only", info.Mode(), err)
+	}
+	if _, err := os.Stat(filepath.Join(a, "mola.yaml")); err != nil {
+		t.Fatal("removing from the list touched the project", err)
+	}
+}

@@ -66,7 +66,7 @@ steps:
 		t.Fatal(err)
 	}
 	m := dashboard{eng: &engine.Engine{Store: &store.Store{Secrets: p.Secrets()}}, width: 90, height: 12, screen: snapshot{err: errors.New(value)}}
-	next, _ := m.Update(decision{value})
+	next, _ := m.Update(decision{message: value})
 	if text := next.View().Content; strings.Contains(text, value) || strings.Count(text, "[REDACTED:env DEMO_PASSWORD]") != 2 {
 		t.Fatal(text)
 	}

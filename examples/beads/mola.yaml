@@ -1,3 +1,14 @@
 # Copy this example to a disposable bd project. No API key or model calls.
 agents:
   planner: {harness: echo}
+  fixer: {harness: echo}
+
+# A ticket runs only after someone adds this label: bd label add <id> approved
+tickets: {approve_label: approved}
+
+# Tried in order; the first match wins. Check with `mola route`.
+routes:
+  - match: {type: bug}
+    flow: fix
+  - match: {type: [feature, task], priority: [0, 1, 2]}
+    flow: plan

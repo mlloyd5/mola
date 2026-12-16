@@ -33,6 +33,21 @@ func (s *Server) PollOnce(ctx context.Context, fl *config.Flow, p trigger.Poller
 			if err != nil || claim == nil {
 				return err
 			}
+			if c, ok := p.(trigger.Checker); ok {
+				current, why, err := c.Current(ctx, claim.Event)
+				if err != nil || !current {
+					// Nothing has started, so give the delivery back. Use a
+					// live context: shutdown must not burn a claim attempt.
+					if rerr := st.Release(context.WithoutCancel(ctx), claim, err == nil); rerr != nil {
+						return rerr
+					}
+					if err != nil {
+						return err
+					}
+					s.Log.Info("dropped queued event", "flow", fl.Name, "event", claim.Event.ID, "why", why)
+					continue
+				}
+			}
 			r, err := s.Engine.RunClaim(ctx, fl, claim)
 			if err != nil {
 				return err
@@ -65,7 +80,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	var wg sync.WaitGroup
 	n := 0
 	for _, fl := range proj.Flows {
-		p, err := trigger.New(fl.Trigger, proj.Dir, proj.Settings.PollInterval.D())
+		p, err := trigger.For(proj, fl)
 		if err != nil {
 			return fmt.Errorf("flow %s: %w", fl.Name, err)
 		}

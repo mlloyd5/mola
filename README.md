@@ -25,7 +25,7 @@ go build -o mola ./cmd/mola
 ./mola -C examples/starter ui
 ```
 
-Press **3** for Runs, then **Enter** to inspect a run. For a noninteractive summary, use `./mola -C examples/starter runs`.
+Press **5** for Runs, then **Enter** to inspect a run. For a noninteractive summary, use `./mola -C examples/starter runs`.
 
 ## Monitoring active flows
 
@@ -38,7 +38,31 @@ In another terminal pointing to the same project, run:
 ./mola -C examples/starter status -json     # combine with -watch for one JSON array per line
 ```
 
-**Mission control.** `mola ui` is a Go/Bubble Tea terminal application, not a chat or web service. It reads the project's local database about once a second. Use **1–6** or **←/→** for Live, Flows, Runs, Inbox, Experiments and Pools, **↑/↓** to navigate, and **q** to quit. Live shows current agent calls (including parallel branches and judges), not just finished steps. Flows shows edges and active nodes. Runs shows the most recent 40 runs. Press **Enter** on Live or Runs for a step and call timeline with timings, scores and winners; **Esc** returns. Experiments shows up to 20 recent candidates per name; **d** opens a digest-checked local patch, **Esc** closes it. **p** then **y** requests the same verification and promotion as the CLI. Verification runs trusted project commands. No TUI is required for scheduling.
+**Mission control.** `mola ui` is a Go/Bubble Tea terminal application, not a chat or web service. It opens on what needs you, across the current project and every project in `mola projects`. Run it outside a project and it uses that list alone. See [the dashboard guide](docs/tui.md) for a mockup of every screen.
+
+| Screen | Shows |
+|---|---|
+| **1 Attention** | Interrupted or quarantined deliveries, stale and failed runs, winners ready to promote, finished tickets to review, approved tickets no rule matches, tickets to approve, and projects that don't load |
+| **2 Work** | Each project's tickets with their state, flow and priority (needs [routes](#routing-tickets)) |
+| **3 Live** | Current agent calls, including parallel branches and judges |
+| **4 Flows** | Steps, edges and active nodes |
+| **5 Runs** | The 40 most recent runs |
+| **6 Inbox**, **7 Experiments**, **8 Pools** | Deliveries, up to 20 recent candidates per experiment, and agent pool statistics |
+
+Attention and Work cover all projects. The other screens show one at a time; press **o** for the next. Use **1–8** or **←/→** to change screens, **↑/↓** to select and **q** to quit. **Enter** reads a ticket or opens a run's timeline, **t** opens a ticket's timeline, **d** opens a candidate's digest-checked patch and **Esc** goes back.
+
+The footer lists the decisions available for the selected row. **Each one asks first; press y to go ahead.**
+
+| Key | Decision |
+|---|---|
+| `a` approve, `h` hold | Add or remove a ticket's approval label. Approving fails if the ticket was edited after you read it |
+| `c` complete, `r` release | Close a ticket after checking its finished run, or give it back to run again |
+| `r` retry, `a` ack | Same as `mola inbox retry` and `ack` |
+| `m` mark failed | Same as `mola reconcile`, for stale manual runs |
+| `p` promote | Same verification and promotion as `mola promote`. Verification runs trusted project commands |
+| `x` dismiss | Hide a failed run or a winner from Attention. Its history is kept |
+
+Local state refreshes about once a second. Tickets are read every 30 seconds while Attention or Work is open, or when you press **g**. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
 
 For scripting, `status` shows run-level progress. Each unfinished run gets its own row with flow, run ID, current step, kind, visit, elapsed times, completed step count and cost **from completed steps**. A parallel step is one row, not live branch-level progress. The view excludes event data, prompts and outputs. Use `runs`, `show` and `experiments` for history.
 
@@ -180,8 +204,9 @@ For evaluation rather than exploration, set `holdout: true` at the flow root. Ca
 | `cron`      | each scheduled time (missed times collapse into one event) | `schedule` |
 | `github_pr` | a PR's `updatedAt` moves (new commits, comments, reviews) | `repos`, `state`, `every` |
 | `script`    | a command prints new items as a JSON array or JSON lines | `command`, `every` |
+| `ticket`    | an approved, ready Beads ticket matches a [route](#routing-tickets) to this flow | `every` |
 
-For GitHub and script triggers, `every` sets the polling interval. Cron and GitHub default to recording a baseline first; use `backfill: true` to include preexisting work. Scripts can emit events immediately. GitHub requires authenticated `gh api graphql`; Mola follows pages through ties at the cursor timestamp. Multiple updates to one PR with the same timestamp still represent a single event.
+For GitHub, script and ticket triggers, `every` sets the polling interval. Cron and GitHub default to recording a baseline first; use `backfill: true` to include preexisting work. Scripts and tickets can emit events immediately. GitHub requires authenticated `gh api graphql`; Mola follows pages through ties at the cursor timestamp. Multiple updates to one PR with the same timestamp still represent a single event.
 
 The starter `pr-review` requires `jq`, validates a single JSON review and saves `reviews/<run-id>.json` locally. It no longer checks out, pushes, or comments on PRs. Inspect the report before authorizing fixes separately. Treat PRs and model output as untrusted; pass them via files, **not** interpolated shell code.
 
@@ -205,16 +230,69 @@ mola reconcile <full-run-id>        # stale manual runs only, marks failed
 
 Claims expire after 60 s without renewal. Polling automatically retries unstarted claims up to three claims total. A started delivery with an expired lease, interrupted run or worker timeout requires review; later queued items can still run. A normally finished run, including a failed flow, is consumed. A stale heartbeat alone never authorizes a replay. This is not exactly-once delivery to remote services. Use idempotency keys for external writes. Reconciliation doesn't kill a process, remove files or grant rewards.
 
-### Optional Beads project
+### Routing tickets
 
-Copy `examples/beads/` to a **disposable** initialized Beads project with `jq` and `bd` (tested with 1.4.0). The poller reads one ready, unassigned issue; only the worker claims it, guarded by revision, status and assignee. The offline echo planner writes a local result and appends a reference to the issue. **The example modifies Beads**, not Git source. Failed runs can leave a claim for operator review.
+Plan work as [Beads](https://github.com/steveyegge/beads) tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Requires `bd` 1.4.0 or newer.
+
+```yaml
+tickets: {approve_label: approved}   # the default
+routes:                              # tried in order; the first match wins
+  - match: {type: bug}
+    flow: fix
+  - match: {type: [feature, task], labels: [perf], priority: [0, 1]}
+    flow: hill-climb
+  - match: {}                        # optional catch-all; must be last
+    flow: plan
+```
+
+`type` and `priority` match any listed value. `labels` must all be present. Every condition in a rule has to hold. Each destination is a flow with a ticket trigger and a limit on runs per ticket:
+
+```yaml
+trigger: {type: ticket, every: 1m}
+limits: {objective_fields: [issue], max_objective_runs: 3}
+```
+
+**Nothing runs until a ticket has the approval label** (`bd label add <id> approved`), is open and unassigned, and has no open blockers. Check first with a dry run, which only reads tickets:
 
 ```bash
-mola poll plan
-mola show <plan-run-id>
-mola run resolve -set issue=<issue-id> -set run=<plan-run-id> -set action=release
+mola route                 # every open ticket: destination and reason
+mola route <ticket>        # how each rule judged one ticket
+mola projects add ~/code/api
+mola route -all            # the same view across all listed projects
+```
+
+| ROUTE | Meaning |
+|---|---|
+| `→ fix` | `poll fix` or `serve` will run it |
+| `unapproved (fix)` | would go to `fix` once approved |
+| `waiting (fix)` | blocked, deferred or assigned |
+| `unrouted` | no rule matches |
+| `queued (fix)`, `done (fix)`, … | this version of the ticket is already in that flow's inbox |
+
+Claimed tickets are no longer open, so they leave this list. Each project keeps its own tickets and rules. The project list is `~/.config/mola/projects.yaml` (`$XDG_CONFIG_HOME` is respected; `MOLA_PROJECTS` overrides the path), and `serve` still runs one project at a time.
+
+Things to know:
+
+- **Claim the ticket in the first step**, by assigning it to `mola:$MOLA_RUN_ID`. Mola only edits tickets when you decide something on the dashboard. The assignee lets the Work screen connect the ticket to its run. An unclaimed ticket stays eligible, and every edit to it counts as new work until the run limit is reached. See `examples/beads/scripts/beads.sh`.
+- Mola checks a queued ticket again just before running it. If it was edited, reassigned, re-routed or lost its approval, the queued copy is dropped. A ticket that is still eligible is queued again. Changes after a run starts don't stop it.
+- The label is a convention, not access control. Any agent that can run `bd` can add it, so tell planning agents not to.
+- Ticket text reaches the flow as `.Event.title`, `.description`, `.acceptance`, `.type`, `.priority`, `.labels`, `.issue` and `.revision`. Treat it as untrusted data in prompts and never put it in shell source.
+- `serve` reads the rules at startup. Restart it after changing them.
+
+### Optional Beads project
+
+Copy `examples/beads/` to a **disposable** initialized Beads project with `jq` and `bd` (tested with 1.4.0). Approved bugs go to `fix`, and approved features and tasks to `plan`. The first step claims the ticket, guarded by revision, status and assignee. The offline echo agent writes a local result and the last step adds a reference to the ticket. **The example modifies Beads**, not Git source. Failed runs can leave a claim for operator review.
+
+```bash
+bd label add <issue-id> approved
+mola route
+mola poll fix
+mola show <run-id>
+mola run resolve -set issue=<issue-id> -set run=<run-id> -set action=release
 # OR, after independently checking the work, use -set action=complete
 ```
+
+Releasing a ticket keeps its approval, so it can run again, up to three runs per ticket and flow. Remove the label to hold it.
 
 Beads commits each write to its history by default, so check text **before** passing it to `bd`. `mola scan` reads stdin and fails if it finds a likely secret, naming the kind and line but not the value. Scripts run by Mola can use `$MOLA_BIN`:
 
@@ -224,7 +302,7 @@ printf '%s' "$note" | "$MOLA_BIN" scan && bd update "$issue" --append-notes "$no
 
 Mola can't check writes when an agent runs `bd` itself. The example script only writes run IDs.
 
-Only the named owner can release or complete its claim. `bd ready` enforces task dependencies. The example creates no follow-up issues and caps plan runs per issue at three. Keep automatic polling disabled if you don't want to claim real tasks. Run `MOLA_TEST_BEADS=1 go test ./cmd/mola -run TestBeadsClaim -count=1` for a temporary-repository integration test.
+Only the named owner can release or complete its claim. The example creates no follow-up tickets. Run `MOLA_TEST_BEADS=1 go test ./cmd/mola -run TestBeads -count=1` for integration tests in temporary repositories.
 
 ## Steps
 

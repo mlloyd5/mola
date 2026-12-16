@@ -131,6 +131,50 @@ func (s *Store) Claim(ctx context.Context, flow string) (*Claim, error) {
 	}
 }
 
+// Release returns a claim whose run never started. It either goes back to the
+// queue without using up an attempt, or is dropped and forgotten, so that the
+// trigger may offer the same event again later.
+func (s *Store) Release(ctx context.Context, c *Claim, drop bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var flow string
+	const held = " WHERE token=? AND state='claimed' RETURNING flow"
+	if drop {
+		err = tx.QueryRowContext(ctx, "DELETE FROM inbox"+held, c.Token).Scan(&flow)
+	} else {
+		err = tx.QueryRowContext(ctx, "UPDATE inbox SET state='queued',token='',deadline=0,attempts=attempts-1"+held, c.Token).Scan(&flow)
+	}
+	if err == sql.ErrNoRows {
+		return errors.New("delivery lease lost before start")
+	}
+	if err != nil {
+		return err
+	}
+	if drop {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM seen WHERE flow=? AND event_id=?", flow, c.Event.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Delivery finds an event's delivery in any state, or nil if it was never queued.
+func (s *Store) Delivery(ctx context.Context, flow, eventID string) (*Delivery, error) {
+	var d Delivery
+	err := s.db.QueryRowContext(ctx, "SELECT id,flow,event_id,state,attempts,run_id FROM inbox WHERE flow=? AND event_id=?", flow, eventID).
+		Scan(&d.ID, &d.Flow, &d.EventID, &d.State, &d.Attempts, &d.RunID)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
 // Inbox omits payloads and ownership tokens. Completed items remain deduplicated.
 func (s *Store) Inbox(ctx context.Context) ([]Delivery, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,flow,event_id,state,attempts,run_id FROM inbox WHERE state!='done' ORDER BY id`)
