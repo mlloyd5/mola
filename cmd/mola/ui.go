@@ -120,6 +120,18 @@ func (m dashboard) project() string {
 	return ""
 }
 
+// follow moves to the database of the project on screen once its first run
+// has created one; until then it was shown from an empty in-memory store.
+func (m *dashboard) follow() bool {
+	for _, s := range m.sites {
+		if eng, err := s.engine(); err == nil && eng != nil && eng != m.eng && sameDir(s.dir, m.eng.Project.Dir) {
+			m.eng = eng
+			return true
+		}
+	}
+	return false
+}
+
 // nextProject skips projects that don't load.
 func (m *dashboard) nextProject() bool {
 	at := -1
@@ -187,6 +199,9 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// After a change, an older reading can arrive last.
 		if m.board == nil || v.started.After(m.board.started) {
 			m.board = v
+		}
+		if m.follow() {
+			cmd = m.load()
 		}
 	case snapshot:
 		m.loading = false

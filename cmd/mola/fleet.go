@@ -39,12 +39,12 @@ func openSites(current *engine.Engine) ([]*site, error) {
 	for _, r := range refs {
 		s := &site{name: r.Name, dir: r.Dir}
 		if sameDir(r.Dir, current.Project.Dir) {
-			s.eng, found = current, true
+			s.eng, s.temp, found = current, noDatabase(current.Project), true
 		}
 		out = append(out, s)
 	}
 	if !found {
-		out = slices.Insert(out, 0, &site{name: filepath.Base(current.Project.Dir), dir: current.Project.Dir, eng: current})
+		out = slices.Insert(out, 0, &site{name: filepath.Base(current.Project.Dir), dir: current.Project.Dir, eng: current, temp: noDatabase(current.Project)})
 	}
 	return out, nil
 }
