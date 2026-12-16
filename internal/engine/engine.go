@@ -59,6 +59,11 @@ type StepState struct {
 	Winner        int // -1 if none
 	WinnerWorkdir string
 	WinnerBranch  string
+	// select: vote. Agreement is the share of successful branches behind the
+	// winning answer (the lowest across vote_fields); Votes has one entry per
+	// vote field.
+	Agreement float64
+	Votes     map[string]Vote
 }
 
 // String makes {{.Steps.foo}} print the output.

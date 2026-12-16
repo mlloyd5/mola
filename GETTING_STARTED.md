@@ -17,7 +17,7 @@ go build -o mola ./cmd/mola
 ./mola -C examples/starter flows
 ```
 
-`-C` selects a **project**: a directory containing `mola.yaml` and `flows/`. Put it **before** the command. The starter should validate with 13 agents and 7 flows. Each project keeps its own history in `.mola/` by default.
+`-C` selects a **project**: a directory containing `mola.yaml` and `flows/`. Put it **before** the command. The starter should validate with 13 agents and 8 flows. Each project keeps its own history in `.mola/` by default.
 
 The examples below use `./mola` from the repository root. To also make `mola` available from other directories, install it somewhere on your `PATH`:
 
