@@ -69,3 +69,21 @@ func TestValidationErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestVoteFieldsAndQuorum(t *testing.T) {
+	for _, c := range []struct{ step, want string }{
+		{`{parallel: {count: 3, agent: a, prompt: x, select: vote, vote_fields: [effort, scope], quorum: 2}, else: done}`, ""},
+		{`{parallel: {count: 3, agent: a, prompt: x, select: vote, quorum: 3}}`, ""},
+		{`{parallel: {count: 3, agent: a, prompt: x, select: all, quorum: 2}}`, "only apply to select: vote"},
+		{`{parallel: {count: 3, agent: a, prompt: x, vote_fields: [effort]}}`, "only apply to select: vote"},
+		{`{parallel: {count: 3, agent: a, prompt: x, select: vote, quorum: 4}}`, "quorum must be between"},
+		{`{parallel: {count: 3, agent: a, prompt: x, select: vote, vote_fields: [a, a]}}`, "distinct"},
+		{`{parallel: {count: 3, agent: a, prompt: x, select: vote}, else: done}`, "else requires quorum"},
+		{`{parallel: {count: 3, agent: a, prompt: x, select: vote, quorum: 2}, else: nowhere}`, "unknown step"},
+	} {
+		_, err := load(t, "steps:\n  s: "+c.step+"\n")
+		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: err=%v, want %q", c.step, err, c.want)
+		}
+	}
+}

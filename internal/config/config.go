@@ -568,6 +568,12 @@ func (p *Project) validateFlow(fl *Flow) error {
 			if err = p.validateParallel(st); err == nil {
 				err = edge(st, "next", st.Next, false)
 			}
+			if err == nil && st.Else != "" && st.Parallel.Quorum == 0 {
+				err = fmt.Errorf("step %s: parallel: else requires quorum", st.ID)
+			}
+			if err == nil {
+				err = edge(st, "else", st.Else, false)
+			}
 		case KindGate:
 			if err = edge(st, "then", st.Then, true); err == nil {
 				err = edge(st, "else", st.Else, true)

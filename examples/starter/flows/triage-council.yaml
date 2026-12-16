@@ -1,0 +1,28 @@
+description: Three models size up a task; each field is decided by majority
+# mola run triage-council -set task="Add retry with backoff to the HTTP client"
+limits:
+  max_cost_usd: 1
+steps:
+  triage:
+    parallel:
+      prompt: |
+        Size up this piece of work:
+        {{ default "Rename a config field and update its docs." .Event.task }}
+        Reply with only a JSON object:
+        {"effort": "easy" or "hard", "scope": "narrow" or "broad"}
+      branches:
+        - {agent: quick-haiku}
+        - {agent: quick-sonnet}
+        - {agent: quick-opus}
+      select: vote
+      vote_fields: [effort, scope]
+      quorum: 2                  # each field needs two agents to agree
+    output: json
+    next: report
+    else: split                  # the council disagreed on some field
+  report:
+    shell: |
+      echo "effort {{ .Steps.triage.JSON.effort }}, scope {{ .Steps.triage.JSON.scope }}, agreement {{ printf "%.2f" .Steps.triage.Agreement }}"
+  split:
+    shell: |
+      echo "no majority: {{ range $f, $v := .Steps.triage.Votes }}{{ $f }} {{ $v.Count }}/{{ $v.Total }} {{ end }}"
