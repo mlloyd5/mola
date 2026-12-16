@@ -171,7 +171,7 @@ func run(args []string) (result error) {
 		return cmdRoute(ctx, proj, cargs, os.Stdout)
 	}
 
-	st, err := store.Open(filepath.Join(proj.Settings.StateDir, "mola.db"))
+	st, err := openState(proj, cmd == "ui")
 	if err != nil {
 		return err
 	}
@@ -600,21 +600,36 @@ func uiProject(refs []config.ProjectRef, fallback string) string {
 }
 
 // uiOpens reports whether the dashboard could start in dir. A project with no
-// database yet counts, as its first run creates one; this check does not.
+// database yet counts: the dashboard shows it from an empty in-memory store.
 func uiOpens(dir string) bool {
 	p, err := config.Load(dir)
 	if err != nil {
 		return false
 	}
-	path := filepath.Join(p.Settings.StateDir, "mola.db")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+	if noDatabase(p) {
 		return true
 	}
-	st, err := store.Open(path)
+	st, err := store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
 	if err != nil {
 		return false
 	}
 	return st.Close() == nil
+}
+
+// openState opens p's database. Only viewing a project that has never run
+// uses an empty in-memory store instead, so that it creates no state; the
+// dashboard moves to the database once a run creates it (see site.refresh).
+func openState(p *config.Project, viewing bool) (*store.Store, error) {
+	if viewing && noDatabase(p) {
+		return store.Open(":memory:")
+	}
+	return store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
+}
+
+// noDatabase reports whether p has never run, so has no local state yet.
+func noDatabase(p *config.Project) bool {
+	_, err := os.Stat(filepath.Join(p.Settings.StateDir, "mola.db"))
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func envOr(k, def string) string {
