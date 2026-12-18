@@ -1,21 +1,17 @@
-// Package ticket reads Beads tickets and decides which flow each one belongs
-// to. It only reads: claiming and closing tickets stay in flow steps.
+// Package ticket decides which flow each ticket belongs to and carries out the
+// operator's decisions about tickets. It reads and writes tickets through a
+// Source; claiming and noting tickets stay in flow steps.
 package ticket
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/event"
-	"github.com/mlloyd5/mola/internal/proc"
 )
 
 type Ticket struct {
@@ -32,21 +28,67 @@ type Ticket struct {
 	Revision    string   `json:"revision"` // only set by Show
 }
 
-// EventID is new for every edit to the ticket. It avoids the revision, which
-// only bd show reports, at a cost of a fraction of a second per ticket. Beads
-// does not count label changes as edits, so approval is rechecked before a run.
-func (t Ticket) EventID() string {
-	b, _ := json.Marshal([]any{t.UpdatedAt, t.Title, t.Description, t.Acceptance, t.Type, t.Priority})
-	return fmt.Sprintf("%s@%x", t.ID, sha256.Sum256(b))[:len(t.ID)+17]
+// Source is where a project's tickets live. It carries only what routing, the
+// ticket trigger and the dashboard need.
+type Source interface {
+	// List returns tickets in any of the given statuses. A status the source
+	// doesn't have matches nothing.
+	List(ctx context.Context, statuses ...string) ([]Ticket, error)
+	// Ready lists unassigned tickets with no open blockers.
+	Ready(ctx context.Context) ([]Ticket, error)
+	// Show returns one ticket and always sets its Revision. List and Ready
+	// may leave it empty.
+	Show(ctx context.Context, id string) (Ticket, error)
+
+	AddLabel(ctx context.Context, id, label string, g Guard) error
+	RemoveLabel(ctx context.Context, id, label string, g Guard) error
+	Update(ctx context.Context, id string, g Guard, c Change) error
+
+	// EventID identifies one version of t in the inbox. It must stay the
+	// same for an unchanged ticket across releases, or every ticket already
+	// seen runs again.
+	EventID(t Ticket) string
+	// GuardsLabels reports whether a label change moves the revision. When
+	// false, Approve rechecks the ticket and a short race remains, and
+	// AddLabel and RemoveLabel refuse a guard that isn't empty.
+	GuardsLabels() bool
+	// Close releases anything the source holds open.
+	Close() error
 }
 
-func (t Ticket) Event(d Decision) event.Event {
+// Guard is what a write requires of the ticket. A write whose guard fails
+// returns ErrChanged and changes nothing.
+type Guard struct {
+	Revision string  // "": any
+	Status   *string // nil: any
+	Assignee *string // nil: any; a pointer to "" means unassigned
+}
+
+func (g Guard) empty() bool { return g.Revision == "" && g.Status == nil && g.Assignee == nil }
+
+// Change is what the operator's decisions need, not a general edit.
+type Change struct {
+	Status   *string // nil: unchanged
+	Assignee *string // nil: unchanged; a pointer to "" unassigns
+	Note     string  // appended; "" for none
+}
+
+// ErrChanged reports that a guarded write found the ticket changed.
+var ErrChanged = errors.New("the ticket changed in the meantime; nothing was written")
+
+// For returns the source of p's tickets. The caller closes it.
+func For(p *config.Project) (Source, error) {
+	return Beads{Dir: p.Dir}, nil
+}
+
+// Event is the inbox event for t, whose event ID the source gave as id.
+func (t Ticket) Event(id string, d Decision) event.Event {
 	labels := t.Labels
 	if labels == nil {
 		labels = []string{}
 	}
-	return event.Event{ID: t.EventID(), Data: map[string]any{
-		"id": t.EventID(), config.TicketField: t.ID, "title": t.Title,
+	return event.Event{ID: id, Data: map[string]any{
+		"id": id, config.TicketField: t.ID, "title": t.Title,
 		"description": t.Description, "acceptance": t.Acceptance, "type": t.Type,
 		"priority": t.Priority, "labels": labels, "route": d.Rule,
 	}}
@@ -56,7 +98,7 @@ func (t Ticket) Event(d Decision) event.Event {
 const (
 	Routed     = "routed"     // a flow will pick it up
 	Unapproved = "unapproved" // needs the approval label
-	Waiting    = "waiting"    // assigned, blocked or deferred in Beads
+	Waiting    = "waiting"    // assigned, blocked or deferred
 	Unrouted   = "unrouted"   // no rule matches
 )
 
@@ -69,8 +111,8 @@ type Decision struct {
 	Why   string `json:"why"`
 }
 
-// Decide applies the project's routes to t. ready is Beads' own answer to
-// whether the ticket is unblocked and unassigned.
+// Decide applies the project's routes to t. ready is the source's own answer
+// to whether the ticket is unblocked and unassigned.
 func Decide(p *config.Project, t Ticket, ready bool) Decision {
 	d := Decision{State: Unrouted, Why: "no route matches"}
 	if len(p.Routes) == 0 {
@@ -96,50 +138,6 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 	return d
 }
 
-// List returns tickets in any of the given Beads statuses.
-func List(ctx context.Context, dir string, statuses ...string) ([]Ticket, error) {
-	return bd(ctx, dir, "list", "--status", strings.Join(statuses, ","), "--limit", "0", "--json")
-}
-
-// Ready lists unassigned tickets with no open blockers.
-func Ready(ctx context.Context, dir string) ([]Ticket, error) {
-	return bd(ctx, dir, "ready", "--unassigned", "--limit", "0", "--json")
-}
-
-// Show returns one ticket with its revision.
-func Show(ctx context.Context, dir, id string) (Ticket, error) {
-	if !validID.MatchString(id) {
-		return Ticket{}, fmt.Errorf("invalid ticket ID %q", id)
-	}
-	ts, err := bd(ctx, dir, "show", "--json", id)
-	if err != nil {
-		return Ticket{}, err
-	}
-	if len(ts) != 1 {
-		return Ticket{}, fmt.Errorf("expected one ticket %s, got %d", id, len(ts))
-	}
-	if ts[0].Revision == "" {
-		return Ticket{}, fmt.Errorf("bd show gave no revision for %s; Beads 1.4.0 or newer is required", id)
-	}
-	return ts[0], nil
-}
-
-// Two calls must fit inside an inbox claim (see trigger.Tickets.Current).
-func run(ctx context.Context, dir string, args ...string) (string, error) {
-	r, err := proc.Run(ctx, proc.Cmd{Name: "bd", Args: args, Dir: dir, Timeout: 20 * time.Second})
-	if err != nil {
-		return "", fmt.Errorf("bd %s: %w", args[0], err)
-	}
-	if r.ExitCode == 13 {
-		return "", errors.New("the ticket changed in the meantime; nothing was written")
-	}
-	if r.ExitCode != 0 {
-		msg, _, _ := strings.Cut(strings.TrimSpace(r.Stderr), "\n")
-		return "", fmt.Errorf("bd %s: %s", args[0], msg)
-	}
-	return r.Stdout, nil
-}
-
 // ClaimPrefix marks a ticket assigned to a Mola run: "mola:<run-id>".
 const ClaimPrefix = "mola:"
 
@@ -148,65 +146,56 @@ const ClaimPrefix = "mola:"
 
 // Approve labels t to run in the flow the operator saw, provided it still
 // reads as they saw it. Labels can change the route without changing the
-// text, so the route is decided again. Beads can't guard a label by revision,
-// so an edit between this check and the write is still missed.
-func Approve(ctx context.Context, p *config.Project, t Ticket, seen Decision) error {
-	now, err := Show(ctx, p.Dir, t.ID)
+// text, so the route is decided again. A source that can't guard a label by
+// revision misses an edit between this check and the write.
+func Approve(ctx context.Context, src Source, p *config.Project, t Ticket, seen Decision) error {
+	now, err := unchanged(ctx, src, t)
 	if err != nil {
 		return err
-	}
-	if now.EventID() != t.EventID() || now.Status != t.Status || now.Assignee != t.Assignee {
-		return fmt.Errorf("%s changed since you read it; check it again", t.ID)
 	}
 	if d := Decide(p, now, true); d.Flow != seen.Flow || d.Rule != seen.Rule {
 		return fmt.Errorf("%s is now routed by %s; check it again", t.ID, d.Why)
 	}
-	_, err = run(ctx, p.Dir, "label", "add", t.ID, p.Tickets.ApproveLabel)
-	return err
+	var g Guard
+	if src.GuardsLabels() {
+		g.Revision = now.Revision
+	}
+	return src.AddLabel(ctx, t.ID, p.Tickets.ApproveLabel, g)
 }
 
 // Hold removes the approval label.
-func Hold(ctx context.Context, dir, label, id string) error {
-	_, err := run(ctx, dir, "label", "remove", id, label)
-	return err
+func Hold(ctx context.Context, src Source, label, id string) error {
+	return src.RemoveLabel(ctx, id, label, Guard{})
 }
 
 // Release returns a claimed ticket to the queue.
-func Release(ctx context.Context, dir string, t Ticket) error {
-	_, err := run(ctx, dir, "update", t.ID, "--if-assignee", t.Assignee, "--if-status", t.Status, "--status", "open", "--assignee", "")
-	return err
+func Release(ctx context.Context, src Source, t Ticket) error {
+	open, none := "open", ""
+	return src.Update(ctx, t.ID, Guard{Status: &t.Status, Assignee: &t.Assignee}, Change{Status: &open, Assignee: &none})
 }
 
 // Complete closes a ticket after the operator accepted a run's work, provided
 // its requirements are still the ones they judged the work against.
-func Complete(ctx context.Context, dir string, t Ticket, runID string) error {
-	now, err := Show(ctx, dir, t.ID)
+func Complete(ctx context.Context, src Source, t Ticket, runID string) error {
+	now, err := unchanged(ctx, src, t)
 	if err != nil {
 		return err
 	}
-	if now.EventID() != t.EventID() || now.Status != t.Status || now.Assignee != t.Assignee {
-		return fmt.Errorf("%s changed since you read it; check it again", t.ID)
+	closed := "closed"
+	return src.Update(ctx, t.ID, Guard{Revision: now.Revision, Status: &t.Status, Assignee: &t.Assignee},
+		Change{Status: &closed, Note: "Operator accepted Mola run " + runID})
+}
+
+// unchanged reads t again and returns it if it still reads as the operator saw it.
+func unchanged(ctx context.Context, src Source, t Ticket) (Ticket, error) {
+	now, err := src.Show(ctx, t.ID)
+	if err != nil {
+		return Ticket{}, err
 	}
-	_, err = run(ctx, dir, "update", t.ID, "--if-revision", now.Revision, "--if-assignee", t.Assignee, "--if-status", t.Status,
-		"--status", "closed", "--append-notes", "Operator accepted Mola run "+runID)
-	return err
+	if src.EventID(now) != src.EventID(t) || now.Status != t.Status || now.Assignee != t.Assignee {
+		return Ticket{}, fmt.Errorf("%s changed since you read it; check it again", t.ID)
+	}
+	return now, nil
 }
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
-
-func bd(ctx context.Context, dir string, args ...string) ([]Ticket, error) {
-	out, err := run(ctx, dir, args...)
-	if err != nil || strings.TrimSpace(out) == "" {
-		return nil, err
-	}
-	var ts []Ticket
-	if err := json.Unmarshal([]byte(out), &ts); err != nil {
-		return nil, fmt.Errorf("bd %s: unexpected output: %w", args[0], err)
-	}
-	for _, t := range ts {
-		if !validID.MatchString(t.ID) {
-			return nil, fmt.Errorf("bd %s: unexpected ticket ID %q", args[0], t.ID)
-		}
-	}
-	return ts, nil
-}

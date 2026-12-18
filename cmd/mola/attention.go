@@ -230,7 +230,7 @@ func (s *snapshot) work() {
 
 // ticket adds the ticket's text and the decisions its state allows.
 func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
-	dir, label, t := p.dir, eng.Project.Tickets.ApproveLabel, r.t
+	label, t := eng.Project.Tickets.ApproveLabel, r.t
 	seen := r.Decision
 	scan := eng.Store.Secrets
 	e.title = r.Ticket
@@ -249,6 +249,15 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	if r.run != nil {
 		e.run = r.run.ID
 	}
+	// Each decision opens the project's tickets only while it runs.
+	withSource := func(ctx context.Context, do func(ticket.Source) error) error {
+		src, err := ticket.For(eng.Project)
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		return do(src)
+	}
 	settle := func(ctx context.Context, msg string, err error) (string, error) {
 		// The operator has dealt with this run, whatever its outcome.
 		if err == nil {
@@ -258,22 +267,30 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	}
 	if state == workReview || state == workFailed {
 		e.actions = append(e.actions, action{key: "c", verb: "complete", tickets: true, ask: "Accept the work and close " + t.ID + "?", run: func(ctx context.Context) (string, error) {
-			return settle(ctx, "Closed "+t.ID, ticket.Complete(ctx, dir, t, r.run.ID))
+			return settle(ctx, "Closed "+t.ID, withSource(ctx, func(src ticket.Source) error {
+				return ticket.Complete(ctx, src, t, r.run.ID)
+			}))
 		}})
 		if strings.HasPrefix(t.Assignee, ticket.ClaimPrefix) {
 			e.actions = append(e.actions, action{key: "r", verb: "release", tickets: true, ask: "Release " + t.ID + "? If still approved, it will run again.", run: func(ctx context.Context) (string, error) {
-				return settle(ctx, "Released "+t.ID, ticket.Release(ctx, dir, t))
+				return settle(ctx, "Released "+t.ID, withSource(ctx, func(src ticket.Source) error {
+					return ticket.Release(ctx, src, t)
+				}))
 			}})
 		}
 	}
 	if state == workUnapproved {
 		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?", run: func(ctx context.Context) (string, error) {
-			return "Approved " + t.ID, ticket.Approve(ctx, eng.Project, t, seen)
+			return "Approved " + t.ID, withSource(ctx, func(src ticket.Source) error {
+				return ticket.Approve(ctx, src, eng.Project, t, seen)
+			})
 		}})
 	}
 	if state != workRunning && slices.Contains(t.Labels, label) {
 		e.actions = append(e.actions, action{key: "h", verb: "hold", tickets: true, ask: "Remove approval from " + t.ID + "? It won't start again until approved.", run: func(ctx context.Context) (string, error) {
-			return "Holding " + t.ID, ticket.Hold(ctx, dir, label, t.ID)
+			return "Holding " + t.ID, withSource(ctx, func(src ticket.Source) error {
+				return ticket.Hold(ctx, src, label, t.ID)
+			})
 		}})
 	}
 }
