@@ -59,6 +59,7 @@ type StepState struct {
 	Winner        int // -1 if none
 	WinnerWorkdir string
 	WinnerBranch  string
+	WinnerRepos   map[string]string // the winner's paths for every repo
 }
 
 // String makes {{.Steps.foo}} print the output.
@@ -75,7 +76,10 @@ type Context struct {
 	Steps     map[string]*StepState
 	Last      *StepState
 	Iteration int // steps executed so far in this run
-	Cost      float64
+	// Repos maps each repo in mola.yaml to its path. Inside a parallel branch
+	// a writable repo it isolates points at that branch's worktree.
+	Repos map[string]string
+	Cost  float64
 	// Hill-climbing state (from score steps).
 	Scores  []float64
 	Best    float64
@@ -141,7 +145,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 
 	rs := &runState{taskClass: fl.TaskClass,
 		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: ev.Data, EventID: ev.ID,
-			Vars: fl.Vars, Steps: map[string]*StepState{}},
+			Vars: fl.Vars, Steps: map[string]*StepState{}, Repos: e.repoPaths()},
 		noImprov: map[string]int{},
 	}
 
@@ -355,7 +359,7 @@ func (e *Engine) execPrompt(ctx context.Context, st *config.Step, rs *runState, 
 	if err != nil {
 		return stepResult{}, err
 	}
-	r, agentName, err := e.runPrompt(ctx, rs, true, st.ID, st.Agent, src, name, st.Workdir, rs.ctx, e.env(st.ID, rs), timeout)
+	r, agentName, err := e.runPrompt(ctx, rs, true, st.ID, st.Agent, src, name, st.Workdir, st.Repos, rs.ctx, e.env(st.ID, rs), timeout)
 	if agentName != "" {
 		rs.ctx.Steps[st.ID].Agent = agentName
 	}
@@ -383,8 +387,9 @@ func (e *Engine) promptSource(stepID, prompt, promptFile string) (src, name stri
 // workdirTmpl overrides the agent's workdir; env is extended with the agent's
 // env. Pools are resolved to a concrete agent here (sticky reuses the run's
 // arm; parallel branches pass sticky=false to pick independently). It returns
-// the harness result and the name of the concrete agent that ran.
-func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepID, poolOrAgent, promptSrc, promptName, workdirTmpl string, tctx *Context, env []string, timeout time.Duration) (harness.Result, string, error) {
+// the harness result and the name of the concrete agent that ran. repos are
+// the step's attached repos; the agent's own are added to them.
+func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepID, poolOrAgent, promptSrc, promptName, workdirTmpl string, repos []string, tctx *Context, env []string, timeout time.Duration) (harness.Result, string, error) {
 	agent, agentName, selected, err := e.resolveAgent(ctx, stepID, poolOrAgent, rs, sticky)
 	if err != nil {
 		return harness.Result{}, "", err
@@ -407,6 +412,10 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		wdTmpl = workdirTmpl
 	}
 	workdir, err := e.resolveWorkdir(stepID, wdTmpl, tctx)
+	if err != nil {
+		return harness.Result{}, agentName, err
+	}
+	dirs, err := e.repoDirs(tctx, repos, agent.Repos)
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
@@ -452,7 +461,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		}
 		return harness.Result{}, agentName, err
 	}
-	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Env: env, Timeout: timeout, Redact: e.Store.Secrets.Redact})
+	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, Env: env, Timeout: timeout, Redact: e.Store.Secrets.Redact})
 	call.Cost, call.Known, call.Input, call.Output = r.CostUSD, r.CostKnown, r.InputTokens, r.OutputTokens
 	call.Outcome = "ok"
 	switch {
@@ -603,6 +612,7 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 	if c.Last != nil {
 		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+c.Last.OutputFile)
 	}
+	env = append(env, repoEnv(c.Repos)...)
 	if c.HasBest {
 		env = append(env, "MOLA_BEST_SCORE="+strconv.FormatFloat(c.Best, 'f', -1, 64))
 	}

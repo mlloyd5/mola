@@ -36,6 +36,7 @@ type Project struct {
 	Flows     map[string]*Flow
 	Tickets   Tickets
 	Routes    []Route
+	Repos     map[string]Repo // absolute paths
 }
 
 // Settings are project-wide knobs from mola.yaml.
@@ -63,6 +64,8 @@ type Agent struct {
 	Workdir string            `yaml:"workdir"` // template, relative to project dir
 	Env     map[string]string `yaml:"env"`
 	Timeout Duration          `yaml:"timeout"`
+	// Omitted from fingerprints when empty so existing agents keep theirs.
+	Repos []string `yaml:"repos" json:",omitempty"` // repos this agent can use
 
 	// pool
 	ByTask          bool      `yaml:"by_task"`
@@ -169,10 +172,11 @@ type Step struct {
 	Kind string `yaml:"-"`
 
 	// prompt
-	Agent      string `yaml:"agent"`
-	Prompt     string `yaml:"prompt"`      // inline template
-	PromptFile string `yaml:"prompt_file"` // template file, relative to project dir
-	Workdir    string `yaml:"workdir"`     // template; overrides the agent's workdir
+	Agent      string   `yaml:"agent"`
+	Prompt     string   `yaml:"prompt"`      // inline template
+	PromptFile string   `yaml:"prompt_file"` // template file, relative to project dir
+	Workdir    string   `yaml:"workdir"`     // template; overrides the agent's workdir
+	Repos      []string `yaml:"repos"`       // extra repos the agent can use
 
 	// shell / gate / score: a command template run via sh -c in the project dir
 	Shell string `yaml:"shell"`
@@ -224,6 +228,7 @@ type projectFile struct {
 	Harnesses map[string]HarnessDef `yaml:"harnesses"`
 	Tickets   Tickets               `yaml:"tickets"`
 	Routes    []Route               `yaml:"routes"`
+	Repos     map[string]Repo       `yaml:"repos"`
 }
 
 // flowFile mirrors Flow but keeps steps as a node so their order survives.
@@ -286,6 +291,9 @@ func Load(dir string) (*Project, error) {
 		return nil, err
 	}
 	p.Settings, p.Tickets, p.Routes = pf.Settings, pf.Tickets, pf.Routes
+	if err := p.loadRepos(pf.Repos); err != nil {
+		return nil, err
+	}
 	if p.Tickets.ApproveLabel == "" {
 		p.Tickets.ApproveLabel = "approved"
 	}
@@ -407,6 +415,9 @@ func (p *Project) validate() error {
 			continue
 		}
 		if err := a.checkNotPool(name); err != nil {
+			return err
+		}
+		if err := p.checkRepos("agent "+name, a.Repos); err != nil {
 			return err
 		}
 		if a.Harness == "" {
@@ -534,6 +545,12 @@ func (p *Project) validateFlow(fl *Flow) error {
 		}
 		if kinds != 1 {
 			return fmt.Errorf("step %s: needs exactly one of agent+prompt, shell, gate, score or parallel", st.ID)
+		}
+		if len(st.Repos) > 0 && st.Kind != KindPrompt {
+			return fmt.Errorf("step %s: repos only apply to prompt steps (parallel steps set parallel.repos)", st.ID)
+		}
+		if err := p.checkRepos("step "+st.ID, st.Repos); err != nil {
+			return err
 		}
 		if st.Output != "" && st.Output != "text" && st.Output != "json" {
 			return fmt.Errorf("step %s: output must be text or json", st.ID)

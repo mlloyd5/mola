@@ -40,6 +40,36 @@ type Candidate struct {
 	Base          string   `json:"base_commit,omitempty"`
 	Head          string   `json:"head_commit,omitempty"`
 	State         string   `json:"checkout_state,omitempty"` // at inspection, not current status
+	// Repos are the branch's worktrees of writable project repos (repos:)
+	// outside its main checkout.
+	Repos []RepoCheckout `json:"repos,omitempty"`
+}
+
+// RepoCheckout is one extra worktree of a candidate, named after the repo
+// declared in mola.yaml.
+type RepoCheckout struct {
+	Name     string `json:"name"`
+	Backend  string `json:"backend"`
+	Repo     string `json:"repo"`
+	Worktree string `json:"worktree"`
+	Branch   string `json:"branch"`
+	Base     string `json:"base_commit"`
+	Head     string `json:"head_commit,omitempty"`
+	State    string `json:"checkout_state,omitempty"`
+}
+
+// Clean reports whether the main checkout and every repo checkout were
+// clean at inspection.
+func (c Candidate) Clean() bool {
+	if c.State != "clean" {
+		return false
+	}
+	for _, r := range c.Repos {
+		if r.State != "clean" {
+			return false
+		}
+	}
+	return true
 }
 
 const candidateSchema = `
@@ -52,6 +82,13 @@ CREATE TABLE IF NOT EXISTS candidates (
  base_commit TEXT NOT NULL, head_commit TEXT NOT NULL, checkout_state TEXT NOT NULL,
  PRIMARY KEY(run_id, seq, branch_index),
  FOREIGN KEY(run_id, seq) REFERENCES steps(run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS candidate_repos (
+ run_id TEXT NOT NULL, seq INTEGER NOT NULL, branch_index INTEGER NOT NULL, name TEXT NOT NULL,
+ backend TEXT NOT NULL, repo TEXT NOT NULL, worktree TEXT NOT NULL, branch TEXT NOT NULL,
+ base_commit TEXT NOT NULL, head_commit TEXT NOT NULL, checkout_state TEXT NOT NULL,
+ PRIMARY KEY(run_id, seq, branch_index, name),
+ FOREIGN KEY(run_id, seq, branch_index) REFERENCES candidates(run_id, seq, branch_index)
 );
 CREATE TABLE IF NOT EXISTS candidate_patches (
  run_id TEXT NOT NULL, seq INTEGER NOT NULL, branch_index INTEGER NOT NULL,
@@ -71,6 +108,14 @@ func (s *Store) insertCandidates(ctx context.Context, tx *sql.Tx, st *StepRecord
 			c.Workdir, c.Backend, c.Repo, c.Worktree, c.Branch, c.Base, c.Head, c.State)
 		if err != nil {
 			return err
+		}
+		for _, r := range c.Repos {
+			_, err = tx.ExecContext(ctx, `INSERT INTO candidate_repos
+				(run_id,seq,branch_index,name,backend,repo,worktree,branch,base_commit,head_commit,checkout_state)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, st.RunID, st.Seq, c.Index, r.Name, r.Backend, r.Repo, r.Worktree, r.Branch, r.Base, r.Head, r.State)
+			if err != nil {
+				return err
+			}
 		}
 		if c.Experiment != "" {
 			id := fmt.Sprintf("%s:%d:%d", st.RunID, st.Seq, c.Index)
@@ -130,5 +175,47 @@ func (s *Store) candidates(ctx context.Context, filter string, values ...any) ([
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, s.attachRepos(ctx, out)
+}
+
+// attachRepos fills in each candidate's extra repo checkouts.
+func (s *Store) attachRepos(ctx context.Context, cs []Candidate) error {
+	type key struct {
+		run        string
+		seq, index int
+	}
+	at := map[key]int{}
+	runs := map[string]bool{}
+	for i, c := range cs {
+		at[key{c.RunID, c.Seq, c.Index}] = i
+		runs[c.RunID] = true
+	}
+	for run := range runs {
+		rows, err := s.db.QueryContext(ctx, `SELECT seq,branch_index,name,backend,repo,worktree,branch,base_commit,head_commit,checkout_state
+			FROM candidate_repos WHERE run_id=? ORDER BY seq,branch_index,name`, run)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var seq, index int
+			var r RepoCheckout
+			if err := rows.Scan(&seq, &index, &r.Name, &r.Backend, &r.Repo, &r.Worktree, &r.Branch, &r.Base, &r.Head, &r.State); err != nil {
+				rows.Close()
+				return err
+			}
+			if i, ok := at[key{run, seq, index}]; ok {
+				cs[i].Repos = append(cs[i].Repos, r)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -1,0 +1,137 @@
+package engine
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func gitRepo(t *testing.T, files ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	gitT(t, dir, "init", "-q")
+	for _, f := range append(files, "README") {
+		must(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o755))
+		must(t, os.WriteFile(filepath.Join(dir, f), []byte(f+"\n"), 0o644))
+	}
+	gitT(t, dir, "add", ".")
+	gitT(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+	// git reports resolved paths, e.g. /private/var on macOS.
+	dir, err := filepath.EvalSymlinks(dir)
+	must(t, err)
+	return dir
+}
+
+func TestParallelRepoWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	app, lib, docs := gitRepo(t, "vendor/inner/x"), gitRepo(t), gitRepo(t)
+	// Branch 1 edits lib; every branch checks that docs and its own paths
+	// are what the template and environment say.
+	e, fl := setupProject(t, `
+repos:
+  lib: {path: `+lib+`, write: true}
+  inner: {path: `+filepath.Join(app, "vendor", "inner")+`, write: true}
+  docs: `+docs+`
+agents:
+  sh: {harness: sh, repos: [docs]}
+harnesses:
+  sh: {command: [sh, -c, 'read p; test "$p" = "$MOLA_REPO_LIB" && test "$0" = "$MOLA_REPO_LIB $MOLA_REPO_INNER $MOLA_REPO_DOCS " && test "$MOLA_REPO_DOCS" = "`+docs+`" && test -f "$MOLA_REPO_INNER/x" && if test $MOLA_BRANCH_INDEX = 1; then echo edit > "$MOLA_REPO_LIB/new"; fi; echo ok', '{{ range .Dirs }}{{ . }} {{ end }}']}
+`, `
+steps:
+  attempts:
+    parallel:
+      count: 2
+      agent: sh
+      prompt: '{{ .Repos.lib }}'
+      workdir: `+app+`
+      worktree: true
+      repos: [lib, inner]
+      select: best
+      score: 'test -f "$MOLA_REPO_LIB/README" && echo $MOLA_BRANCH_INDEX'
+    next: check
+  check:
+    gate: test -f "{{ .Steps.attempts.WinnerRepos.lib }}/new" -a "{{ .Repos.lib }}" = "`+lib+`"
+    then: done
+    else: fail
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	if _, err := os.Stat(filepath.Join(lib, "new")); !os.IsNotExist(err) {
+		t.Fatal("branch wrote into the original lib")
+	}
+	wt := filepath.Join(e.Project.Settings.StateDir, "runs", r.ID, "worktrees")
+	cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+	must(t, err)
+	if len(cs) != 2 {
+		t.Fatalf("candidates: %+v", cs)
+	}
+	for i, c := range cs {
+		// inner lives in the app repo, so it shares the main worktree.
+		if len(c.Repos) != 1 || c.Repos[0].Name != "lib" || c.Repos[0].Repo != lib ||
+			c.Repos[0].Worktree != filepath.Join(wt, "attempts-"+string(rune('0'+i))+".lib") ||
+			c.Repos[0].Branch != "mola/"+r.ID+"/attempts-"+string(rune('0'+i))+".lib" {
+			t.Fatalf("candidate %d repos: %+v", i, c.Repos)
+		}
+	}
+	if cs[0].Repos[0].State != "clean" || cs[1].Repos[0].State != "dirty" || !cs[1].Winner {
+		t.Fatalf("states: %+v", cs)
+	}
+	// The clean loser is retired with its lib worktree; the winner keeps both.
+	for path, want := range map[string]bool{
+		filepath.Join(wt, "attempts-0"): false, filepath.Join(wt, "attempts-0.lib"): false,
+		filepath.Join(wt, "attempts-1"): true, filepath.Join(wt, "attempts-1.lib", "new"): true,
+	} {
+		if _, err := os.Stat(path); (err == nil) != want {
+			t.Errorf("%s exists=%v, want %v", path, err == nil, want)
+		}
+	}
+	if !strings.Contains(gitT(t, lib, "branch", "--list", "mola/*"), "attempts-0.lib") {
+		t.Fatal("retired lib branch was deleted")
+	}
+}
+
+func TestCleanupKeepsBranchReposTogether(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	app, lib := gitRepo(t), gitRepo(t)
+	e, fl := setupProject(t, `
+settings: {workspace: {retention: all}}
+repos:
+  lib: {path: `+lib+`, write: true}
+agents:
+  dry: {harness: echo}
+`, `
+steps:
+  attempts:
+    parallel: {count: 2, agent: dry, prompt: hi, workdir: `+app+`, worktree: true, repos: [lib], select: best, score: 'echo $MOLA_BRANCH_INDEX'}
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	ctx := t.Context()
+	cs, err := e.Store.RunCandidates(ctx, r.ID)
+	must(t, err)
+	loser := cs[0]
+	f := filepath.Join(loser.Repos[0].Worktree, "later")
+	must(t, os.WriteFile(f, nil, 0o600))
+	plan, err := e.Cleanup(ctx, r.ID, true)
+	must(t, err)
+	if len(plan) != 4 || plan[0].Decision != "keep: another worktree of this branch was kept" || plan[1].Decision != "keep: workspace changed" {
+		t.Fatalf("dirty lib: %+v", plan)
+	}
+	must(t, os.Remove(f))
+	plan, err = e.Cleanup(ctx, r.ID, true)
+	must(t, err)
+	if plan[0].Decision != "removed" || plan[1].Decision != "removed" || plan[2].Decision != "keep" || plan[3].Decision != "keep" {
+		t.Fatalf("clean: %+v", plan)
+	}
+	plan, err = e.Cleanup(ctx, r.ID, false)
+	must(t, err)
+	if plan[0].Decision != "already removed" || plan[1].Decision != "already removed" {
+		t.Fatalf("again: %+v", plan)
+	}
+}

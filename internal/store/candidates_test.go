@@ -2,6 +2,7 @@ package store
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -19,7 +20,8 @@ func TestCandidateAtomicityAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	step := &StepRecord{RunID: run.ID, Seq: 1, Step: "answers", Kind: "parallel"}
-	c := Candidate{Index: 0, Output: "ok", CostUSD: 0.25, Model: "test", Winner: true}
+	c := Candidate{Index: 0, Output: "ok", CostUSD: 0.25, Model: "test", Winner: true,
+		Repos: []RepoCheckout{{Name: "lib", Backend: "git", Repo: "/src/lib", Worktree: "/w/a-0.lib", Branch: "mola/run1/a-0.lib", Base: "abc", Head: "abc", State: "clean"}}}
 	if err := db.AddStep(ctx, step, c, c); err == nil {
 		t.Fatal("duplicate branch index accepted")
 	}
@@ -37,7 +39,7 @@ func TestCandidateAtomicityAndReopen(t *testing.T) {
 	defer db.Close()
 	cs, err := db.RunCandidates(ctx, run.ID)
 	c.RunID, c.Seq, c.Step = run.ID, step.Seq, step.Step
-	if err != nil || len(cs) != 1 || cs[0] != c {
+	if err != nil || len(cs) != 1 || !reflect.DeepEqual(cs[0], c) {
 		t.Fatalf("reopened candidates: %+v, %v", cs, err)
 	}
 }
