@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type BranchInfo struct {
 	Agent         string
 	Workdir       string
 	Branch        string // git branch name when worktree: true, else ""
+	repos         map[string]string
 }
 
 // BranchResult records one branch of a parallel step. It is visible as
@@ -43,8 +45,11 @@ type BranchResult struct {
 	Worktree    string   `json:"worktree,omitempty"` // worktree root (worktree: true)
 	Patch       string   `json:"patch,omitempty"`
 	PatchSHA256 string   `json:"patch_sha256,omitempty"`
-	promptHash  string
-	checkout    *workspace.Checkout
+	// Repos are the branch's own worktree paths of writable repos.
+	Repos      map[string]string `json:"repos,omitempty"`
+	promptHash string
+	checkout   *workspace.Checkout
+	extra      []repoCheckout
 }
 
 const defaultJudgePrompt = `You are judging {{ len .Candidates }} candidate answers to the same task and must pick the best one.
@@ -60,7 +65,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	mode := pa.SelectMode()
 	state := rs.ctx.Steps[st.ID]
 	visit := state.Visits
-	state.Branches, state.Winner, state.WinnerWorkdir, state.WinnerBranch = nil, -1, "", ""
+	state.Branches, state.Winner, state.WinnerWorkdir, state.WinnerBranch, state.WinnerRepos = nil, -1, "", "", nil
 	state.experiment = nil
 	state.Judgment = ""
 	state.Agreement, state.Votes = 0, nil
@@ -112,6 +117,8 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			info.Workdir, info.Branch = checkout.Dir, checkout.Branch
 			results[i].Worktree, results[i].Branch, results[i].checkout = checkout.Root, checkout.Branch, checkout
 			if err := workspace.Apply(ctx, checkout.Root, patch); err != nil {
+				results[i].Error = err.Error()
+			} else if err := e.branchRepos(ctx, &batch, checkout, pa, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
 			}
 		}
@@ -238,8 +245,30 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			res.output = w.Output
 		}
 		state.WinnerWorkdir, state.WinnerBranch = w.Workdir, w.Branch
+		state.WinnerRepos = maps.Clone(rs.ctx.Repos)
+		maps.Copy(state.WinnerRepos, w.Repos)
 	}
 	return res, nil
+}
+
+// branchRepos isolates the branch's writable repos and records their paths.
+func (e *Engine) branchRepos(ctx context.Context, batch *workspace.Batch, main *workspace.Checkout, pa *config.Parallel,
+	c *Context, name string, info *BranchInfo, r *BranchResult) error {
+	paths, extra, err := e.isolateRepos(ctx, batch, main, pa, c.Repos, c.RunDir, c.RunID, name)
+	r.extra = extra
+	if err != nil {
+		return err
+	}
+	info.repos = paths
+	for _, repo := range pa.Repos {
+		if paths[repo] != c.Repos[repo] {
+			if r.Repos == nil {
+				r.Repos = map[string]string{}
+			}
+			r.Repos[repo] = paths[repo]
+		}
+	}
+	return nil
 }
 
 // branchContext gives a branch its own shallow copy of the run context. The
@@ -248,6 +277,9 @@ func (e *Engine) branchContext(c *Context, info *BranchInfo) *Context {
 	cp := *c
 	cp.Branch = info
 	cp.Candidates = nil
+	if info != nil && info.repos != nil {
+		cp.Repos = info.repos
+	}
 	return &cp
 }
 
@@ -264,6 +296,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 		"MOLA_BRANCH_INDEX="+strconv.Itoa(i),
 		"MOLA_BRANCH_WORKDIR="+info.Workdir,
 		"MOLA_BRANCH="+info.Branch)
+	env = append(env, repoEnv(info.repos)...)
 	if info.Experiment != "" {
 		baseScore := ""
 		if info.BaselineScore != nil {
@@ -271,7 +304,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 		}
 		env = append(env, "MOLA_EXPERIMENT="+info.Experiment, "MOLA_PARENT_ATTEMPT="+info.Parent, "MOLA_BASELINE_SCORE="+baseScore)
 	}
-	hr, agent, err := e.runPrompt(ctx, rs, false, st.ID, b.Agent, src, name, info.Workdir, tctx, env, timeout)
+	hr, agent, err := e.runPrompt(ctx, rs, false, st.ID, b.Agent, src, name, info.Workdir, st.Parallel.Repos, tctx, env, timeout)
 	r.Output, r.Cost = hr.Text, hr.CostUSD
 	r.promptHash = info.promptHash
 	if agent != "" {
@@ -344,7 +377,7 @@ func (e *Engine) judge(ctx context.Context, rs *runState, st *config.Step, c *Co
 	if src == "" {
 		src = defaultJudgePrompt
 	}
-	hr, _, err := e.runPrompt(ctx, rs, true, st.ID, pa.Judge, src, st.ID+".judge", "", tctx, env, timeout)
+	hr, _, err := e.runPrompt(ctx, rs, true, st.ID, pa.Judge, src, st.ID+".judge", "", nil, tctx, env, timeout)
 	c.Steps[st.ID].Judgment = hr.Text
 	if err != nil {
 		return -1, hr.CostUSD, err
