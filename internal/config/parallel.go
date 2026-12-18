@@ -50,6 +50,7 @@ type Parallel struct {
 	VoteFields        []string `yaml:"vote_fields"`  // select: vote — vote on each of these JSON fields separately
 	Quorum            int      `yaml:"quorum"`       // select: vote — branches that must agree (per field); else edge or failure
 	Concurrency       int      `yaml:"concurrency"`  // max branches at once, 0 = all
+	Repos             []string `yaml:"repos"`        // extra repos; writable ones get a worktree per branch
 }
 
 // Branch is one branch of a parallel step. Empty fields take the step's
@@ -101,6 +102,9 @@ var experimentName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 func (p *Project) validateParallel(st *Step) error {
 	pa := st.Parallel
+	if err := p.validateParallelRepos(st); err != nil {
+		return err
+	}
 	if pa.Checkpoint != "" && (pa.Checkpoint != "tracked" || !pa.Worktree) {
 		return fmt.Errorf("step %s: parallel: checkpoint must be tracked and requires worktree: true", st.ID)
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/mlloyd5/mola/internal/workspace"
+
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
 )
@@ -27,21 +29,29 @@ func (e *Engine) candidates(ctx context.Context, step *config.Step, state *StepS
 		}
 		if w := branch.checkout; w != nil {
 			c.Backend, c.Repo, c.Worktree, c.Branch, c.Base = w.Backend, w.Repo, w.Root, w.Branch, w.Base
-			head, dirty, err := w.Inspect(ctx)
-			c.Head = head
-			switch {
-			case err != nil:
-				c.State = "unverified"
-				e.Log.Warn("inspect worktree", "path", w.Root, "err", err)
-			case dirty:
-				c.State = "dirty"
-			default:
-				c.State = "clean"
-			}
+			c.Head, c.State = e.inspect(ctx, w)
+		}
+		for _, x := range branch.extra {
+			w := x.checkout
+			r := store.RepoCheckout{Name: x.name, Backend: w.Backend, Repo: w.Repo, Worktree: w.Root, Branch: w.Branch, Base: w.Base}
+			r.Head, r.State = e.inspect(ctx, w)
+			c.Repos = append(c.Repos, r)
 		}
 		records = append(records, c)
 	}
 	return records
+}
+
+func (e *Engine) inspect(ctx context.Context, w *workspace.Checkout) (head, state string) {
+	head, dirty, err := w.Inspect(ctx)
+	switch {
+	case err != nil:
+		e.Log.Warn("inspect worktree", "path", w.Root, "err", err)
+		return head, "unverified"
+	case dirty:
+		return head, "dirty"
+	}
+	return head, "clean"
 }
 
 func (e *Engine) retireLosers(ctx context.Context, state *StepState, candidates []store.Candidate) {
@@ -75,15 +85,17 @@ func (e *Engine) retireLosers(ctx context.Context, state *StepState, candidates 
 		if c.Winner || c.Error != "" || c.State == "" {
 			continue
 		}
-		if c.State != "clean" {
+		if !c.Clean() {
 			e.Log.Warn("keeping worktree", "path", c.Worktree, "state", c.State)
 			continue
 		}
-		if !e.owned(c.RunID, c) {
+		if !e.ownedAll(c.RunID, c) {
 			continue
 		}
-		if err := e.checkRemoval(ctx, c, true); err != nil {
-			e.Log.Warn("remove worktree", "path", c.Worktree, "err", err)
+		for _, x := range e.removeCandidate(ctx, c, true) {
+			if x.err != nil {
+				e.Log.Warn("remove worktree", "path", x.path, "err", x.err)
+			}
 		}
 	}
 }
