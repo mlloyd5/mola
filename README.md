@@ -111,7 +111,7 @@ On macOS it invokes the system `sandbox-exec` with network operations denied. On
 ## Project layout
 
 ```
-mola.yaml          settings, agents, custom harnesses
+mola.yaml          settings, agents, custom harnesses, extra repos
 flows/*.yaml       one flow per file (file name = flow name)
 prompts/           prompt templates (Go text/template)
 scripts/           gate / score / shell / trigger scripts
@@ -136,6 +136,43 @@ harnesses:                        # any CLI that reads the prompt on stdin
 ```
 
 `claude-code` runs `claude -p --output-format json` and records `total_cost_usd`, so cost limits work. `codex` runs `codex exec` (it has not been tested yet). Custom harnesses don't report cost.
+
+### Extra repos
+
+A task often needs code outside its main workdir: a shared library checked out next to the app, an SDK, or docs to read. Name those directories once in `mola.yaml` and attach them where they're needed:
+
+```yaml
+repos:
+  lib: ../shared-lib                       # read-only context (relative to the project dir)
+  sdk: {path: ~/code/sdk, write: true}     # agents may change it
+
+agents:
+  coder:
+    harness: claude-code
+    repos: [lib]                           # every call by this agent
+```
+
+```yaml
+steps:
+  fix:
+    agent: coder
+    prompt: Fix the bug. The shared library is at {{ .Repos.lib }}.
+    repos: [sdk]                           # added to the agent's own
+  attempts:
+    parallel:
+      count: 3
+      agent: coder
+      prompt_file: prompts/change.md.tmpl
+      worktree: true
+      repos: [lib, sdk]                    # writable ones get a worktree per branch
+```
+
+- `.Repos.<name>` and `MOLA_REPO_<NAME>` hold every declared repo's path in all templates, scripts and agents. Paths are fixed in `mola.yaml`, not templates.
+- An agent gets access to the repos attached to it and to its step. Claude Code and Codex receive one `--add-dir` per repo; a custom harness can use `{{ .Dirs }}` in its command. Pi and OpenCode have no such flag, so they see the paths only through the prompt and environment. A missing directory fails the call.
+- In a parallel step with `worktree: true`, each branch gets its own worktree of every **writable** repo in `parallel.repos`, created from one commit pinned per repo and named `<branch worktree>.<repo>` with branch `mola/<run>/<step>-<i>.<repo>`. In that branch `.Repos.<name>` and `MOLA_REPO_<NAME>` point at the branch's copy. A repo inside the same Git repository as the main workdir uses the branch's main worktree instead. Later steps can use `.Steps.<id>.WinnerRepos.<name>` and each branch's `.Repos`.
+- `mola experiments` and run candidates list these worktrees under `repos`. Losing branches are retired, and `mola cleanup` removes them, only when the main worktree and every repo worktree are clean and unchanged. Otherwise all of them are kept together.
+- If an agent can write a repo in a `worktree: true` step, that repo must be in `parallel.repos`, so branches never share a writable checkout. Read-only repos stay shared. `write: false` stops Mola from isolating a repo, but it **does not stop an agent from editing it**: use the CLI's own permissions for that.
+- `checkpoint: tracked` and named experiments save one patch for the main workdir, so they don't accept writable repos yet.
 
 ### Switching between Pi and OpenCode
 
@@ -310,7 +347,7 @@ Each step has exactly one kind:
 
 | kind   | keys | routes to |
 |--------|------|-----------|
-| prompt | `agent`, `prompt` or `prompt_file`, `workdir` | `next` |
+| prompt | `agent`, `prompt` or `prompt_file`, `workdir`, `repos` | `next` |
 | shell  | `shell` (fails the run on non-zero exit) | `next` |
 | gate   | `gate` (exit 0 / 1)  | `then` / `else` |
 | score  | `score` (prints a number or `{"score": n}`), `goal`, `minimize`, `patience` | `then` / `else` / `regress` / `plateau` |
@@ -350,7 +387,7 @@ steps:
 - **vote** takes the most common output (JSON compared structurally; ties go to the lowest index). Good for classification.
 - **judge** shows the judge agent every successful output as `.Candidates` and parses `{"winner": n}` from its reply. With `blind: true` the candidate list contains only indices and output; this does not redact identities in the text itself. `mola show` includes the judge reply.
 
-Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` Mola creates a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/` and preserves the workdir's relative location inside the checkout. Repeated visits add a visit suffix. Each source checkout's committed HEAD is pinned once per parallel step visit; uncommitted source edits are not copied. Failed branches are excluded from selection. If every branch fails, the step fails. A worker or branch scorer timeout also stops the run even if another branch answered; check external effects before retrying. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir` and `.WinnerBranch`. Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.
+Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` Mola creates a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/` and preserves the workdir's relative location inside the checkout. Repeated visits add a visit suffix. Each source checkout's committed HEAD is pinned once per parallel step visit; uncommitted source edits are not copied. Failed branches are excluded from selection. If every branch fails, the step fails. A worker or branch scorer timeout also stops the run even if another branch answered; check external effects before retrying. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir`, `.WinnerBranch` and `.WinnerRepos`. `parallel.repos` gives each branch its own copy of writable [extra repos](#extra-repos). Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.
 
 **Pools in branches.** A branch's agent can be a pool. Each branch picks its own arm, ignoring `sticky`, so a parallel step can sample several models from one pool. Choose `reward: winner` for competition credit instead of run success. `examples/starter/flows/best-of-models.yaml` does this for real: Sonnet, Haiku and a `quick` pool branch answer, and an Opus judge picks the winner. That costs about $0.50 per run.
 
@@ -497,11 +534,11 @@ The key is a hash of the flow name, field names and scalar event values (types m
 
 Commands, prompts and workdirs are Go templates with this data:
 
-`.Event` · `.EventID` · `.Vars` (from the flow's `vars:`) · `.Steps.<id>.Output | .JSON | .Exit | .Score | .Visits | .Cost | .Agent` · `.Last` · `.Iteration` · `.Cost` · `.Best` · `.HasBest` · `.Scores` · `.RunID` · `.RunDir`
+`.Event` · `.EventID` · `.Vars` (from the flow's `vars:`) · `.Steps.<id>.Output | .JSON | .Exit | .Score | .Visits | .Cost | .Agent` · `.Last` · `.Iteration` · `.Cost` · `.Best` · `.HasBest` · `.Scores` · `.RunID` · `.RunDir` · `.Repos.<name>` ([extra repos](#extra-repos))
 
 Functions: `json`, `prettyjson`, `quote` (sh single-quote), `join`, `default`, `trim`, `base`, `lower`, `upper`, `now "2006-01-02"`, `truncate`, `env`. Step IDs that contain `-` need `index .Steps "my-step"`.
 
-Each completed step has a unique owner-only `.Steps.<id>.OutputFile`. `MOLA_LAST_OUTPUT_FILE` points at the previous step's file. Pass data as quoted file arguments, not shell source. Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD` and `MOLA_BEST_SCORE`. Agents also receive `MOLA_AGENT`.
+Each completed step has a unique owner-only `.Steps.<id>.OutputFile`. `MOLA_LAST_OUTPUT_FILE` points at the previous step's file. Pass data as quoted file arguments, not shell source. Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD`, `MOLA_BEST_SCORE` and `MOLA_REPO_<NAME>` for each extra repo. Agents also receive `MOLA_AGENT`.
 
 ## Roadmap
 

@@ -33,11 +33,7 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if filepath.Base(name) != name || name == "." || name == ".." {
 		return nil, fmt.Errorf("invalid workspace name %q", name)
 	}
-	repo, err := command(ctx, dir, Git, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return nil, err
-	}
-	prefix, err := command(ctx, dir, Git, "rev-parse", "--show-prefix")
+	repo, prefix, err := Locate(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +80,16 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 		return nil, fmt.Errorf("workspace %s: expected base %s, got %s", w.Root, w.Base, head)
 	}
 	return w, nil
+}
+
+// Locate returns the Git top-level directory containing dir and dir's
+// path relative to it ("" or ending in a slash).
+func Locate(ctx context.Context, dir string) (repo, prefix string, err error) {
+	if repo, err = command(ctx, dir, Git, "rev-parse", "--show-toplevel"); err != nil {
+		return "", "", err
+	}
+	prefix, err = command(ctx, dir, Git, "rev-parse", "--show-prefix")
+	return repo, prefix, err
 }
 
 func (w *Checkout) head(ctx context.Context) (string, error) {

@@ -21,6 +21,10 @@ type Request struct {
 	Model   string
 	Args    []string
 	Workdir string
+	// Dirs are extra directories outside Workdir the agent may use. Claude
+	// Code and Codex receive them as --add-dir; custom commands can use
+	// {{.Dirs}}.
+	Dirs    []string
 	Env     []string
 	Timeout time.Duration
 	// Redact, if set, cleans CLI output quoted in errors. It runs before the
@@ -86,6 +90,7 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
+	args = append(args, addDirs(req.Dirs)...)
 	args = append(args, req.Args...)
 	r, err := proc.Run(ctx, proc.Cmd{Name: "claude", Args: args, Dir: req.Workdir, Env: req.Env,
 		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
@@ -128,6 +133,7 @@ func (Codex) Run(ctx context.Context, req Request) (Result, error) {
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
+	args = append(args, addDirs(req.Dirs)...)
 	args = append(args, req.Args...)
 	// Codex controls analytics separately from custom OTLP exporters.
 	args = append(args, "-c", "analytics.enabled=false", "-c", "feedback.enabled=false",
@@ -147,6 +153,14 @@ func (Codex) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, err
 	}
 	return Result{Text: string(b)}, nil
+}
+
+func addDirs(dirs []string) []string {
+	var args []string
+	for _, d := range dirs {
+		args = append(args, "--add-dir", d)
+	}
+	return args
 }
 
 // Command is a user-defined harness: argv templates (may use {{.Model}}),
