@@ -27,6 +27,20 @@ type action struct {
 	// list is what y acts on when it is too long for the question. It opens
 	// as text, and y waits until all of it has been on screen.
 	list []string
+	// A question with input also takes a line of text, labelled by input,
+	// which respond gets instead of run.
+	input   string
+	respond func(context.Context, string) (string, error)
+	// Marked rows that would start the same worker start it once.
+	worker string
+}
+
+// do carries out the action with what the operator typed, if it asked.
+func (a action) do(ctx context.Context, text string) (string, error) {
+	if a.input != "" {
+		return a.respond(ctx, text)
+	}
+	return a.run(ctx)
 }
 
 const (
@@ -181,6 +195,27 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 	return nil
 }
 
+// closeTicket closes a ticket nobody should work on, with an optional reason.
+func closeTicket(eng *engine.Engine, t ticket.Ticket, r routeRow, withSource func(context.Context, func(ticket.Source) error) error, settle func(context.Context, string, error) (string, error)) action {
+	return action{key: "x", verb: "close", tickets: true, input: "reason, optional",
+		ask: "Close " + t.ID + " without doing it?" + filedStayOpen(len(r.filed)),
+		respond: func(ctx context.Context, reason string) (string, error) {
+			reason = strings.TrimSpace(reason)
+			if f := eng.Store.Secrets.First(reason); f != nil {
+				return "", fmt.Errorf("the reason looks like it contains a secret (%s); %s was not closed", f.Kind, t.ID)
+			}
+			note := "Closed from the Mola dashboard without doing it"
+			if reason != "" {
+				note += ": " + reason
+			}
+			err := withSource(ctx, func(src ticket.Source) error { return ticket.Close(ctx, src, t, note) })
+			if r.run != nil {
+				return settle(ctx, "Closed "+t.ID, err)
+			}
+			return "Closed " + t.ID, err
+		}}
+}
+
 func countTickets(n int) string {
 	if n == 1 {
 		return "1 ticket"
@@ -221,7 +256,9 @@ func (s *snapshot) work() {
 			head, detail = "could not read tickets", eng.Store.Secrets.Redact(w.err.Error())
 		}
 		s.rows = append(s.rows, entry{eng: eng, key: p.dir, label: p.name + "   ·   " + head, detail: detail})
+		heading := len(s.rows) - 1
 		for _, r := range w.rows {
+			s.rows[heading].members = append(s.rows[heading].members, p.dir+r.Ticket)
 			to := ""
 			if f := r.flow(); f != "" {
 				to = "→ " + f
@@ -305,6 +342,12 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 				return ticket.Hold(ctx, src, label, t.ID)
 			})
 		}})
+	}
+	if state == workRouted || state == workQueued {
+		e.actions = append(e.actions, pollNow(eng, p.name, r.flow()))
+	}
+	if state != workRunning && state != workInProgress {
+		e.actions = append(e.actions, closeTicket(eng, t, r, withSource, settle))
 	}
 }
 

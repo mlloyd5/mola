@@ -90,7 +90,7 @@ func TestApprove(t *testing.T) {
 	}
 }
 
-func TestCompleteReleaseHold(t *testing.T) {
+func TestCompleteCloseReleaseHold(t *testing.T) {
 	ctx := t.Context()
 	seen := Ticket{ID: "w-1", Title: "T", Status: "in_progress", Assignee: "mola:r1"}
 
@@ -107,6 +107,19 @@ func TestCompleteReleaseHold(t *testing.T) {
 	if f.writes[0] != "update w-1 status=closed note=Operator accepted Mola run r1" ||
 		g.Revision != "7" || *g.Status != "in_progress" || *g.Assignee != "mola:r1" {
 		t.Fatal(f.writes, g)
+	}
+
+	f = &fake{tickets: map[string]Ticket{"w-1": seen}}
+	if err := Close(ctx, f, seen, "not wanted"); err != nil {
+		t.Fatal(err)
+	}
+	g = f.guarded[0]
+	if f.writes[0] != "update w-1 status=closed note=not wanted" || g.Revision != "7" || *g.Status != "in_progress" || *g.Assignee != "mola:r1" {
+		t.Fatal(f.writes, g)
+	}
+	f = &fake{tickets: map[string]Ticket{"w-1": {ID: "w-1", Title: "new requirement", Status: "in_progress", Assignee: "mola:r1"}}}
+	if err := Close(ctx, f, seen, "not wanted"); err == nil || !strings.Contains(err.Error(), "changed since") || f.writes != nil {
+		t.Fatal("closed an edited ticket:", err, f.writes)
 	}
 
 	f = &fake{}
