@@ -192,6 +192,21 @@ func Complete(ctx context.Context, dir string, t Ticket, runID string) error {
 	return err
 }
 
+// Close closes a ticket the operator decided not to do, provided it still
+// reads as they saw it. note, already checked for secrets, goes in its notes.
+func Close(ctx context.Context, dir string, t Ticket, note string) error {
+	now, err := Show(ctx, dir, t.ID)
+	if err != nil {
+		return err
+	}
+	if now.EventID() != t.EventID() || now.Status != t.Status || now.Assignee != t.Assignee {
+		return fmt.Errorf("%s changed since you read it; check it again", t.ID)
+	}
+	_, err = run(ctx, dir, "update", t.ID, "--if-revision", now.Revision, "--if-assignee", t.Assignee, "--if-status", t.Status,
+		"--status", "closed", "--append-notes", note)
+	return err
+}
+
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 func bd(ctx context.Context, dir string, args ...string) ([]Ticket, error) {

@@ -61,6 +61,10 @@ The footer lists the decisions available for the selected row. **Each one asks f
 | `m` mark failed | Same as `mola reconcile`, for stale manual runs |
 | `p` promote | Same verification and promotion as `mola promote`. Verification runs trusted project commands |
 | `x` dismiss | Hide a failed run or a winner from Attention. Its history is kept |
+| `x` close | Close a ticket nobody should work on, with an optional reason in its notes |
+| `n` run now | Start `mola poll` for a ticket's or flow's flow, or `mola run` for a manual flow with inputs you type. It runs in the background, keeps going if you quit, and logs to `.mola/logs/` |
+
+**Space** marks a row and **\*** marks every row with a decision; on Work, **Space** on a project marks all its tickets. With rows marked, a decision key asks once and applies to every marked row that offers it, for example to close all the tickets from a planning run you don't want.
 
 Local state refreshes about once a second. Tickets are read every 30 seconds while Attention or Work is open, or when you press **g**. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
 
