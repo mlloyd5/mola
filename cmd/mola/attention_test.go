@@ -428,3 +428,154 @@ func TestConfirmationFitsNarrowTerminal(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// typeText sends text one key at a time, as a terminal would.
+func (c *console) typeText(text string) {
+	for _, r := range text {
+		key := string(r)
+		msg := tea.KeyPressMsg{Code: r, Text: key}
+		if r == ' ' {
+			msg = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+		}
+		c.update(msg)
+	}
+}
+
+func (c *console) space() { c.update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}) }
+
+func TestWorkClosesMarkedTickets(t *testing.T) {
+	c := newConsole(t)
+	var plan []ticketdb.Ticket
+	for _, title := range []string{"Bad idea one", "Bad idea two", "Bad idea three"} {
+		plan = append(plan, c.create("web", ticketdb.New{Title: title, Type: "task"}))
+	}
+	theirs := c.create("web", ticketdb.New{Title: "Someone has it", Type: "task", Labels: []string{"approved"}})
+	_, err := c.store("web").Claim(t.Context(), ticketdb.Actor{Run: "elsewhere"}, theirs.ID, "1")
+	c.check(err)
+	keep := c.create("api", ticketdb.New{Title: "Keep this", Type: "task"})
+	open := func() {
+		t.Helper()
+		for _, p := range plan {
+			if got := c.get("web", p.ID); got.Status != ticketdb.StatusOpen || got.Revision != p.Revision {
+				t.Fatalf("%s was changed: %+v", p.ID, got)
+			}
+		}
+	}
+	c.m.tab = tabWork
+	c.refresh()
+
+	// Space on the heading marks the project's tickets, and moves on.
+	c.choose("web   ·")
+	c.space()
+	if got := c.m.markCount(); got != 4 {
+		t.Fatal("marked", got, c.text())
+	}
+	if got := c.text(); !strings.Contains(got, "● ") || !strings.Contains(got, "4 marked") || !strings.Contains(got, "x close") {
+		t.Fatal(got)
+	}
+	// q is text while typing, and esc cancels without writing.
+	c.press("x")
+	if c.m.confirm == nil || len(c.m.confirm.actions) != 3 || !strings.Contains(c.m.confirm.ask, "1 other marked can't") {
+		t.Fatal(c.m.confirm, c.text())
+	}
+	c.typeText("q")
+	c.press("esc")
+	if c.m.confirm != nil || c.m.markCount() != 4 {
+		t.Fatal("esc did not cancel", c.text())
+	}
+	open()
+
+	c.press("x")
+	c.typeText("planner misread the spec")
+	if got := c.text(); !strings.Contains(got, "reason, optional: planner misread the spec") {
+		t.Fatal(got)
+	}
+	cmd := c.press("enter")
+	if cmd == nil || !c.m.busy || c.m.marked != nil {
+		t.Fatal("did not run")
+	}
+	c.update(cmd())
+	for _, p := range plan {
+		if got := c.get("web", p.ID); got.Status != ticketdb.StatusClosed {
+			t.Fatalf("%s is %s: %s", p.ID, got.Status, c.m.message)
+		}
+		events, err := c.store("web").Events(t.Context(), p.ID)
+		c.check(err)
+		if last := events[len(events)-1]; !strings.Contains(string(last.Data), "Closed from the Mola dashboard without doing it: planner misread the spec") {
+			t.Fatalf("%s: %+v", p.ID, last)
+		}
+	}
+	if got := c.get("web", theirs.ID); got.Status != ticketdb.StatusInProgress || c.m.message != "Close: 3 done" {
+		t.Fatal(got.Status, c.m.message)
+	}
+
+	// A reason that looks like a credential is refused before it is written.
+	c.choose(keep.ID)
+	c.press("x")
+	c.typeText("token ghp_" + strings.Repeat("a", 36))
+	c.update(c.press("enter")())
+	if got := c.get("api", keep.ID); !strings.Contains(c.m.message, "secret") || got.Revision != keep.Revision {
+		t.Fatal(c.m.message, got)
+	}
+}
+
+func TestRunNowStartsOneWorkerPerFlow(t *testing.T) {
+	c := newConsole(t)
+	var launched [][]string
+	launch = func(p *config.Project, args ...string) (string, error) {
+		launched = append(launched, append([]string{filepath.Base(p.Dir)}, args...))
+		return filepath.Join(p.Dir, ".mola/logs/x.log"), nil
+	}
+	t.Cleanup(func() { launch = startDetached })
+	for _, title := range []string{"one", "two"} {
+		c.create("web", ticketdb.New{Title: title, Type: "bug", Labels: []string{"approved"}})
+	}
+	c.m.tab = tabWork
+	c.refresh()
+	c.press("*")
+	cmd := c.decideBatch("n")
+	c.update(cmd())
+	if len(launched) != 1 || strings.Join(launched[0], " ") != "web poll fix" || !strings.Contains(c.m.message, "Started poll fix") {
+		t.Fatal(launched, c.m.message)
+	}
+
+	// A manual flow asks for its inputs.
+	c.write("api/flows/ask.yaml", "steps:\n  s: {shell: 'true'}\n")
+	c.m.sites[0].eng.Project, _ = config.Load(filepath.Join(c.root, "api"))
+	c.m.tab = tabFlows
+	c.m.marked = nil
+	c.refresh()
+	c.choose("ask   ·")
+	c.press("n")
+	c.typeText("q=why is it slow n=2")
+	c.update(c.press("enter")())
+	if got := strings.Join(launched[1], "|"); got != "api|run|ask|-set|q=why is it slow|-set|n=2" {
+		t.Fatal(got, c.m.message)
+	}
+}
+
+func (c *console) decideBatch(key string) tea.Cmd {
+	c.t.Helper()
+	c.press(key)
+	if c.m.confirm == nil {
+		c.t.Fatalf("%s did not ask:\n%s", key, c.text())
+	}
+	cmd := c.press("y")
+	if cmd == nil {
+		c.t.Fatalf("%s did not run", key)
+	}
+	return cmd
+}
+
+func TestParseSets(t *testing.T) {
+	got, err := parseSets("  issue=a-1 question=why is  it slow n=2 ")
+	if err != nil || strings.Join(got, "|") != "issue=a-1|question=why is it slow|n=2" {
+		t.Fatal(got, err)
+	}
+	if _, err := parseSets("hello a=1"); err == nil {
+		t.Fatal("accepted text without a key")
+	}
+	if got, err := parseSets(""); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+}

@@ -183,6 +183,18 @@ func unchanged(ctx context.Context, src Source, t Ticket) (Ticket, error) {
 	return now, nil
 }
 
+// Close closes a ticket the operator decided not to do, provided it still
+// reads as they saw it. note, already checked for secrets, goes in its notes.
+func Close(ctx context.Context, src Source, t Ticket, note string) error {
+	now, err := unchanged(ctx, src, t)
+	if err != nil {
+		return err
+	}
+	closed := "closed"
+	return src.Update(ctx, t.ID, Guard{Revision: now.Revision, Status: &t.Status, Assignee: &t.Assignee},
+		Change{Status: &closed, Note: note})
+}
+
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // ValidID reports whether id is a ticket ID Mola accepts from an import,
