@@ -32,7 +32,7 @@ func New(t config.Trigger, projectDir string, defaultEvery time.Duration) (Polle
 		every = defaultEvery
 	}
 	switch t.Type {
-	case "manual":
+	case "manual", config.TriggerCouncil: // the council runs from the triage loop
 		return nil, nil
 	case "cron":
 		sched, err := cron.ParseStandard(t.Schedule)

@@ -47,6 +47,7 @@ Commands:
     -pin pool=agent      force a configured pool member for this run (repeatable)
   poll <flow>            poll the flow's trigger once and run new events
   serve                  poll all triggered flows forever
+  triage [-force] [ticket] run the ticket council on tickets waiting for it, or on one
   ui                     interactive local mission control
   status [-watch] [-json] show active runs, current steps and elapsed time
   runs [-flow f] [-n N]  list recent runs
@@ -196,7 +197,7 @@ func run(args []string) (result error) {
 		if err != nil {
 			return err
 		}
-		p, err := trigger.For(proj, fl)
+		p, err := trigger.For(proj, fl, srv.Verdicts())
 		if err != nil {
 			return err
 		}
@@ -211,6 +212,8 @@ func run(args []string) (result error) {
 			fmt.Println("no new events")
 		}
 		return err
+	case "triage":
+		return cmdTriage(ctx, srv, cargs, os.Stdout)
 	case "serve":
 		err := srv.Serve(ctx)
 		if ctx.Err() != nil {

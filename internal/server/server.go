@@ -80,7 +80,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	var wg sync.WaitGroup
 	n := 0
 	for _, fl := range proj.Flows {
-		p, err := trigger.For(proj, fl)
+		p, err := trigger.For(proj, fl, s.Verdicts())
 		if err != nil {
 			return fmt.Errorf("flow %s: %w", fl.Name, err)
 		}
@@ -93,6 +93,10 @@ func (s *Server) Serve(ctx context.Context) error {
 			defer wg.Done()
 			s.loop(ctx, fl, p)
 		}()
+	}
+	if proj.Tickets.Council != nil {
+		n++
+		wg.Go(func() { s.triageLoop(ctx) })
 	}
 	s.Log.Info("serving", "flows", n)
 	if n == 0 {

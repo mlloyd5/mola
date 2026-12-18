@@ -110,36 +110,48 @@ type runState struct {
 
 // Run executes flow for ev and returns the finished run record.
 func (e *Engine) Run(ctx context.Context, fl *config.Flow, ev event.Event) (*store.Run, error) {
-	return e.run(ctx, fl, ev, "")
+	r, _, err := e.run(ctx, fl, ev, "")
+	return r, err
+}
+
+// RunStep is Run that also returns the last state of one step, or nil if the
+// step never ran.
+func (e *Engine) RunStep(ctx context.Context, fl *config.Flow, ev event.Event, step string) (*store.Run, *StepState, error) {
+	r, c, err := e.run(ctx, fl, ev, "")
+	if c == nil {
+		return r, nil, err
+	}
+	return r, c.Steps[step], err
 }
 
 func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim) (*store.Run, error) {
-	return e.run(ctx, fl, c.Event, c.Token)
+	r, _, err := e.run(ctx, fl, c.Event, c.Token)
+	return r, err
 }
 
-func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token string) (*store.Run, error) {
+func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token string) (*store.Run, *Context, error) {
 	if ev.Data == nil {
 		ev.Data = map[string]any{}
 	}
 	evJSON, err := json.Marshal(ev.Data)
 	if err != nil {
-		return nil, fmt.Errorf("event JSON: %w", err)
+		return nil, nil, fmt.Errorf("event JSON: %w", err)
 	}
 	savedEvent, ok := e.Store.Secrets.RedactEvent(string(evJSON))
 	if !ok {
-		return nil, fmt.Errorf("refusing event: redaction removed the entire payload")
+		return nil, nil, fmt.Errorf("refusing event: redaction removed the entire payload")
 	}
 	run := &store.Run{Profile: store.Profile{TaskClass: fl.TaskClass, Constraints: fl.Constraints, Description: fl.Description, Holdout: fl.Holdout}, ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: savedEvent,
 		Status: store.StatusRunning, StartedAt: time.Now()}
 	runDir := filepath.Join(e.Project.Settings.StateDir, "runs", run.ID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := writeArtifact(filepath.Join(runDir, "event.json"), savedEvent); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := e.Store.StartRun(ctx, run, token); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	log := e.Log.With("flow", fl.Name, "run", run.ID)
 	log.Info("run started", "event", ev.ID)
@@ -207,13 +219,13 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	run.FinishedAt = &fin
 	// Record the outcome even if the parent context was cancelled.
 	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted); err != nil {
-		return run, err
+		return run, rs.ctx, err
 	}
 	if status == store.StatusSucceeded && ctx.Err() == nil {
 		e.autoPromote(ctx, fl, rs)
 	}
 	log.Info("run finished", "status", run.Status, "steps", run.Steps, "cost_usd", run.CostUSD, "error", run.Error)
-	return run, nil
+	return run, rs.ctx, nil
 }
 
 func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *store.Run, log *slog.Logger) (string, error) {

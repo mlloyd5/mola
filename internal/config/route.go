@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -14,10 +15,28 @@ const TriggerTicket = "ticket"
 // TicketField is the event field that identifies a ticket across its runs.
 const TicketField = "issue"
 
+// TriggerCouncil marks the flow that judges tickets for routes. Mola runs it
+// itself, once per ticket revision, so it is never polled.
+const TriggerCouncil = "council"
+
+// CouncilPending is what Match.Check reports when a rule's other conditions
+// hold but the ticket has no council verdict yet.
+const CouncilPending = "waiting for the council"
+
 // Tickets configures how the project's Beads tickets become eligible.
 type Tickets struct {
 	// ApproveLabel must be on a ticket before any flow may run it.
-	ApproveLabel string `yaml:"approve_label"` // default "approved"
+	ApproveLabel string   `yaml:"approve_label"` // default "approved"
+	Council      *Council `yaml:"council"`
+}
+
+// Council names the flow whose vote routes tickets. Its step must be a
+// parallel vote over every field listed here. A field's verdict counts only
+// when the step's quorum agreed on one of the listed values.
+type Council struct {
+	Flow   string                  `yaml:"flow"`
+	Step   string                  `yaml:"step"`
+	Fields map[string]List[string] `yaml:"fields"` // field -> allowed values
 }
 
 // Route sends matching tickets to a flow. Routes are tried in file order and
@@ -32,6 +51,9 @@ type Match struct {
 	Type     List[string] `yaml:"type"`     // any of these types
 	Labels   List[string] `yaml:"labels"`   // all of these labels
 	Priority List[int]    `yaml:"priority"` // any of these priorities
+	// Council lists fields of the council's verdict; each must be one of
+	// its values. A field the council split on matches nothing.
+	Council map[string]List[string] `yaml:"council"`
 }
 
 // List accepts a single YAML value or a sequence.
@@ -54,8 +76,10 @@ func (l *List[T]) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-// Check returns "" when the ticket's fields match, or the first reason they don't.
-func (m Match) Check(typ string, labels []string, priority int) string {
+// Check returns "" when the ticket's fields match, or the first reason they
+// don't. council is the ticket's verdict, nil if the council hasn't judged
+// it; then a rule whose other conditions hold returns CouncilPending.
+func (m Match) Check(typ string, labels []string, priority int, council map[string]string) string {
 	if len(m.Type) > 0 && !slices.Contains(m.Type, typ) {
 		return fmt.Sprintf("type is %s, not %s", typ, strings.Join(m.Type, " or "))
 	}
@@ -67,10 +91,22 @@ func (m Match) Check(typ string, labels []string, priority int) string {
 	if len(m.Priority) > 0 && !slices.Contains(m.Priority, priority) {
 		return fmt.Sprintf("priority is %d, not %s", priority, joinInts(m.Priority))
 	}
+	if len(m.Council) > 0 && council == nil {
+		return CouncilPending
+	}
+	for _, f := range slices.Sorted(maps.Keys(m.Council)) {
+		v, ok := council[f]
+		if !ok {
+			return fmt.Sprintf("the council split on %s", f)
+		}
+		if !slices.Contains(m.Council[f], v) {
+			return fmt.Sprintf("the council says %s is %s, not %s", f, v, strings.Join(m.Council[f], " or "))
+		}
+	}
 	return ""
 }
 
-func (m Match) empty() bool { return len(m.Type)+len(m.Labels)+len(m.Priority) == 0 }
+func (m Match) empty() bool { return len(m.Type)+len(m.Labels)+len(m.Priority)+len(m.Council) == 0 }
 
 func (m Match) String() string {
 	var parts []string
@@ -82,6 +118,9 @@ func (m Match) String() string {
 	}
 	if len(m.Priority) > 0 {
 		parts = append(parts, "priority "+joinInts(m.Priority))
+	}
+	for _, f := range slices.Sorted(maps.Keys(m.Council)) {
+		parts = append(parts, "council "+f+" "+strings.Join(m.Council[f], " or "))
 	}
 	if len(parts) == 0 {
 		return "any ticket"
@@ -98,6 +137,9 @@ func joinInts(v []int) string {
 }
 
 func (p *Project) validateRoutes() error {
+	if err := p.validateCouncil(); err != nil {
+		return err
+	}
 	used := map[string]bool{}
 	for i, r := range p.Routes {
 		if r.Match == nil {
@@ -116,6 +158,24 @@ func (p *Project) validateRoutes() error {
 		// the operator's decision would move the ticket to a flow they never saw.
 		if slices.Contains(r.Match.Labels, p.Tickets.ApproveLabel) {
 			return fmt.Errorf("route %d: labels must not include the approval label %s; approval gates a route, it can't choose one", i+1, p.Tickets.ApproveLabel)
+		}
+		for f, values := range r.Match.Council {
+			c := p.Tickets.Council
+			if c == nil {
+				return fmt.Errorf("route %d: council needs tickets.council in mola.yaml", i+1)
+			}
+			allowed, ok := c.Fields[f]
+			if !ok {
+				return fmt.Errorf("route %d: council field %s is not in tickets.council.fields", i+1, f)
+			}
+			if len(values) == 0 {
+				return fmt.Errorf("route %d: council %s must not be empty", i+1, f)
+			}
+			for _, v := range values {
+				if !slices.Contains(allowed, v) {
+					return fmt.Errorf("route %d: council %s can't be %q; tickets.council.fields allows %s", i+1, f, v, strings.Join(allowed, ", "))
+				}
+			}
 		}
 		if r.Match.empty() && i != len(p.Routes)-1 {
 			return fmt.Errorf("route %d accepts any ticket, so the routes after it can never match", i+1)
@@ -140,6 +200,47 @@ func (p *Project) validateRoutes() error {
 		// edits its own ticket without claiming it would run forever.
 		if f := fl.Limits.ObjectiveFields; len(f) != 1 || f[0] != TicketField {
 			return fmt.Errorf("flow %s: ticket flows need limits.objective_fields: [%s] with max_objective_runs or max_objective_cost_usd", name, TicketField)
+		}
+	}
+	return nil
+}
+
+func (p *Project) validateCouncil() error {
+	c := p.Tickets.Council
+	for name, fl := range p.Flows {
+		if fl.Trigger.Type == TriggerCouncil && (c == nil || c.Flow != name) {
+			return fmt.Errorf("flow %s has a council trigger but tickets.council doesn't name it", name)
+		}
+	}
+	if c == nil {
+		return nil
+	}
+	fl := p.Flows[c.Flow]
+	if fl == nil {
+		return fmt.Errorf("tickets.council: unknown flow %q", c.Flow)
+	}
+	if fl.Trigger.Type != TriggerCouncil {
+		return fmt.Errorf("tickets.council: flow %s needs trigger type council", c.Flow)
+	}
+	st := fl.byID[c.Step]
+	if st == nil || st.Parallel == nil || st.Parallel.SelectMode() != SelectVote {
+		return fmt.Errorf("tickets.council: step %q of flow %s must be a parallel step with select: vote", c.Step, c.Flow)
+	}
+	if len(c.Fields) == 0 {
+		return fmt.Errorf("tickets.council: fields must list the verdict's fields and their values")
+	}
+	for f, values := range c.Fields {
+		if !slices.Contains(st.Parallel.VoteFields, f) {
+			return fmt.Errorf("tickets.council: step %s must list %s in vote_fields", c.Step, f)
+		}
+		if len(values) == 0 {
+			return fmt.Errorf("tickets.council: field %s needs at least one value", f)
+		}
+		for _, v := range values {
+			// Votes compare trimmed, lower-case strings, so values must too.
+			if v == "" || v != strings.ToLower(strings.TrimSpace(v)) {
+				return fmt.Errorf("tickets.council: value %q of %s must be lower case without surrounding spaces", v, f)
+			}
 		}
 	}
 	return nil

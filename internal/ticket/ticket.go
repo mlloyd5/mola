@@ -30,6 +30,34 @@ type Ticket struct {
 	Assignee    string   `json:"assignee"`
 	UpdatedAt   string   `json:"updated_at"`
 	Revision    string   `json:"revision"` // only set by Show
+	// Council is the council's verdict on this revision: the fields it agreed
+	// on. It is nil until the council has judged it (see Judge).
+	Council map[string]string `json:"-"`
+}
+
+// Verdicts looks up the council's verdict on a ticket revision by its event
+// ID; ok is false if the council hasn't judged that revision.
+type Verdicts func(ctx context.Context, eventID string) (verdict map[string]string, ok bool, err error)
+
+// Judge attaches the council's verdicts to ts. It does nothing for a project
+// without a council. With no Verdicts every ticket stays unjudged, so rules
+// that need the council hold their tickets rather than pass them on.
+func Judge(ctx context.Context, p *config.Project, verdicts Verdicts, ts []Ticket) error {
+	if p.Tickets.Council == nil || verdicts == nil {
+		return nil
+	}
+	for i := range ts {
+		v, ok, err := verdicts(ctx, ts[i].EventID())
+		if err != nil {
+			return err
+		}
+		if ok {
+			ts[i].Council = v
+		} else {
+			ts[i].Council = nil
+		}
+	}
+	return nil
 }
 
 // EventID is new for every edit to the ticket. It avoids the revision, which
@@ -45,10 +73,14 @@ func (t Ticket) Event(d Decision) event.Event {
 	if labels == nil {
 		labels = []string{}
 	}
+	council := map[string]any{}
+	for k, v := range t.Council {
+		council[k] = v
+	}
 	return event.Event{ID: t.EventID(), Data: map[string]any{
 		"id": t.EventID(), config.TicketField: t.ID, "title": t.Title,
 		"description": t.Description, "acceptance": t.Acceptance, "type": t.Type,
-		"priority": t.Priority, "labels": labels, "route": d.Rule,
+		"priority": t.Priority, "labels": labels, "route": d.Rule, "council": council,
 	}}
 }
 
@@ -58,6 +90,7 @@ const (
 	Unapproved = "unapproved" // needs the approval label
 	Waiting    = "waiting"    // assigned, blocked or deferred in Beads
 	Unrouted   = "unrouted"   // no rule matches
+	Triaging   = "triaging"   // a rule needs the council's verdict first
 )
 
 // Decision explains where a ticket goes. Flow is set whenever a rule matches,
@@ -77,13 +110,19 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 		d.Why = "no routes in mola.yaml"
 	}
 	for i, r := range p.Routes {
-		if r.Match.Check(t.Type, t.Labels, t.Priority) == "" {
+		miss := r.Match.Check(t.Type, t.Labels, t.Priority, t.Council)
+		if miss == config.CouncilPending {
+			// Later rules must not take a ticket this one may still claim.
+			d = Decision{State: Triaging, Rule: i + 1, Why: fmt.Sprintf("rule %d is %s", i+1, config.CouncilPending)}
+			break
+		}
+		if miss == "" {
 			d = Decision{State: Routed, Flow: r.Flow, Rule: i + 1, Why: fmt.Sprintf("rule %d: %s", i+1, r.Match)}
 			break
 		}
 	}
 	switch {
-	case d.State == Unrouted:
+	case d.State == Unrouted, d.State == Triaging:
 	case t.Status != "" && t.Status != "open":
 		d.State, d.Why = Waiting, "status is "+t.Status
 	case t.Assignee != "":
@@ -150,7 +189,7 @@ const ClaimPrefix = "mola:"
 // reads as they saw it. Labels can change the route without changing the
 // text, so the route is decided again. Beads can't guard a label by revision,
 // so an edit between this check and the write is still missed.
-func Approve(ctx context.Context, p *config.Project, t Ticket, seen Decision) error {
+func Approve(ctx context.Context, p *config.Project, verdicts Verdicts, t Ticket, seen Decision) error {
 	now, err := Show(ctx, p.Dir, t.ID)
 	if err != nil {
 		return err
@@ -158,7 +197,12 @@ func Approve(ctx context.Context, p *config.Project, t Ticket, seen Decision) er
 	if now.EventID() != t.EventID() || now.Status != t.Status || now.Assignee != t.Assignee {
 		return fmt.Errorf("%s changed since you read it; check it again", t.ID)
 	}
-	if d := Decide(p, now, true); d.Flow != seen.Flow || d.Rule != seen.Rule {
+	// The council may have judged this revision again since.
+	ts := []Ticket{now}
+	if err := Judge(ctx, p, verdicts, ts); err != nil {
+		return err
+	}
+	if d := Decide(p, ts[0], true); d.Flow != seen.Flow || d.Rule != seen.Rule {
 		return fmt.Errorf("%s is now routed by %s; check it again", t.ID, d.Why)
 	}
 	_, err = run(ctx, p.Dir, "label", "add", t.ID, p.Tickets.ApproveLabel)

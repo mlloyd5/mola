@@ -57,11 +57,11 @@ func TestRoutes(t *testing.T) {
 		{"bug", []string{"perf"}, 0, "no label parser"},
 		{"bug", []string{"parser", "perf"}, 1, "priority is 1"},
 	} {
-		if got := m.Check(c.typ, c.labels, c.prio); (c.want == "") != (got == "") || !strings.HasPrefix(got, c.want) {
+		if got := m.Check(c.typ, c.labels, c.prio, nil); (c.want == "") != (got == "") || !strings.HasPrefix(got, c.want) {
 			t.Errorf("%+v: %q", c, got)
 		}
 	}
-	if p.Routes[1].Match.Check("anything", nil, 4) != "" {
+	if p.Routes[1].Match.Check("anything", nil, 4, nil) != "" {
 		t.Error("catch-all rejected a ticket")
 	}
 }
@@ -126,5 +126,74 @@ func TestProjectList(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(a, "mola.yaml")); err != nil {
 		t.Fatal("removing from the list touched the project", err)
+	}
+}
+
+const councilFlow = `trigger: {type: council}
+steps:
+  vote:
+    parallel: {count: 3, agent: a, prompt: x, select: vote, vote_fields: [effort, scope], quorum: 2}
+`
+
+const councilYAML = `agents: {a: {harness: echo}}
+tickets:
+  council:
+    flow: c
+    step: vote
+    fields: {effort: [easy, hard], scope: [narrow, broad]}
+`
+
+func TestCouncilRoutes(t *testing.T) {
+	p, err := Load(routeProject(t, councilYAML+`routes:
+  - {match: {type: bug, council: {effort: easy, scope: [narrow, broad]}}, flow: f}
+  - {match: {}, flow: f}
+`, map[string]string{"f": ticketFlow, "c": councilFlow}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := p.Routes[0].Match
+	if got := m.String(); got != "type bug, council effort easy, council scope narrow or broad" {
+		t.Fatal(got)
+	}
+	for _, c := range []struct {
+		typ     string
+		council map[string]string
+		want    string
+	}{
+		{"bug", map[string]string{"effort": "easy", "scope": "broad"}, ""},
+		{"task", nil, "type is task"}, // other conditions first: no need to wait
+		{"bug", nil, CouncilPending},
+		{"bug", map[string]string{"scope": "broad"}, "the council split on effort"},
+		{"bug", map[string]string{"effort": "hard", "scope": "broad"}, "the council says effort is hard, not easy"},
+	} {
+		if got := m.Check(c.typ, nil, 0, c.council); got != c.want && !(c.want != "" && strings.HasPrefix(got, c.want)) {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+}
+
+func TestCouncilValidation(t *testing.T) {
+	flows := func(council string) map[string]string { return map[string]string{"f": ticketFlow, "c": council} }
+	route := "routes: [{match: {council: {effort: easy}}, flow: f}, {match: {}, flow: f}]\n"
+	for _, c := range []struct {
+		yaml  string
+		flows map[string]string
+		want  string
+	}{
+		{"agents: {a: {harness: echo}}\n" + route, map[string]string{"f": ticketFlow}, "council needs tickets.council"},
+		{"agents: {a: {harness: echo}}\nroutes: [{match: {}, flow: f}]\n", flows(councilFlow), "tickets.council doesn't name it"},
+		{councilYAML + "routes: [{match: {council: {size: big}}, flow: f}]\n", flows(councilFlow), "size is not in tickets.council.fields"},
+		{councilYAML + "routes: [{match: {council: {effort: medium}}, flow: f}]\n", flows(councilFlow), `can't be "medium"`},
+		{councilYAML + "routes: [{match: {council: {effort: []}}, flow: f}]\n", flows(councilFlow), "must not be empty"},
+		{strings.Replace(councilYAML, "flow: c", "flow: f", 1) + route, map[string]string{"f": ticketFlow}, "needs trigger type council"},
+		{strings.Replace(councilYAML, "step: vote", "step: nope", 1) + route, flows(councilFlow), "must be a parallel step with select: vote"},
+		{strings.Replace(councilYAML, "easy, hard", "Easy, hard", 1) + route, flows(councilFlow), "must be lower case"},
+		{strings.Replace(councilYAML, "scope: [narrow, broad]", "size: [s]", 1) + route, flows(councilFlow), "must list size in vote_fields"},
+		{councilYAML + route, flows(strings.Replace(councilFlow, "select: vote, vote_fields: [effort, scope], quorum: 2", "select: all", 1)), "select: vote"},
+	} {
+		_, err := Load(routeProject(t, c.yaml, c.flows))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want %q, got %v", c.yaml, c.want, err)
+		}
 	}
 }
