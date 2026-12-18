@@ -153,7 +153,7 @@ func Open(path string) (*Store, error) {
 func createTables(db *sql.DB) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		_, err := db.Exec(schema + candidateSchema + activitySchema + experimentSchema + inboxSchema + invocationSchema + budgetSchema + reviewSchema + attentionSchema)
+		_, err := db.Exec(schema + candidateSchema + activitySchema + experimentSchema + inboxSchema + invocationSchema + budgetSchema + reviewSchema + attentionSchema + councilSchema)
 		if err != nil {
 			err = fmt.Errorf("migrate: %w", err)
 		} else {

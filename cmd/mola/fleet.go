@@ -191,7 +191,7 @@ func loadBoard(ctx context.Context, sites []*site) *board {
 
 // workRows is the dry run plus tickets in progress and the runs behind them.
 func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
-	rows, err := ticketRows(ctx, eng.Project, workStatuses...)
+	rows, err := ticketRows(ctx, eng.Project, eng.Store.Verdict, workStatuses...)
 	if err != nil {
 		return nil, err
 	}

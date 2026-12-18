@@ -354,7 +354,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, judges: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?",
 			does: "approve to run " + to, to: "run " + to, run: func(ctx context.Context) (string, error) {
 				return "Approved " + t.ID, withSource(ctx, func(src ticket.Source) error {
-					return ticket.Approve(ctx, src, eng.Project, t)
+					return ticket.Approve(ctx, src, eng.Project, eng.Store.Verdict, t, r.Decision)
 				})
 			}})
 	}

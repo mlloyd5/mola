@@ -18,10 +18,11 @@ type Checker interface {
 	Current(ctx context.Context, ev event.Event) (ok bool, why string, err error)
 }
 
-// For builds the poller for a flow, or nil for manual triggers. A ticket flow
-// reads src, which the caller opens once per project and closes after the
-// poller's last use; the other flows ignore it.
-func For(p *config.Project, fl *config.Flow, src ticket.Source) (Poller, error) {
+// For builds the poller for a flow, or nil for manual and council triggers.
+// A ticket flow reads src, which the caller opens once per project and closes
+// after the poller's last use, and the council's verdicts; the other flows
+// ignore both.
+func For(p *config.Project, fl *config.Flow, src ticket.Source, verdicts ticket.Verdicts) (Poller, error) {
 	if fl.Trigger.Type != config.TriggerTicket {
 		return New(fl.Trigger, p.Dir, p.Settings.PollInterval.D())
 	}
@@ -32,7 +33,7 @@ func For(p *config.Project, fl *config.Flow, src ticket.Source) (Poller, error) 
 	if every == 0 {
 		every = p.Settings.PollInterval.D()
 	}
-	return &Tickets{Project: p, Source: src, Flow: fl.Name, Every: every}, nil
+	return &Tickets{Project: p, Source: src, Flow: fl.Name, Every: every, Verdicts: verdicts}, nil
 }
 
 // NeedsTickets reports whether any of p's flows reads tickets.
@@ -52,12 +53,18 @@ type Tickets struct {
 	Source  ticket.Source // owned by the caller of For; shared by every ticket flow
 	Flow    string
 	Every   time.Duration
+	// Verdicts reads the council's verdicts; without it, rules that need
+	// the council hold their tickets.
+	Verdicts ticket.Verdicts
 }
 
 func (t *Tickets) Interval() time.Duration { return t.Every }
 
 func (t *Tickets) Poll(ctx context.Context, cursor string) ([]event.Event, string, error) {
 	ready, err := t.Source.Ready(ctx)
+	if err == nil {
+		err = ticket.Judge(ctx, t.Project, t.Verdicts, ready)
+	}
 	if err != nil {
 		return nil, cursor, err
 	}
@@ -95,6 +102,11 @@ func (t *Tickets) Current(ctx context.Context, ev event.Event) (bool, string, er
 	if t.Source.EventID(tk) != ev.ID {
 		return false, "edited since it was queued", nil
 	}
+	ts := []ticket.Ticket{tk}
+	if err := ticket.Judge(ctx, t.Project, t.Verdicts, ts); err != nil {
+		return false, "", err
+	}
+	tk = ts[0]
 	d := ticket.Decide(t.Project, tk, true)
 	switch {
 	case d.State != ticket.Routed:
@@ -104,7 +116,7 @@ func (t *Tickets) Current(ctx context.Context, ev event.Event) (bool, string, er
 	}
 	// The run sees the labels and rule that passed this check.
 	fresh := tk.Event(ev.ID, d).Data
-	ev.Data["labels"], ev.Data["route"] = fresh["labels"], fresh["route"]
+	ev.Data["labels"], ev.Data["route"], ev.Data["council"] = fresh["labels"], fresh["route"], fresh["council"]
 	// Lets the flow's claim fail if the ticket is edited from here on.
 	ev.Data["revision"] = tk.Revision
 	return true, "", nil

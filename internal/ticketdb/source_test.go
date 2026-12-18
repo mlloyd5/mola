@@ -38,7 +38,7 @@ func TestSourceOperatorActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := snapshot(t, s)
-	if err := ticket.Approve(ctx, src, p, seen); err == nil || !strings.Contains(err.Error(), "changed since") {
+	if err := ticket.Approve(ctx, src, p, nil, seen, ticket.Decide(p, seen, true)); err == nil || !strings.Contains(err.Error(), "changed since") {
 		t.Fatal("approved an edited ticket:", err)
 	}
 	if snapshot(t, s) != before {
@@ -49,7 +49,7 @@ func TestSourceOperatorActions(t *testing.T) {
 		t.Fatal("stale label guard:", err)
 	}
 	seen, _ = src.Show(ctx, a.ID)
-	if err := ticket.Approve(ctx, src, p, seen); err != nil {
+	if err := ticket.Approve(ctx, src, p, nil, seen, ticket.Decide(p, seen, true)); err != nil {
 		t.Fatal(err)
 	}
 	if got := stored(a.ID); !slices.Contains(got.Labels, "approved") || got.Revision != 3 {

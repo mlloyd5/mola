@@ -73,7 +73,7 @@ func TestApprove(t *testing.T) {
 		"labels":   {ID: "w-1", Title: "T", Status: "open", Labels: []string{"urgent"}},
 	} {
 		f := &fake{tickets: map[string]Ticket{"w-1": now}}
-		if err := Approve(ctx, f, p, seen); err == nil {
+		if err := Approve(ctx, f, p, nil, seen, Decide(p, seen, true)); err == nil {
 			t.Errorf("approved after a change to its %s", name)
 		}
 		if f.writes != nil {
@@ -82,7 +82,7 @@ func TestApprove(t *testing.T) {
 	}
 
 	f := &fake{tickets: map[string]Ticket{"w-1": seen}}
-	if err := Approve(ctx, f, p, seen); err != nil {
+	if err := Approve(ctx, f, p, nil, seen, Decide(p, seen, true)); err != nil {
 		t.Fatal(err)
 	}
 	if f.writes[0] != "add w-1 approved" || f.guarded[0] != (Guard{Revision: "7"}) {
