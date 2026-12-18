@@ -243,7 +243,8 @@ func TestBeadsRouting(t *testing.T) {
 		t.Fatal("missing", id)
 		return routeRow{}
 	}
-	approve := func(r routeRow) error { return ticket.Approve(t.Context(), proj, r.t, r.Decision) }
+	src := ticket.Beads{Dir: repo}
+	approve := func(r routeRow) error { return ticket.Approve(t.Context(), src, proj, r.t, r.Decision) }
 	seen := find(draft, workUnapproved)
 	sh("bd", "label", "add", draft, "urgent")
 	if err := approve(seen); err == nil || !strings.Contains(err.Error(), "now routed") {
@@ -260,26 +261,26 @@ func TestBeadsRouting(t *testing.T) {
 	}
 	check(approve(find(draft, workUnapproved)))
 	find(draft, workRouted)
-	check(ticket.Hold(t.Context(), repo, "approved", draft))
+	check(ticket.Hold(t.Context(), src, "approved", draft))
 	find(draft, workUnapproved)
 	check(run([]string{"-C", repo, "poll", "plan"}))
 	claimed := find(later, workReview)
-	check(ticket.Release(t.Context(), repo, claimed.t))
-	if err := ticket.Release(t.Context(), repo, claimed.t); err == nil || !strings.Contains(err.Error(), "nothing was written") {
+	check(ticket.Release(t.Context(), src, claimed.t))
+	if err := ticket.Release(t.Context(), src, claimed.t); err == nil || !strings.Contains(err.Error(), "nothing was written") {
 		t.Fatal("released twice", err)
 	}
 	find(later, workRouted)
 	check(run([]string{"-C", repo, "poll", "plan"}))
 	claimed = find(later, workReview)
 	sh("bd", "update", later, "--acceptance", "a new requirement")
-	if err := ticket.Complete(t.Context(), repo, claimed.t, claimed.run.ID); err == nil || !strings.Contains(err.Error(), "changed since") {
+	if err := ticket.Complete(t.Context(), src, claimed.t, claimed.run.ID); err == nil || !strings.Contains(err.Error(), "changed since") {
 		t.Fatal("closed a ticket whose requirements changed", err)
 	}
 	if show(later); rows[0].Status != "in_progress" {
 		t.Fatalf("a refused completion wrote: %+v", rows)
 	}
 	claimed = find(later, workReview)
-	check(ticket.Complete(t.Context(), repo, claimed.t, claimed.run.ID))
+	check(ticket.Complete(t.Context(), src, claimed.t, claimed.run.ID))
 	if show(later); rows[0].Status != "closed" {
 		t.Fatalf("%+v", rows)
 	}

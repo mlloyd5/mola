@@ -1,0 +1,133 @@
+package ticket
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/mlloyd5/mola/internal/config"
+)
+
+// fake is an in-memory Source that records writes.
+type fake struct {
+	tickets map[string]Ticket
+	guards  bool
+	writes  []string
+	guarded []Guard
+}
+
+func (f *fake) List(context.Context, ...string) ([]Ticket, error) { return nil, nil }
+func (f *fake) Ready(context.Context) ([]Ticket, error)           { return nil, nil }
+func (f *fake) Show(_ context.Context, id string) (Ticket, error) {
+	t := f.tickets[id]
+	t.Revision = "7"
+	return t, nil
+}
+func (f *fake) AddLabel(_ context.Context, id, label string, g Guard) error {
+	f.writes, f.guarded = append(f.writes, "add "+id+" "+label), append(f.guarded, g)
+	return nil
+}
+func (f *fake) RemoveLabel(_ context.Context, id, label string, g Guard) error {
+	f.writes, f.guarded = append(f.writes, "remove "+id+" "+label), append(f.guarded, g)
+	return nil
+}
+func (f *fake) Update(_ context.Context, id string, g Guard, c Change) error {
+	w := "update " + id
+	if c.Status != nil {
+		w += " status=" + *c.Status
+	}
+	if c.Assignee != nil {
+		w += " assignee=" + *c.Assignee
+	}
+	if c.Note != "" {
+		w += " note=" + c.Note
+	}
+	f.writes, f.guarded = append(f.writes, w), append(f.guarded, g)
+	return nil
+}
+func (f *fake) EventID(t Ticket) string { return t.ID + "@" + t.Title }
+func (f *fake) GuardsLabels() bool      { return f.guards }
+func (f *fake) Close() error            { return nil }
+
+func project() *config.Project {
+	return &config.Project{
+		Tickets: config.Tickets{ApproveLabel: "approved"},
+		Routes: []config.Route{
+			{Match: &config.Match{Labels: config.List[string]{"urgent"}}, Flow: "hotfix"},
+			{Match: &config.Match{}, Flow: "fix"},
+		},
+	}
+}
+
+func TestApprove(t *testing.T) {
+	ctx := t.Context()
+	p := project()
+	seen := Ticket{ID: "w-1", Title: "T", Status: "open"}
+	d := Decide(p, seen, true)
+	for name, now := range map[string]Ticket{
+		"text":     {ID: "w-1", Title: "edited", Status: "open"},
+		"status":   {ID: "w-1", Title: "T", Status: "in_progress"},
+		"assignee": {ID: "w-1", Title: "T", Status: "open", Assignee: "someone"},
+		"route":    {ID: "w-1", Title: "T", Status: "open", Labels: []string{"urgent"}},
+	} {
+		f := &fake{tickets: map[string]Ticket{"w-1": now}}
+		if err := Approve(ctx, f, p, seen, d); err == nil {
+			t.Errorf("approved after a change to its %s", name)
+		}
+		if f.writes != nil {
+			t.Errorf("a refused approval wrote %v", f.writes)
+		}
+	}
+
+	f := &fake{tickets: map[string]Ticket{"w-1": seen}}
+	if err := Approve(ctx, f, p, seen, d); err != nil {
+		t.Fatal(err)
+	}
+	if f.writes[0] != "add w-1 approved" || f.guarded[0] != (Guard{}) {
+		t.Fatal("unguarded source:", f.writes, f.guarded)
+	}
+	f = &fake{tickets: map[string]Ticket{"w-1": seen}, guards: true}
+	if err := Approve(ctx, f, p, seen, d); err != nil {
+		t.Fatal(err)
+	}
+	if f.guarded[0] != (Guard{Revision: "7"}) {
+		t.Fatal("guarded source:", f.guarded)
+	}
+}
+
+func TestCompleteReleaseHold(t *testing.T) {
+	ctx := t.Context()
+	seen := Ticket{ID: "w-1", Title: "T", Status: "in_progress", Assignee: "mola:r1"}
+
+	f := &fake{tickets: map[string]Ticket{"w-1": {ID: "w-1", Title: "new requirement", Status: "in_progress", Assignee: "mola:r1"}}}
+	if err := Complete(ctx, f, seen, "r1"); err == nil || !strings.Contains(err.Error(), "changed since") || f.writes != nil {
+		t.Fatal("completed an edited ticket:", err, f.writes)
+	}
+
+	f = &fake{tickets: map[string]Ticket{"w-1": seen}}
+	if err := Complete(ctx, f, seen, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	g := f.guarded[0]
+	if f.writes[0] != "update w-1 status=closed note=Operator accepted Mola run r1" ||
+		g.Revision != "7" || *g.Status != "in_progress" || *g.Assignee != "mola:r1" {
+		t.Fatal(f.writes, g)
+	}
+
+	f = &fake{}
+	if err := Release(ctx, f, seen); err != nil {
+		t.Fatal(err)
+	}
+	g = f.guarded[0]
+	if f.writes[0] != "update w-1 status=open assignee=" || g.Revision != "" || *g.Status != "in_progress" || *g.Assignee != "mola:r1" {
+		t.Fatal(f.writes, g)
+	}
+
+	f = &fake{}
+	if err := Hold(ctx, f, "approved", "w-1"); err != nil {
+		t.Fatal(err)
+	}
+	if f.writes[0] != "remove w-1 approved" || f.guarded[0] != (Guard{}) {
+		t.Fatal(f.writes, f.guarded)
+	}
+}
