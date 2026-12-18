@@ -26,13 +26,18 @@ func For(p *config.Project, fl *config.Flow) (Poller, error) {
 	if every == 0 {
 		every = p.Settings.PollInterval.D()
 	}
-	return &Tickets{Project: p, Flow: fl.Name, Every: every}, nil
+	src, err := ticket.For(p)
+	if err != nil {
+		return nil, err
+	}
+	return &Tickets{Project: p, Source: src, Flow: fl.Name, Every: every}, nil
 }
 
 // Tickets emits the approved, ready tickets that the routes send to Flow.
 // Every flow evaluates the whole route table, so one ticket has one owner.
 type Tickets struct {
 	Project *config.Project
+	Source  ticket.Source // kept for the life of the process
 	Flow    string
 	Every   time.Duration
 }
@@ -40,14 +45,14 @@ type Tickets struct {
 func (t *Tickets) Interval() time.Duration { return t.Every }
 
 func (t *Tickets) Poll(ctx context.Context, cursor string) ([]event.Event, string, error) {
-	ready, err := ticket.Ready(ctx, t.Project.Dir)
+	ready, err := t.Source.Ready(ctx)
 	if err != nil {
 		return nil, cursor, err
 	}
 	var evs []event.Event
 	for _, tk := range ready {
 		if d, ok := t.mine(tk); ok {
-			evs = append(evs, tk.Event(d))
+			evs = append(evs, tk.Event(t.Source.EventID(tk), d))
 		}
 	}
 	return evs, cursor, nil
@@ -60,7 +65,7 @@ func (t *Tickets) mine(tk ticket.Ticket) (ticket.Decision, bool) {
 
 func (t *Tickets) Current(ctx context.Context, ev event.Event) (bool, string, error) {
 	id, _ := ev.Data[config.TicketField].(string)
-	ready, err := ticket.Ready(ctx, t.Project.Dir)
+	ready, err := t.Source.Ready(ctx)
 	if err != nil {
 		return false, "", err
 	}
@@ -71,11 +76,11 @@ func (t *Tickets) Current(ctx context.Context, ev event.Event) (bool, string, er
 	if !isReady {
 		return false, "no longer ready", nil
 	}
-	tk, err := ticket.Show(ctx, t.Project.Dir, id)
+	tk, err := t.Source.Show(ctx, id)
 	if err != nil {
 		return false, "", err
 	}
-	if tk.EventID() != ev.ID {
+	if t.Source.EventID(tk) != ev.ID {
 		return false, "edited since it was queued", nil
 	}
 	d := ticket.Decide(t.Project, tk, true)
@@ -86,7 +91,7 @@ func (t *Tickets) Current(ctx context.Context, ev event.Event) (bool, string, er
 		return false, "now routed to " + d.Flow, nil
 	}
 	// The run sees the labels and rule that passed this check.
-	fresh := tk.Event(d).Data
+	fresh := tk.Event(ev.ID, d).Data
 	ev.Data["labels"], ev.Data["route"] = fresh["labels"], fresh["route"]
 	// Lets the flow's claim fail if the ticket is edited from here on.
 	ev.Data["revision"] = tk.Revision
