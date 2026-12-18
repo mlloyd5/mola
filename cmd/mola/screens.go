@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -63,6 +64,7 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 		for _, name := range slices.Sorted(maps.Keys(e.Project.Flows)) {
 			f := e.Project.Flows[name]
 			s.add(name, fmt.Sprintf("%s   ·   %s   → %s", name, f.Trigger.Type, f.Start), f.Description)
+			s.rows[len(s.rows)-1].actions = flowAction(e, s.projectName(e), name)
 			for _, st := range f.Steps {
 				var edges []string
 				for _, edge := range [][2]string{{"", st.Next}, {"then ", st.Then}, {"else ", st.Else}, {"regress ", st.Regress}, {"plateau ", st.Plateau}} {
@@ -166,4 +168,13 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 		}
 	}
 	return nil
+}
+
+func (s *snapshot) projectName(e *engine.Engine) string {
+	for _, p := range s.sites {
+		if eng, _ := p.engine(); eng == e {
+			return p.name
+		}
+	}
+	return filepath.Base(e.Project.Dir)
 }
