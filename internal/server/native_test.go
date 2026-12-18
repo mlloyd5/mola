@@ -29,6 +29,7 @@ type board struct {
 	dir  string
 	srv  *Server
 	poll map[string]trigger.Poller
+	src  ticket.Source
 }
 
 func (b *board) check(err error) {
@@ -63,12 +64,18 @@ func newNative(t *testing.T) (*board, *ticketdb.Store) {
 // newNativeWith polls through wrap's source.
 func newNativeWith(t *testing.T, wrap func(ticket.Source) ticket.Source) (*board, *ticketdb.Store) {
 	t.Helper()
-	b := &board{t: t, dir: t.TempDir(), poll: map[string]trigger.Poller{}}
-	flow := "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 2}\nsteps:\n  s: {shell: 'true'}\n"
-	for name, body := range map[string]string{
+	return newNativeFiles(t, map[string]string{
 		"mola.yaml":      "routes:\n  - {match: {type: bug}, flow: fix}\n  - {match: {type: task}, flow: plan}\n",
-		"flows/fix.yaml": flow, "flows/plan.yaml": flow,
-	} {
+		"flows/fix.yaml": ticketFlow, "flows/plan.yaml": ticketFlow,
+	}, wrap)
+}
+
+const ticketFlow = "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 2}\nsteps:\n  s: {shell: 'true'}\n"
+
+func newNativeFiles(t *testing.T, files map[string]string, wrap func(ticket.Source) ticket.Source) (*board, *ticketdb.Store) {
+	t.Helper()
+	b := &board{t: t, dir: t.TempDir(), poll: map[string]trigger.Poller{}}
+	for name, body := range files {
 		path := filepath.Join(b.dir, name)
 		b.check(os.MkdirAll(filepath.Dir(path), 0o700))
 		b.check(os.WriteFile(path, []byte(body), 0o600))
@@ -84,8 +91,9 @@ func newNativeWith(t *testing.T, wrap func(ticket.Source) ticket.Source) (*board
 	b.check(err)
 	t.Cleanup(func() { src.Close() })
 	src = wrap(src)
+	b.src = src
 	for name, fl := range p.Flows {
-		b.poll[name], err = trigger.For(p, fl, src)
+		b.poll[name], err = trigger.For(p, fl, src, b.srv.Verdicts())
 		b.check(err)
 	}
 	if b.run("fix") != 0 {

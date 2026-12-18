@@ -96,7 +96,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	var watches []watch
 	for _, fl := range proj.Flows {
-		p, err := trigger.For(proj, fl, src)
+		p, err := trigger.For(proj, fl, src, s.Verdicts())
 		if err != nil {
 			return fmt.Errorf("flow %s: %w", fl.Name, err)
 		}
@@ -112,8 +112,13 @@ func (s *Server) Serve(ctx context.Context) error {
 			s.loop(ctx, w.fl, w.p)
 		}()
 	}
-	s.Log.Info("serving", "flows", len(watches))
-	if len(watches) == 0 {
+	n := len(watches)
+	if proj.Tickets.Council != nil {
+		n++
+		wg.Go(func() { s.triageLoop(ctx, src) })
+	}
+	s.Log.Info("serving", "flows", n)
+	if n == 0 {
 		s.Log.Warn("no flows with triggers; nothing to do")
 	}
 	wg.Wait()

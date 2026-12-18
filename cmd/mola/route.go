@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/secret"
+	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -19,13 +23,14 @@ import (
 
 // routeRow is one ticket in the dry run.
 type routeRow struct {
-	Project  string          `json:"project,omitempty"`
-	Ticket   string          `json:"ticket"`
-	Title    string          `json:"title"`
-	Type     string          `json:"type"`
-	Priority int             `json:"priority"`
-	Labels   []string        `json:"labels,omitempty"`
-	Decision ticket.Decision `json:"decision"`
+	Project  string            `json:"project,omitempty"`
+	Ticket   string            `json:"ticket"`
+	Title    string            `json:"title"`
+	Type     string            `json:"type"`
+	Priority int               `json:"priority"`
+	Labels   []string          `json:"labels,omitempty"`
+	Council  map[string]string `json:"council,omitempty"` // the council's verdict, once judged
+	Decision ticket.Decision   `json:"decision"`
 	// Delivery is set once this revision has been queued for its flow.
 	Delivery *store.Delivery `json:"delivery,omitempty"`
 
@@ -110,14 +115,24 @@ func cmdRoute(ctx context.Context, proj *config.Project, args []string, w io.Wri
 }
 
 func routeRows(ctx context.Context, p *config.Project) ([]routeRow, error) {
-	rows, err := ticketRows(ctx, p, "open")
+	st, err := openExisting(p)
 	if err != nil {
 		return nil, err
 	}
-	return rows, openDeliveries(ctx, p, rows)
+	if st == nil {
+		return ticketRows(ctx, p, nil, "open")
+	}
+	defer st.Close()
+	rows, err := ticketRows(ctx, p, st.Verdict, "open")
+	if err != nil {
+		return nil, err
+	}
+	return rows, addDeliveries(ctx, st, rows)
 }
 
-func ticketRows(ctx context.Context, p *config.Project, statuses ...string) ([]routeRow, error) {
+// ticketRows reads tickets and decides each one. With no verdicts, rules
+// that need the council show their tickets as triaging.
+func ticketRows(ctx context.Context, p *config.Project, verdicts ticket.Verdicts, statuses ...string) ([]routeRow, error) {
 	src, err := ticketdb.SourceFor(p)
 	if err != nil {
 		return nil, err
@@ -125,6 +140,9 @@ func ticketRows(ctx context.Context, p *config.Project, statuses ...string) ([]r
 	defer src.Close()
 	open, err := src.List(ctx, statuses...)
 	if err != nil {
+		return nil, err
+	}
+	if err := ticket.Judge(ctx, p, verdicts, open); err != nil {
 		return nil, err
 	}
 	ready, err := src.Ready(ctx)
@@ -149,23 +167,20 @@ func newRouteRow(scan *secret.Scanner, src ticket.Source, t ticket.Ticket, d tic
 		labels[i] = scan.Redact(l)
 	}
 	d.Why = scan.Redact(d.Why)
-	return routeRow{Ticket: t.ID, Title: scan.Redact(t.Title), Type: t.Type, Priority: t.Priority, Labels: labels, Decision: d, t: t, eid: src.EventID(t)}
+	return routeRow{Ticket: t.ID, Title: scan.Redact(t.Title), Type: t.Type, Priority: t.Priority, Labels: labels,
+		Council: t.Council, Decision: d, t: t, eid: src.EventID(t)}
 }
 
-// openDeliveries leaves projects that have never run without a database.
-func openDeliveries(ctx context.Context, p *config.Project, rows []routeRow) error {
+// openExisting opens the project's database, or returns nil for a project
+// that has never run, so a dry run doesn't create one.
+func openExisting(p *config.Project) (*store.Store, error) {
 	path := filepath.Join(p.Settings.StateDir, "mola.db")
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	} else if err != nil {
-		return err
+		return nil, err
 	}
-	st, err := store.Open(path)
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	return addDeliveries(ctx, st, rows)
+	return store.Open(path)
 }
 
 // addDeliveries notes tickets that were already queued.
@@ -244,16 +259,30 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 	for _, r := range ready {
 		isReady = isReady || r.ID == t.ID
 	}
+	st, err := openExisting(p)
+	if err != nil {
+		return err
+	}
+	if st != nil {
+		defer st.Close()
+		ts := []ticket.Ticket{t}
+		if err := ticket.Judge(ctx, p, st.Verdict, ts); err != nil {
+			return err
+		}
+		t = ts[0]
+	}
 	scan := p.Secrets()
 	rows := []routeRow{newRouteRow(scan, src, t, ticket.Decide(p, t, isReady))}
-	if err := openDeliveries(ctx, p, rows); err != nil {
-		return err
+	if st != nil {
+		if err := addDeliveries(ctx, st, rows); err != nil {
+			return err
+		}
 	}
 	row := rows[0]
 	checks := []ruleCheck{}
 	for i, r := range p.Routes {
 		checks = append(checks, ruleCheck{Rule: i + 1, Match: r.Match.String(), Flow: r.Flow,
-			Miss: scan.Redact(r.Match.Check(t.Type, t.Labels, t.Priority))})
+			Miss: scan.Redact(r.Match.Check(t.Type, t.Labels, t.Priority, t.Council))})
 	}
 	if asJSON {
 		return json.NewEncoder(w).Encode(struct {
@@ -261,7 +290,11 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 			Rules []ruleCheck `json:"rules"`
 		}{row, checks})
 	}
-	fmt.Fprintf(w, "%s  %s\n%s: %s\n\n", row.Ticket, displayName(row.Title), row.destination(), displayName(row.why()))
+	fmt.Fprintf(w, "%s  %s\n%s: %s\n", row.Ticket, displayName(row.Title), row.destination(), displayName(row.why()))
+	if p.Tickets.Council != nil {
+		fmt.Fprintf(w, "council: %s\n", displayName(verdictText(p.Tickets.Council, t.Council)))
+	}
+	fmt.Fprintln(w)
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "RULE\tMATCH\tFLOW\tRESULT")
 	for _, c := range checks {
@@ -316,4 +349,66 @@ func cmdProjects(args []string, w io.Writer) error {
 		}
 	}
 	return fmt.Errorf("usage: mola projects [add [-name NAME] [DIR] | remove NAME]")
+}
+
+// verdictText describes a verdict field by field, naming the fields the
+// council split on.
+func verdictText(c *config.Council, v map[string]string) string {
+	if v == nil {
+		return "not judged yet"
+	}
+	var parts []string
+	for _, f := range slices.Sorted(maps.Keys(c.Fields)) {
+		val, ok := v[f]
+		if !ok {
+			val = "split"
+		}
+		parts = append(parts, f+" "+val)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// cmdTriage runs the council now instead of waiting for mola serve.
+func cmdTriage(ctx context.Context, srv *server.Server, args []string, w io.Writer) error {
+	fs := newFlags("triage")
+	force := fs.Bool("force", false, "judge a ticket again even if this revision has a verdict")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	p := srv.Engine.Project
+	if fs.NArg() > 1 || (*force && fs.NArg() == 0) {
+		return fmt.Errorf("usage: mola triage [-force TICKET | TICKET]")
+	}
+	c := p.Tickets.Council
+	if c == nil {
+		return fmt.Errorf("no tickets.council in mola.yaml")
+	}
+	src, err := ticketdb.SourceFor(p)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if fs.NArg() == 0 {
+		n, err := srv.Triage(ctx, src)
+		fmt.Fprintf(w, "judged %d tickets\n", n)
+		return err
+	}
+	t, err := src.Show(ctx, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	ts := []ticket.Ticket{t}
+	if err := ticket.Judge(ctx, p, srv.Verdicts(), ts); err != nil {
+		return err
+	}
+	if ts[0].Council != nil && !*force {
+		_, err := fmt.Fprintf(w, "%s already judged: %s (use -force to judge again)\n", t.ID, displayName(verdictText(c, ts[0].Council)))
+		return err
+	}
+	verdict, run, err := srv.Judge(ctx, src, t)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "%s: %s (run %s, %s)\n", t.ID, displayName(verdictText(c, verdict)), run.ID, run.Status)
+	return err
 }

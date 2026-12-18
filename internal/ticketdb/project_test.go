@@ -178,7 +178,7 @@ func TestApprovalLosesRaceWithLabel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if err := ticket.Approve(ctx, r, p, seen); !errors.Is(err, ticket.ErrChanged) {
+	if err := ticket.Approve(ctx, r, p, nil, seen, ticket.Decide(p, seen, true)); !errors.Is(err, ticket.ErrChanged) {
 		t.Fatal("approval won the race:", err)
 	}
 	if got, _ := s.Get(ctx, a.ID); slices.Contains(got.Labels, "approved") {

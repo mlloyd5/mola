@@ -5,6 +5,8 @@ package ticket
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -26,6 +28,38 @@ type Ticket struct {
 	Status      string
 	Assignee    string
 	Revision    string
+	// Council is the council's verdict: the fields it agreed on. It is nil
+	// until the council has judged this text (see Judge).
+	Council map[string]string
+}
+
+// Verdicts looks up a verdict by CouncilKey.
+type Verdicts func(ctx context.Context, key string) (verdict map[string]string, ok bool, err error)
+
+// CouncilKey names what the council judged: the ticket's text and the
+// council's own definition, not the revision, which approval, claims and
+// notes also move.
+func CouncilKey(p *config.Project, t Ticket) string {
+	c := p.Tickets.Council
+	b, _ := json.Marshal([]any{t.Title, t.Description, t.Acceptance, t.Type, t.Priority, c, p.Flows[c.Flow]})
+	return fmt.Sprintf("%s@%x", t.ID, sha256.Sum256(b))
+}
+
+func Judge(ctx context.Context, p *config.Project, verdicts Verdicts, ts []Ticket) error {
+	if p.Tickets.Council == nil || verdicts == nil {
+		return nil
+	}
+	for i := range ts {
+		v, ok, err := verdicts(ctx, CouncilKey(p, ts[i]))
+		if err != nil {
+			return err
+		}
+		ts[i].Council = nil
+		if ok {
+			ts[i].Council = v
+		}
+	}
+	return nil
 }
 
 // Source is where a project's tickets live. It carries only what routing, the
@@ -79,10 +113,14 @@ func (t Ticket) Event(id string, d Decision) event.Event {
 	if labels == nil {
 		labels = []string{}
 	}
+	council := map[string]any{}
+	for k, v := range t.Council {
+		council[k] = v
+	}
 	return event.Event{ID: id, Data: map[string]any{
 		"id": id, config.TicketField: t.ID, "title": t.Title,
 		"description": t.Description, "acceptance": t.Acceptance, "type": t.Type,
-		"priority": t.Priority, "labels": labels, "route": d.Rule,
+		"priority": t.Priority, "labels": labels, "route": d.Rule, "council": council,
 	}}
 }
 
@@ -92,6 +130,7 @@ const (
 	Unapproved = "unapproved" // needs the approval label
 	Waiting    = "waiting"    // assigned, blocked or deferred
 	Unrouted   = "unrouted"   // no rule matches
+	Triaging   = "triaging"   // a rule needs the council's verdict first
 )
 
 // Decision explains where a ticket goes. Flow is set whenever a rule matches,
@@ -111,13 +150,19 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 		d.Why = "no routes in mola.yaml"
 	}
 	for i, r := range p.Routes {
-		if r.Match.Check(t.Type, t.Labels, t.Priority) == "" {
+		miss := r.Match.Check(t.Type, t.Labels, t.Priority, t.Council)
+		if miss == config.CouncilPending {
+			// Later rules must not take a ticket this one may still claim.
+			d = Decision{State: Triaging, Rule: i + 1, Why: fmt.Sprintf("rule %d is %s", i+1, config.CouncilPending)}
+			break
+		}
+		if miss == "" {
 			d = Decision{State: Routed, Flow: r.Flow, Rule: i + 1, Why: fmt.Sprintf("rule %d: %s", i+1, r.Match)}
 			break
 		}
 	}
 	switch {
-	case d.State == Unrouted:
+	case d.State == Unrouted, d.State == Triaging:
 	case t.Status != "" && t.Status != "open":
 		d.State, d.Why = Waiting, "status is "+t.Status
 	case t.Assignee != "":
@@ -140,10 +185,17 @@ const ClaimPrefix = "mola:"
 // reads as they saw it. The event ID moves with every change, labels, type
 // and priority included, so an unchanged ticket still has the route the
 // operator saw, and the label is guarded by the revision read here.
-func Approve(ctx context.Context, src Source, p *config.Project, t Ticket) error {
+func Approve(ctx context.Context, src Source, p *config.Project, verdicts Verdicts, t Ticket, seen Decision) error {
 	now, err := unchanged(ctx, src, t)
 	if err != nil {
 		return err
+	}
+	ts := []Ticket{now}
+	if err := Judge(ctx, p, verdicts, ts); err != nil {
+		return err
+	}
+	if d := Decide(p, ts[0], true); d.Flow != seen.Flow || d.Rule != seen.Rule {
+		return fmt.Errorf("%s is now routed by %s; check it again", t.ID, d.Why)
 	}
 	return src.AddLabel(ctx, t.ID, p.Tickets.ApproveLabel, Guard{Revision: now.Revision})
 }
