@@ -1,6 +1,7 @@
 # Native ticket store (design sketch)
 
-Status: proposal. Nothing here is implemented yet.
+Status: proposal. Nothing here is implemented yet. Statements about today's
+behavior were checked against the code at `a77073b` and against `bd` 1.4.0.
 
 Mola reads and changes Beads tickets by running `bd` (`internal/ticket`). This
 sketch replaces that with tickets in SQLite, read and written by Mola itself,
@@ -8,8 +9,8 @@ and keeps Beads as an optional adapter while it is still useful.
 
 ## Why
 
-Mola works around several Beads behaviors today (see `PLAN.md`, Beads and
-Dashboard notes):
+Mola works around several Beads behaviors today (see `PLAN.md`, Beads, Routing
+and Dashboard notes):
 
 | Today with Beads | With a native store |
 |---|---|
@@ -38,14 +39,47 @@ table in `mola.db`:
   (`openState`); tickets must still be real.
 - It can be backed up, copied or exported on its own.
 
-Workers run in worktrees under the run directory, so they can't find the
-project by walking up from their working directory. Mola sets
-`MOLA_TICKETS=<absolute path to tickets.db>` for every worker, and
-`mola ticket` uses it before falling back to `-C <dir>`.
+Consequences to build for:
+
+- **Reading never creates anything.** `mola route`, the dashboard and
+  `mola ticket show|list|ready|search` treat a missing file as "no tickets"
+  (check with `os.Stat`, as `openDeliveries` does for `mola.db`). Tests
+  already assert that looking at a project leaves no `.mola`
+  (`beads_test.go:183`, `attention_test.go:165`). The first write creates the
+  file the way `store.Open` does: directory `0700`, file `0600` made before
+  SQLite opens it, one connection per process.
+- **The two files don't share a transaction.** The dashboard's "complete"
+  closes the ticket, then dismisses the run in `mola.db`, as it does with
+  Beads today. If the second step fails the ticket is closed and the run is
+  still listed.
+- **Deleting `mola.db` forgets what ran.** Seen events and per-ticket run
+  counts go with it, so every approved, ready ticket is new work again. A
+  ticket still claimed by a forgotten run shows as "in progress", and the
+  dashboard offers neither release nor complete; `mola ticket release <id>`
+  frees it.
+- **Tickets are per checkout.** `state_dir` is relative to the project
+  directory unless set otherwise, so a second checkout of the same repository
+  has its own, empty backlog (see open questions).
+
+A worker can't find the store from its working directory. Steps run in the
+project directory by default, but parallel branches run in worktrees under
+`<state_dir>/runs/<run>/worktrees/`, and an agent's `workdir` can be
+anywhere. A worktree holds its own copy of `mola.yaml`, and a
+relative `state_dir` resolves inside it, so `mola ticket` there would quietly
+open a new, empty store. A path to the database is not enough either: the
+command needs the project's `approve_label`, `prefix` and secret settings.
+
+So the engine sets `MOLA_PROJECT=<absolute project directory>` for every
+script and agent, next to `MOLA_RUN_ID` in `engine.env`. `mola ticket` uses
+`-C` if given, then `MOLA_PROJECT`, then `MOLA_DIR` or the current directory,
+and loads that project's `mola.yaml`. No other command reads `MOLA_PROJECT`.
+(The first sketch set `MOLA_TICKETS` to the database path; see open
+questions.)
 
 Optional: `mola ticket export` writes deterministic JSONL (one ticket per
-line, sorted by ID, events included) for committing or review. Git is a view,
-never the source of truth.
+line, sorted by ID, events included) for committing or review. Mola writes the
+file and never runs Git on it. Git is a view, never the source of truth. The
+file belongs outside `state_dir`, which Git normally ignores.
 
 ## Schema
 
@@ -56,8 +90,12 @@ of failing on upgrade. Checked against modernc v1.64.0: with eight goroutines
 claiming the same ticket at the same revision, exactly one wins.
 
 Times are RFC 3339 UTC strings (`2026-12-18T09:30:00Z`) so they compare as
-text. IDs are a project prefix plus a short random base-36 suffix
-(`mo-3f9k`), matching the existing `validID` pattern.
+text. Always format with the fixed layout `2006-01-02T15:04:05Z`; `mola.db`
+uses `time.RFC3339Nano`, which drops trailing zeros and does not sort as text.
+IDs are a project prefix plus a short random base-36 suffix (`mo-3f9k`),
+matching the existing `validID` pattern: four lowercase characters from
+`crypto/rand`, a new suffix on a primary-key conflict. The prefix must match
+`^[a-z][a-z0-9]*$`.
 
 ```sql
 CREATE TABLE IF NOT EXISTS tickets(
@@ -85,14 +123,14 @@ CREATE TABLE IF NOT EXISTS ticket_labels(
   PRIMARY KEY(ticket_id, label)
 ) WITHOUT ROWID;
 
--- blocks: ticket_id can't start until other_id is closed.
+-- waits_for: ticket_id can't start until other_id is closed.
 -- parent: ticket_id is part of other_id (an epic).
 -- discovered_from: ticket_id was found while working on other_id.
 -- related: informational only.
 CREATE TABLE IF NOT EXISTS ticket_links(
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
   other_id  TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-  kind      TEXT NOT NULL CHECK(kind IN ('blocks','parent','discovered_from','related')),
+  kind      TEXT NOT NULL CHECK(kind IN ('waits_for','parent','discovered_from','related')),
   PRIMARY KEY(ticket_id, other_id, kind),
   CHECK(ticket_id <> other_id)
 ) WITHOUT ROWID;
@@ -131,36 +169,73 @@ WHERE t.status = 'open' AND t.assignee = ''
   AND (t.defer_until IS NULL OR t.defer_until <= strftime('%Y-%m-%dT%H:%M:%SZ','now'))
   AND NOT EXISTS (
     SELECT 1 FROM ticket_links l JOIN tickets b ON b.id = l.other_id
-    WHERE l.ticket_id = t.id AND l.kind = 'blocks' AND b.status <> 'closed');
+    WHERE l.ticket_id = t.id AND l.kind = 'waits_for' AND b.status <> 'closed');
 ```
 
 `deferred` status means "not now, no date"; `defer_until` on an open ticket
 means "not before". Blocked is derived from links, not stored, so it can't go
 stale.
 
+Details the SQL leaves open:
+
+- **Schema version.** After creating the schema set `PRAGMA user_version = 1`.
+  A binary that finds a higher number refuses to open the file: a long-running
+  `serve` and a newer CLI can share it. Later changes are numbered steps
+  keyed on `user_version`, not more `IF NOT EXISTS`.
+- **Reads are single statements outside a transaction**, since every
+  transaction takes the write lock. They never block and are never blocked.
+- **A link belongs to `ticket_id`.** Adding or removing one increases that
+  ticket's revision and writes its event; `other_id` is not touched.
+- **Ready order** is `priority, created_at, id`. The view has no order; the
+  query adds it.
+- **No delete.** Tickets are closed, never deleted, so an ID and its
+  revisions are never reused. `ON DELETE CASCADE` only serves manual repair.
+- **Event `data`** holds what changed, enough to rebuild the ticket from its
+  events: `create` the initial fields, labels and links; `edit` the changed
+  fields with their new values; `label`/`unlabel` `{"label"}`; `link`/`unlink`
+  `{"kind","other"}`; `claim` `{"owner"}`; `release` `{"from"}`; `defer`
+  `{"until"}` or `{}`. Any kind may also carry `"note"`: the dashboard's
+  complete is one `close` event with the note "Operator accepted Mola run
+  <id>". Every note gets a `ticket_search` row with field `note`.
+- **Search rows.** An edit deletes and re-inserts the rows of the fields it
+  changed. Note rows are only added.
+
 ## Write rules
 
-All writes go through one function in a new package `internal/tickets`:
+All writes go through one function in a new package `internal/ticketdb`:
 
 ```go
 // change applies fn to ticket id inside BEGIN IMMEDIATE, provided the guard
 // holds. It increases the revision, sets updated_at, writes one event, and
-// refreshes the search rows. A failed guard returns ErrChanged and writes
-// nothing. Text is checked by the secret scanner before anything is written.
-func (s *Store) change(ctx context.Context, id string, g Guard, actor string,
-	kind string, fn func(tx *sql.Tx, t *Ticket) (data any, err error)) (Ticket, error)
+// refreshes the search rows. A failed guard returns ticket.ErrChanged and
+// writes nothing. Text is checked by the secret scanner before anything is
+// written.
+func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
+	kind string, text []string, fn func(tx *sql.Tx, t *Ticket) (data any, err error)) (Ticket, error)
 
-type Guard struct {
-	Revision int64   // 0: any
-	Status   *string // nil: any
-	Assignee *string // nil: any
-}
+// Actor is who writes. Run is MOLA_RUN_ID, or "" for the operator.
+type Actor struct{ Run string }
 ```
 
-The guard is checked by the `UPDATE ... WHERE id=? AND revision=? AND ...`
-itself, so two processes can't both pass it. `ErrChanged` maps to exit
-code 13, which `internal/ticket.run` already treats as "the ticket changed in
-the meantime; nothing was written".
+In order: scan `text` (every new title, description, acceptance, note, label
+and assignee) before taking the lock; begin; `UPDATE tickets SET revision =
+revision + 1, updated_at = ? WHERE id = ? AND <guard> RETURNING ...`; run
+`fn`; insert the event; refresh search; commit. The guard is part of the
+`UPDATE` itself, so two processes can't both pass it. No row back means
+`ticket.ErrChanged` if the ID exists and "no ticket <id>" otherwise. Creating
+a ticket is the same steps around an `INSERT`.
+
+`Guard` is defined once, in `internal/ticket` (see Go interface). Its
+revision is a string; one that isn't a number can't match a native ticket.
+
+Errors and what callers do with them:
+
+| Error | CLI exit | Meaning |
+|---|---|---|
+| `ticket.ErrChanged` | 13 | The guard failed; nothing was written. Read again before deciding. `internal/ticket.run` already maps `bd`'s exit 13 to this message. |
+| a secret was found | 1 | Names the kind and line like `mola scan`, never the value. Nothing was written. |
+| "the ticket store is busy" | 1 | The write lock wasn't free within 5 s (`SQLITE_BUSY`). Safe to retry as is. |
+| a rule refused it, or no such ticket | 1 | |
 
 Claiming is the important case:
 
@@ -172,21 +247,98 @@ WHERE id = :id AND revision = :rev
 ```
 
 Zero rows changed means someone else claimed it, it was edited, or a blocker
-reopened.
+reopened. Approval needs no separate check: removing the label would have
+changed the revision.
+
+Status only changes through these commands:
+
+| Command | Requires | Result |
+|---|---|---|
+| `claim` | ready, and the revision given | `in_progress`, assigned to `mola:<run-id>` |
+| `release` | `in_progress` | `open`, unassigned |
+| `close` | not closed; no open `parent` children unless forced | `closed`, `closed_at` set, assignee kept |
+| `reopen` | `closed` or `deferred` | `open`, unassigned, `closed_at` cleared |
+| `defer` | `open` | `deferred`; with `-until` it stays `open` and `defer_until` is set |
+
+A claim never expires. A worker that crashes keeps its ticket until the
+operator releases or completes it: from the failed run's row on the dashboard,
+or with `mola ticket release`. This matches today ("a failed worker retains
+ownership") and `PLAN.md`: an old heartbeat can't tell a crash from sleep.
 
 Other invariants:
 
-- Adding a `blocks` link refuses a cycle (recursive CTE over `ticket_links`).
+- Adding a `waits_for` link refuses a cycle. Adding "T waits for O" is a cycle
+  when T is reachable from O:
+
+  ```sql
+  WITH RECURSIVE up(id) AS (
+    SELECT :other
+    UNION
+    SELECT l.other_id FROM ticket_links l JOIN up ON l.ticket_id = up.id
+    WHERE l.kind = 'waits_for')
+  SELECT EXISTS(SELECT 1 FROM up WHERE id = :ticket);
+  ```
 - Closing a ticket that has open `parent` children is refused unless forced by
   the operator.
-- Events are never updated or deleted, except by deleting the ticket.
-- Writers made by an agent (`MOLA_RUN_ID` set) can't add or remove the
-  project's `approve_label`, can't close tickets, and can only release or note
-  tickets claimed by their own run. This prevents accidents; it is not a
-  security boundary, since an agent can open the file directly.
-- Tickets created by an agent get a `discovered_from` link to the ticket its
-  run claimed and are never approved. Routing ignores them until an operator
-  approves them, so agents can file follow-ups without starting work.
+- Events are never updated or deleted.
+
+### What a run may write
+
+A process started by a run has `MOLA_RUN_ID`: the engine sets it for every
+shell, score and agent step. It writes as `mola:<run-id>`. Everything else is
+the `operator`: a terminal, the dashboard, and also an agent the operator
+started by hand.
+
+A run may only:
+
+- claim one ticket, then note and release the ticket assigned to it;
+- create tickets, never with the project's `approve_label`. Without `-from`,
+  the new ticket gets a `discovered_from` link to the run's claimed ticket;
+- add `waits_for`, `related` or `discovered_from` links whose `ticket_id` is its
+  claimed ticket or a ticket it created.
+
+Everything else is refused for a run: editing fields or labels, approving,
+closing, reopening, deferring, unlinking, and any write to another ticket. So
+a run only ever changes the revision of its own ticket and of tickets it
+created. It can't start, stop or re-route other work, and it can't change
+text the operator approved. New tickets wait for approval like any other, so
+agents can file follow-ups without starting work.
+
+The rules live in `internal/ticketdb` and take the `Actor`, so every entry
+point gets them. They prevent accidents; they are not a security boundary. An
+agent can unset the variable or open the file directly.
+
+## What starts a run
+
+The ticket trigger offers a ticket when it is ready, approved and routed to
+the flow. The inbox runs each `(flow, event ID)` once (`store.Enqueue`). With
+`<id>@<revision>`, every change is a new event ID:
+
+- **A claimed ticket isn't ready**, so the claim, notes and links written
+  during a run start nothing.
+- **Any change to an unclaimed, approved, ready ticket is new work.** A
+  queued older revision is dropped just before it would run
+  (`trigger.Tickets.Current`: "edited since it was queued") and the new one
+  is queued. If the older revision already ran, the ticket runs again. Ticket
+  flows therefore still need `limits.objective_fields: [issue]`
+  (`config.validateRoutes`), and should still claim in their first step.
+- **New compared with Beads: label and link changes count.** `bd label
+  add|remove` and `bd dep add` change neither `revision` nor `updated_at`
+  (checked on 1.4.0), so today a queued ticket runs with its current labels
+  (`TestQueuedTicketRunsWithCurrentLabels`) and re-approval is not a new
+  event. Natively, a label change drops and re-queues the ticket, and holding
+  then approving a ticket that already ran unclaimed runs it once more.
+- **Readiness can change at the same revision**: a blocker closes or reopens,
+  or `defer_until` passes. The same event ID becomes eligible, or is dropped
+  while queued. A dropped delivery is forgotten (`store.Release` with `drop`),
+  so it is offered again later. Nothing changes here.
+- **A revision must never repeat for an ID**, or the new version is skipped
+  as already seen. There is no delete, and import refuses IDs that exist.
+  Restoring an older `tickets.db` beside a newer `mola.db` breaks this (see
+  open questions).
+
+`Current` still copies the revision into the event (`.revision`, a decimal
+string as today), and the flow's claim passes it back as `-rev`.
 
 ## Go interface
 
@@ -195,8 +347,11 @@ actions, and gets its data from a `Source`:
 
 ```go
 type Source interface {
+	// List returns tickets in any of the given statuses. A status the source
+	// doesn't have (native has no "blocked") matches nothing.
 	List(ctx context.Context, statuses ...string) ([]Ticket, error)
 	Ready(ctx context.Context) ([]Ticket, error)
+	// Show always sets Revision. List and Ready may leave it empty (Beads).
 	Show(ctx context.Context, id string) (Ticket, error)
 
 	AddLabel(ctx context.Context, id, label string, g Guard) error
@@ -207,15 +362,41 @@ type Source interface {
 	// "<id>@<revision>". Beads: today's field hash.
 	EventID(t Ticket) string
 	// GuardsLabels reports whether a label change moves the revision.
-	// When false, Approve keeps today's recheck and its documented race.
+	// When false, Approve keeps today's recheck and its documented race,
+	// and AddLabel and RemoveLabel refuse a guard that isn't empty.
 	GuardsLabels() bool
+	// Close releases the native database handle. Beads: nothing to do.
+	Close() error
 }
+
+type Guard struct {
+	Revision string  // "": any. Beads revisions are opaque signed hashes.
+	Status   *string // nil: any
+	Assignee *string // nil: any; a pointer to "" means unassigned
+}
+
+// Change is what the operator actions need, not a general edit.
+type Change struct {
+	Status   *string
+	Assignee *string
+	Note     string // appended; "" for none
+}
+
+var ErrChanged = errors.New("the ticket changed in the meantime; nothing was written")
 ```
+
+`Source` carries only what routing, the trigger and the dashboard use. The
+CLI calls `internal/ticketdb` directly for everything else.
 
 `Ticket.EventID()` and the package functions `List`, `Ready`, `Show`,
 `Approve`, `Hold`, `Release`, `Complete` become methods or take a `Source`.
 Callers today are `internal/trigger/ticket.go`, `cmd/mola/route.go` and
-`cmd/mola/attention.go`.
+`cmd/mola/attention.go`; `cmd/mola/fleet.go` only uses `ClaimPrefix` and the
+state names.
+
+`internal/ticketdb` imports `internal/ticket` for `Ticket`, `Guard`, `Change`
+and `ErrChanged`, never the reverse. The function that picks a source for a
+project therefore ends up in `internal/ticketdb` (phase 4).
 
 Configured per project in `mola.yaml`:
 
@@ -228,27 +409,58 @@ tickets:
 
 Default `native` for new projects. A project with `.beads/` and no `source`
 setting fails validation with a message asking which to use, rather than
-silently switching.
+silently switching. (`bd` also finds a `.beads/` in a parent directory, which
+this check misses; see open questions.) A project has one source at a time:
+no dual writes and no sync between them.
 
 ## CLI
 
-`mola ticket <command>`; `--json` on every read; exit 13 on a failed guard.
+`mola ticket <command>`; `-json` on every read; exit 13 on a failed guard.
 
 | Command | Who | What |
 |---|---|---|
-| `new <title> [-type -p -d -acceptance -label ... -blocks ID -from ID]` | anyone | Create. Prints the ID. `-from` adds `discovered_from`. |
+| `new <title> [-type -p -d -acceptance -label ... -blocked-by ID -blocks ID -from ID]` | anyone | Create. Prints the ID. `-from` adds `discovered_from`. |
 | `show <id>` | anyone | Ticket, labels, links, last notes, revision. |
 | `list [-status ... -label ... -type ...]` | anyone | |
-| `ready` | anyone | Same rows the scheduler sees. |
+| `ready` | anyone | Unblocked, unassigned tickets, approved or not. `mola route` shows what will actually run. |
 | `search <query>` | anyone | FTS5 with bm25 ranking over text and notes. |
 | `context <id>` | agents | Compact prompt-ready summary: the ticket, open blockers, parent, recent notes, and the top related search hits. |
-| `claim <id> -rev N` | flow step | Guarded claim as `mola:$MOLA_RUN_ID`. |
+| `claim [<id> -rev N]` | flow step | Guarded claim as `mola:$MOLA_RUN_ID`. With no arguments, takes `.issue` and `.revision` from `$MOLA_EVENT_FILE`. Prints the new revision. |
 | `note <id> <text>` | claim owner, operator | Append to memory. |
-| `edit`, `label`, `link`, `unlink`, `defer` | operator; agents for unprotected fields | |
-| `release <id>`, `close <id>` | operator via dashboard; `release` also by claim owner | |
+| `link <id> -blocked-by\|-blocks\|-related\|-from <other>` | operator; a run from its own tickets | |
+| `edit`, `label`, `unlink`, `defer`, `reopen` | operator | |
+| `release <id>` | operator; claim owner | |
+| `close <id> [-force] [-note text]` | operator | |
+| `close -filed-by <run-id> [-note text]` | operator | Closes every open ticket that run created and that no one has claimed. Lists them first and asks unless `-yes`. |
 | `export`, `import` | operator | JSONL; `import -from-beads` for migration. |
 
-The Beads example's `scripts/beads.sh` becomes three `mola ticket` calls.
+Conventions:
+
+- Flags use one dash and follow the leading ID or title, as `mola run <flow>
+  -set k=v` already allows.
+- `-blocked-by X` on ticket T stores `(T, X, 'waits_for')`: T waits for X.
+  `-blocks X` stores `(X, T, 'waits_for')` and so changes X.
+- A text argument of `-` reads stdin, which keeps ticket text out of shell
+  source.
+- `search` quotes each word before `MATCH`. Raw FTS5 syntax fails on ordinary
+  input: `mo-3f9k` is "no such column: 3f9k". Quoted words are still stemmed.
+- `-json` uses the event's field names (`type`, `acceptance`, `labels`,
+  `revision` as a string), not Beads' (`issue_type`, `acceptance_criteria`).
+  Plain output escapes control characters like `displayName`.
+- `context` is bounded: the five latest notes, five related tickets (the
+  title's words, any of them, by bm25, the ticket itself left out), and a cap
+  of about 8 KB with a truncation mark.
+- `ticket` is dispatched before `openState`, like `route`, so it never opens
+  or creates `mola.db`. `main` exits 13 when the error is `ticket.ErrChanged`,
+  checked before the redaction wrapper replaces the error.
+- In a project whose source is Beads, only `import -from-beads` works. The
+  other commands fail and say to use `bd`, so nothing is written to a store
+  that routing doesn't read.
+
+The Beads example's `scripts/beads.sh` becomes two `mola ticket` calls, claim
+and note. Its `resolve` flow has no native form, because a run can't close a
+ticket or release another run's: use the dashboard, or `mola ticket release`
+and `close` from a terminal.
 
 ## Memory
 
@@ -258,31 +470,193 @@ The Beads example's `scripts/beads.sh` becomes three `mola ticket` calls.
 - `discovered_from` links keep the trail from a run to what it found.
 - `mola ticket context` gives an agent the slice it needs at the start of a
   step without reading the whole backlog.
+- Ticket text and notes in a prompt are data, not instructions, as `README.md`
+  already says of `.Event` fields. Earlier agents wrote some of them.
 - No embeddings for now. Keyword search plus labels and links covers what
   Beads offers. If semantic search is needed later, store vectors in a plain
   `BLOB` column and compare in Go; that stays pure Go for a few thousand
   tickets. Loadable extensions such as sqlite-vec would need cgo.
 
+## Moving a project from Beads
+
+`bd export` (1.4.0) writes one JSON object per ticket with `labels`,
+`dependencies` (`issue_id`, `depends_on_id`, `type`), `comments` and `notes`,
+which is everything import needs.
+
+1. Stop `serve`. Save `mola route -json` for comparison.
+2. `mola ticket import -from-beads` runs `bd export` in the project and writes
+   `tickets.db` in one transaction. It refuses a store that already has
+   tickets. It keeps IDs (per-ticket run limits are keyed on `issue`), labels
+   including approval, status, assignee (so `mola:<run-id>` claims still find
+   their runs) and timestamps. A dependency becomes `(issue_id, depends_on_id,
+   kind)`. `notes` becomes one note event and each comment another, so a
+   ticket's revision is its number of events. Text is scanned like any write;
+   a finding stops the import and names the ticket and field. Statuses, types
+   and dependency kinds the schema lacks are mapped as listed under
+   Decisions.
+3. Set `tickets.source: native` and compare `mola route` with the saved copy.
+   Destinations should match.
+4. Replace the flows' `bd` calls with `mola ticket claim` and `note`.
+5. Start `serve`. Event IDs change form, so deliveries queued under Beads are
+   dropped as edited and queued again, and each approved, ready, unclaimed
+   ticket is new work once, within its run limit. Hold what shouldn't run
+   before this step.
+
+Going back is setting `source: beads`. Beads is untouched by the import, and
+nothing written natively since is copied to it.
+
 ## Phases
 
 1. Add `Source`, move the `bd` code behind it unchanged. No behavior change.
-2. `internal/tickets`: schema, `change`, ready view, claim, search, tests
-   including two concurrent claimers (like `TestBeadsClaim`), cycle refusal
-   and secret refusal.
-3. `mola ticket` CLI and `MOLA_TICKETS` for workers.
-4. Wire `source:` into routing, the ticket trigger and the dashboard. Drop the
-   30 s shared reading and the label race for native projects.
+   Detailed below.
+2. `internal/ticketdb`: schema, `change`, ready view, claim, search, the rules
+   for runs.
+3. `mola ticket` CLI, `tickets.prefix`, and `MOLA_PROJECT` for workers. Until
+   phase 4 there is no `source` setting, so the CLI works in any project.
+4. Add `tickets.source` and wire it into routing, the ticket trigger and the
+   dashboard. Drop the 30 s shared reading and the label race for native
+   projects; Beads projects keep both.
 5. Agent skill and a `examples/tickets` project; keep `examples/beads`.
+   Update `PLAN.md` ("Don't synthesize follow-ups yet") and `README.md`
+   (routing, environment variables, roadmap).
 6. `export`/`import`, including from Beads.
 7. Decide whether to keep the Beads adapter, based on use.
+
+### Phase 1 in detail
+
+`internal/ticket` has no tests of its own today, so pin behavior first, then
+move code.
+
+Files:
+
+- `internal/ticket/ticket.go` keeps `Ticket`, the states, `Decision`,
+  `Decide`, `ClaimPrefix`, `validID`, and gains `Source`, `Guard`, `Change`,
+  `ErrChanged` and `For`.
+- `internal/ticket/beads.go` (new) holds `type Beads struct{ Dir string }`
+  with the `bd` code.
+
+| Today | After |
+|---|---|
+| `List(ctx, dir, statuses...)`, `Ready(ctx, dir)`, `Show(ctx, dir, id)` | Methods on `Beads` with the same arguments to `bd`. `Show` keeps the `validID` check and the "no revision" error. |
+| `run`, `bd` | Unexported methods on `Beads`. Exit 13 returns `ErrChanged`, whose text is today's message. The 20 s timeout stays. |
+| `Ticket.EventID()` | `Beads.EventID(t)`, byte for byte. |
+| `Ticket.Event(d)` | `Ticket.Event(id string, d Decision)`; callers pass `src.EventID(t)`. |
+| `Approve(ctx, p, t, seen)` | `Approve(ctx, src, p, t, seen)`: `Show`, the same three comparisons, `Decide`, then `src.AddLabel(ctx, t.ID, label, g)`. `g` is empty unless `src.GuardsLabels()`, when it is `Guard{Revision: now.Revision}`. |
+| `Hold(ctx, dir, label, id)` | `Hold(ctx, src, label, id)`: `RemoveLabel` with an empty guard. |
+| `Release(ctx, dir, t)` | `Release(ctx, src, t)`: `Update` with `Guard{Status: &t.Status, Assignee: &t.Assignee}` and `Change{Status: "open", Assignee: ""}` (as pointers). |
+| `Complete(ctx, dir, t, runID)` | `Complete(ctx, src, t, runID)`: `Show`, the same comparisons, then `Update` with `Guard{now.Revision, &t.Status, &t.Assignee}` and `Change{Status: "closed", Note: "Operator accepted Mola run " + runID}`. |
+| (new) | `For(p *config.Project) (Source, error)` returns `Beads{Dir: p.Dir}`. Phase 4 moves it to the native package, and its callers change one import. |
+
+`Beads.Update` writes its flags in one fixed order, which reproduces both of
+today's commands: `update <id> [--if-revision R] [--if-assignee A]
+[--if-status S] [--status S] [--assignee A] [--append-notes N]`. A guard
+pointer to `""` still writes its flag (`--if-assignee ""`).
+`Beads.GuardsLabels()` is false, and `AddLabel`/`RemoveLabel` return an error
+for a non-empty guard instead of dropping it.
+
+Call sites:
+
+- `internal/trigger/ticket.go`: `Tickets` gains `Source ticket.Source`, set by
+  `trigger.For` from `ticket.For(p)`. `Poll` and `Current` call
+  `t.Source.Ready`, `t.Source.Show` and `t.Source.EventID`. The poller keeps
+  its source for the life of the process.
+- `cmd/mola/route.go`: `ticketRows` and `explainRoute` open a source with
+  `ticket.For(p)` and close it when done. `routeRow` gains the event ID,
+  filled where the row is made; `addDeliveries` uses it instead of
+  `r.t.EventID()`.
+- `cmd/mola/attention.go`: each action in `snapshot.ticket` opens a source
+  when it runs, calls the action with it, and closes it.
+- `cmd/mola/beads_test.go`: the direct calls to `Approve`, `Hold`, `Release`
+  and `Complete` take a source.
+
+Tests that show nothing changed:
+
+- First, alone: a golden test of today's `EventID`. For `{ID: "x-1",
+  UpdatedAt: "day 1", Title: "T", Type: "bug", Priority: 1}` it is
+  `x-1@73384cd4bf30c686`. A different value after the move would re-run every
+  ticket already seen.
+- These pass before and after with no change to their assertions:
+  `internal/server/ticket_test.go` (queueing, recheck, drop, outage, against
+  a stub `bd`) and `cmd/mola/attention_test.go` (the stub records each write's
+  arguments: `label|add|w-1|approved|`, `label|remove|…`, and both `update|…`
+  lines).
+- `MOLA_TEST_BEADS=1 go test ./cmd/mola -run TestBeads -count=1` with `bd`
+  1.4.0, before and after.
+- New, in `internal/ticket`, with a stub `bd` that records its arguments:
+  `list --status a,b --limit 0 --json`, `ready --unassigned --limit 0 --json`,
+  `show --json <id>`; exit 13 is `ErrChanged`; another failure reports the
+  first line of stderr; empty output is no tickets; an invalid ID in the
+  output is refused; `Show` with an invalid ID doesn't run `bd`; `Show`
+  without a revision fails; a guarded label change is refused.
+- New, against an in-memory fake `Source`: `Approve` refuses changed text,
+  status, assignee or route and writes nothing; `Complete` refuses a changed
+  event ID; `Release` passes both guards; `Hold` is unguarded. Phase 4 runs
+  the same tests against the native source.
+- `go vet ./...` and `go test -race ./...`. Afterwards `"bd"` is named only in
+  `internal/ticket/beads.go` and test stubs.
+
+### Tests for later phases
+
+- **2.** An empty file gets the schema and opening it again changes nothing;
+  a higher `user_version` is refused. Several connections claim one ticket at
+  one revision and one wins (like `TestBeadsClaim`); a claim is refused when
+  the ticket is blocked, deferred, assigned or at another revision. Every
+  change adds one to the revision and writes one event; a failed guard leaves
+  the ticket, events and search rows as they were. A secret in a title, note
+  or label is refused, stores nothing, and the error doesn't repeat it. Cycle
+  and self-link refused; close with open children refused, then forced.
+  Search stems, survives `mo-3f9k` and quotes in the query, and follows
+  edits. Each write a run may not make is refused, and each it may make
+  works.
+- **3.** `new "title" -type bug` parses; `-` reads stdin; exit 13 on a failed
+  guard and 1 otherwise. The engine's environment has `MOLA_PROJECT`. Run from
+  a worktree with its own `mola.yaml`, the command uses the scheduler's store.
+  No command creates `mola.db`, and reads create no `tickets.db`.
+- **4.** The cases in `internal/server/ticket_test.go` against the native
+  source, plus: a label change re-queues, and an approval races a label change
+  and loses. `source` validation. `mola route` and the dashboard create
+  nothing in a project with no state. The dashboard reads a native project on
+  each refresh and a Beads project every 30 s.
+- **5.** The `examples/tickets` project from approval to completion, like
+  `TestBeadsRouting` but with no external program, so it runs by default.
+- **6.** Export twice gives identical bytes. Export then import into an empty
+  store gives an equal store. Import refuses an ID that exists. From Beads,
+  behind `MOLA_TEST_BEADS=1`: statuses, dependencies, notes and comments
+  arrive, and a secret in Beads text stops the import.
+
+## Decisions
+
+Agreed with the owner on 2026-12-18:
+
+- Agents only add notes to the ticket they claimed; they don't edit its
+  description or acceptance. After a release the approval would otherwise
+  cover text the operator never read.
+- Workers find the project through a new `MOLA_PROJECT`, read only by
+  `mola ticket`, not through `MOLA_DIR` or a database path.
+- A label change, including holding then re-approving, counts as new work.
+  It follows from "every change increases the revision"; a second counter for
+  text only would bring the label race back.
+- Restoring an older `tickets.db` beside a newer `mola.db` reuses revisions,
+  so a later edit can be skipped as already seen (`mola route` shows it as
+  `done (flow)`). Documented, not fixed.
+- Tickets are per `state_dir`. No shared `tickets.path` yet.
+- `tickets.source` is required whenever a project has `routes`.
+- Import from Beads: `blocked` becomes `deferred`, `blocks` becomes
+  `waits_for`, `parent-child` becomes `parent`, `discovered-from` becomes `discovered_from`, other dependency
+  types become `related`, and an unknown ticket type stops the import unless
+  `-default-type task` is given.
+- The default ID prefix is `t`.
+- The new package is `internal/ticketdb`, not `internal/tickets`.
+- No limit on how many tickets a run files. New tickets can't start work
+  until approved, so the risk is clutter, not runs. Instead the operator can
+  close everything a run filed in one action (`close -filed-by <run-id>`,
+  also on the dashboard), found by `created_by`.
+- The stored link kind is `waits_for`: `(T, X, 'waits_for')` means T waits
+  for X. The CLI keeps `-blocked-by` and `-blocks`.
 
 ## Open questions
 
 - Does any project need tickets shared across machines? If so, JSONL export
   in Git is the first answer, before Dolt or SQLite changesets.
-- Should agents be allowed to edit description and acceptance of the ticket
-  they claimed, or only add notes? Editing changes the revision and so the
-  event, which counts as new work for routing.
-- Migration from Beads: which `bd` commands give dependencies and notes in
-  JSON for 1.4.0. Needs checking against the installed version.
-- Is `epic` worth keeping, or are `parent` links enough?
+- Is `epic` worth keeping, or are `parent` links enough? A ticket with open
+  children is still ready and can be routed like any other.
