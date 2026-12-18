@@ -268,7 +268,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	}
 	if state == workUnapproved {
 		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?", run: func(ctx context.Context) (string, error) {
-			return "Approved " + t.ID, ticket.Approve(ctx, eng.Project, t, seen)
+			return "Approved " + t.ID, ticket.Approve(ctx, eng.Project, eng.Store.Verdict, t, seen)
 		}})
 	}
 	if state != workRunning && slices.Contains(t.Labels, label) {

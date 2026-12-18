@@ -465,7 +465,7 @@ func (p *Project) validateFlow(fl *Flow) error {
 		return fmt.Errorf("trigger: every must not be negative")
 	}
 	switch fl.Trigger.Type {
-	case "manual", TriggerTicket:
+	case "manual", TriggerTicket, TriggerCouncil:
 	case "cron":
 		if fl.Trigger.Schedule == "" {
 			return fmt.Errorf("trigger: cron needs schedule")

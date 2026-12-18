@@ -243,7 +243,7 @@ func TestBeadsRouting(t *testing.T) {
 		t.Fatal("missing", id)
 		return routeRow{}
 	}
-	approve := func(r routeRow) error { return ticket.Approve(t.Context(), proj, r.t, r.Decision) }
+	approve := func(r routeRow) error { return ticket.Approve(t.Context(), proj, nil, r.t, r.Decision) }
 	seen := find(draft, workUnapproved)
 	sh("bd", "label", "add", draft, "urgent")
 	if err := approve(seen); err == nil || !strings.Contains(err.Error(), "now routed") {
