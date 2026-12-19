@@ -28,6 +28,7 @@ import (
 	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/trigger"
 )
 
@@ -196,7 +197,14 @@ func run(args []string) (result error) {
 		if err != nil {
 			return err
 		}
-		p, err := trigger.For(proj, fl)
+		var src ticket.Source
+		if fl.Trigger.Type == config.TriggerTicket {
+			if src, err = ticket.For(proj); err != nil {
+				return err
+			}
+			defer src.Close()
+		}
+		p, err := trigger.For(proj, fl, src)
 		if err != nil {
 			return err
 		}

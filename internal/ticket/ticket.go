@@ -29,7 +29,8 @@ type Ticket struct {
 }
 
 // Source is where a project's tickets live. It carries only what routing, the
-// ticket trigger and the dashboard need.
+// ticket trigger and the dashboard need. The server shares one source between
+// its ticket flows, so it must be safe for concurrent use.
 type Source interface {
 	// List returns tickets in any of the given statuses. A status the source
 	// doesn't have matches nothing.
@@ -37,7 +38,7 @@ type Source interface {
 	// Ready lists unassigned tickets with no open blockers.
 	Ready(ctx context.Context) ([]Ticket, error)
 	// Show returns one ticket and always sets its Revision. List and Ready
-	// may leave it empty.
+	// may leave it empty only if EventID doesn't use it.
 	Show(ctx context.Context, id string) (Ticket, error)
 
 	AddLabel(ctx context.Context, id, label string, g Guard) error
@@ -46,7 +47,8 @@ type Source interface {
 
 	// EventID identifies one version of t in the inbox. It must stay the
 	// same for an unchanged ticket across releases, or every ticket already
-	// seen runs again.
+	// seen runs again. It is called with tickets from List and Ready as well
+	// as Show, so it may only use fields all three set.
 	EventID(t Ticket) string
 	// GuardsLabels reports whether a label change moves the revision. When
 	// false, Approve rechecks the ticket and a short race remains, and
@@ -66,7 +68,9 @@ type Guard struct {
 
 func (g Guard) empty() bool { return g.Revision == "" && g.Status == nil && g.Assignee == nil }
 
-// Change is what the operator's decisions need, not a general edit.
+// Change is what the operator's decisions need, not a general edit: Release
+// sets Status open and Assignee "", and Complete sets Status closed with a
+// Note. A source may refuse any other combination.
 type Change struct {
 	Status   *string // nil: unchanged
 	Assignee *string // nil: unchanged; a pointer to "" unassigns
@@ -76,7 +80,8 @@ type Change struct {
 // ErrChanged reports that a guarded write found the ticket changed.
 var ErrChanged = errors.New("the ticket changed in the meantime; nothing was written")
 
-// For returns the source of p's tickets. The caller closes it.
+// For returns the source of p's tickets. The caller closes it after its last
+// use.
 func For(p *config.Project) (Source, error) {
 	return Beads{Dir: p.Dir}, nil
 }
