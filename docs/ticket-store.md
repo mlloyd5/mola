@@ -1,7 +1,8 @@
 # Native ticket store (design sketch)
 
-Status: phases 1 to 4 are implemented (`internal/ticket`,
-`internal/ticketdb`, `mola ticket`, `tickets.source`); the rest is a proposal. Statements about today's
+Status: phases 1 to 5 are implemented (`internal/ticket`,
+`internal/ticketdb`, `mola ticket`, `tickets.source`, `examples/tickets` and
+the agent skill); export and import (phase 6) and phase 7 are proposals. Statements about today's
 behavior were checked against the code at `a77073b` and against `bd` 1.4.0.
 
 Mola reads and changes Beads tickets by running `bd` (`internal/ticket`). This
@@ -546,10 +547,10 @@ Conventions:
   other commands fail and say to use `bd`, so nothing is written to a store
   that routing doesn't read.
 
-The Beads example's `scripts/beads.sh` becomes two `mola ticket` calls, claim
-and note. Its `resolve` flow has no native form, because a run can't close a
-ticket or release another run's: use the dashboard, or `mola ticket release`
-and `close` from a terminal.
+`examples/tickets` is the Beads example with `scripts/beads.sh` replaced by
+two `mola ticket` calls, claim and note. Its `resolve` flow has no native
+form, because a run can't close a ticket or release another run's: use the
+dashboard, or `mola ticket release` and `close` from a terminal.
 
 ## Memory
 
@@ -717,6 +718,26 @@ Tests that show nothing changed:
   run <id> filed". Once the run is completed or released its row is gone, so
   the `c` and `r` questions say how many filed tickets will stay open; use
   `mola ticket close -filed-by` then.
+
+### Phase 5 as built
+
+- The skill stays at `docs/skills/mola-tickets/SKILL.md`, next to this
+  design, rather than in a harness's own directory such as
+  `.claude/skills/`: Mola runs several harnesses, and each looks in its own
+  place. `README.md` says to copy the directory there, and the example flows'
+  prompts point at it. Every command in it was run against a scratch
+  project, as the operator and as a run (`MOLA_RUN_ID`, `MOLA_EVENT_FILE` and
+  `MOLA_PROJECT` set, from another directory, through `$MOLA_BIN`).
+- `examples/tickets` uses neither `bd` nor `jq`. `claim` takes the ticket from
+  the event file; `note` has no such form, so the note step passes the ID as
+  `{{ quote .Event.issue }}`. The ID is one the store generated, and `quote`
+  makes it a single shell word either way. The skill still shows `jq` for an
+  agent that wants the ID from the event file; the prompt also names it.
+- The example sets `prefix: demo`, so its IDs can't be mistaken for a real
+  project's.
+- `TestTicketsExample` in `cmd/mola` covers the test listed for phase 5. The
+  flows' `"$MOLA_BIN"` is the test binary, which runs `main` when
+  `MOLA_TEST_MAIN=1`.
 
 ### Tests for later phases
 
