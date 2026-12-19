@@ -33,7 +33,8 @@ type Ticket struct {
 // its ticket flows, so it must be safe for concurrent use.
 type Source interface {
 	// List returns tickets in any of the given statuses. A status the source
-	// doesn't have matches nothing.
+	// doesn't have matches nothing. With no statuses the native store returns
+	// every ticket; Beads is passed an empty --status and may not.
 	List(ctx context.Context, statuses ...string) ([]Ticket, error)
 	// Ready lists unassigned tickets with no open blockers.
 	Ready(ctx context.Context) ([]Ticket, error)

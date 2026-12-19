@@ -26,9 +26,20 @@ import (
 // was written by a newer Mola and is refused rather than misread.
 const schemaVersion = 1
 
-// _txlock=immediate makes every transaction take the write lock up front, so
-// concurrent writers wait for each other instead of failing on upgrade.
-const pragmas = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
+// busyTimeout is how long a write waits for another writer's lock before
+// ErrBusy. Tests shorten it.
+var busyTimeout = 5 * time.Second
+
+// dsn is the SQLite URI for path. _txlock=immediate makes every transaction
+// take the write lock up front, so concurrent writers wait for each other
+// instead of failing on upgrade. mode=rw keeps SQLite from creating the file:
+// createFile does that with the right permissions. SQLite decodes %XX in a URI's path and ends
+// it at ? or #, so those three are escaped.
+func dsn(path string) string {
+	path = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+	return fmt.Sprintf("file:%s?mode=rw&_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate",
+		path, busyTimeout.Milliseconds())
+}
 
 const schema = `
 CREATE TABLE IF NOT EXISTS tickets(
@@ -68,6 +79,8 @@ CREATE TABLE IF NOT EXISTS ticket_links(
   CHECK(ticket_id <> other_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ticket_links_other ON ticket_links(other_id, kind);
+-- A run's claimed ticket, looked up when it files one.
+CREATE INDEX IF NOT EXISTS tickets_claimed ON tickets(assignee) WHERE status = 'in_progress';
 
 CREATE TABLE IF NOT EXISTS ticket_events(
   seq       INTEGER PRIMARY KEY,
@@ -81,6 +94,8 @@ CREATE TABLE IF NOT EXISTS ticket_events(
   data      TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(data)),
   UNIQUE(ticket_id, revision)
 );
+-- Whether a run has ever claimed, checked on every claim.
+CREATE INDEX IF NOT EXISTS ticket_events_claims ON ticket_events(actor) WHERE kind = 'claim';
 
 -- Maintained by the Go write path, not triggers, so a rejected write never
 -- leaves index rows behind.
@@ -188,9 +203,19 @@ var ErrBusy = errors.New("the ticket store is busy")
 
 var validPrefix = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 
-// Open opens the store at path, creating it if needed. Callers that only read
-// check that the file exists first, so looking never creates anything.
+// Open opens the store at path, creating it if needed.
 func Open(path string, o Options) (*Store, error) {
+	return open(path, o, true)
+}
+
+// OpenExisting opens the store at path and returns an error satisfying
+// errors.Is(err, fs.ErrNotExist) when there is none, so looking never
+// creates anything.
+func OpenExisting(path string, o Options) (*Store, error) {
+	return open(path, o, false)
+}
+
+func open(path string, o Options, create bool) (*Store, error) {
 	if o.Prefix == "" {
 		o.Prefix = "t"
 	}
@@ -203,24 +228,28 @@ func Open(path string, o Options) (*Store, error) {
 	if o.Secrets == nil {
 		o.Secrets = secret.New(os.Environ(), nil)
 	}
-	if err := create(path); err != nil {
+	if create {
+		if err := createFile(path); err != nil {
+			return nil, err
+		}
+	} else if _, err := os.Stat(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?"+pragmas)
+	db, err := sql.Open("sqlite", dsn(path))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if err := migrate(db); err != nil {
+	if err := migrateRetry(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &Store{db: db, prefix: o.Prefix, approveLabel: o.ApproveLabel, secrets: o.Secrets}, nil
 }
 
-// create makes the file before SQLite does, which would make it 0666 minus
-// the umask.
-func create(path string) error {
+// createFile makes the file before SQLite does, which would make it 0666
+// minus the umask.
+func createFile(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -232,6 +261,20 @@ func create(path string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// migrateRetry retries migrate while it is busy, for up to the busy timeout.
+// Several processes opening a new file at once can find it locked while one
+// of them switches it to WAL, and SQLite fails that without waiting.
+func migrateRetry(db *sql.DB) error {
+	deadline := time.Now().Add(busyTimeout)
+	for {
+		err := migrate(db)
+		if !errors.Is(err, ErrBusy) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // migrate creates the schema in an empty file. A current file is left alone
@@ -249,6 +292,15 @@ func migrate(db *sql.DB) error {
 	v, err := version(tx)
 	if err != nil || v == schemaVersion {
 		return err
+	}
+	// Version 0 with tables is some other database; IF NOT EXISTS would keep
+	// its tables and the first write would fail.
+	var tables int
+	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&tables); err != nil {
+		return err
+	}
+	if tables > 0 {
+		return errors.New("tickets.db already has tables but no ticket schema version; it isn't a ticket store")
 	}
 	if _, err := tx.Exec(schema); err != nil {
 		return fmt.Errorf("create ticket schema: %w", err)
@@ -316,12 +368,26 @@ func scanTicket(row interface{ Scan(...any) error }) (Ticket, error) {
 	return t, json.Unmarshal([]byte(links), &t.Links)
 }
 
-func get(ctx context.Context, q querier, id string) (Ticket, error) {
+func (s *Store) get(ctx context.Context, q querier, id string) (Ticket, error) {
 	t, err := scanTicket(q.QueryRowContext(ctx, `SELECT `+columns+` FROM tickets t WHERE t.id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Ticket{}, fmt.Errorf("no ticket %s", id)
+		return Ticket{}, s.noTicket(id)
 	}
 	return t, err
+}
+
+func (s *Store) noTicket(id string) error { return fmt.Errorf("no ticket %s", s.shown(id)) }
+
+var plain = regexp.MustCompile(`^[\pL\pN._:+-]{1,64}$`)
+
+// shown is v for an error message, or a placeholder when v isn't a short
+// plain word or holds a likely secret. Arguments reach errors before any
+// scan, and errors reach logs and the dashboard unredacted.
+func (s *Store) shown(v string) string {
+	if !plain.MatchString(v) || s.secrets.First(v) != nil {
+		return "(not shown)"
+	}
+	return v
 }
 
 func list(ctx context.Context, q querier, query string, args ...any) ([]Ticket, error) {

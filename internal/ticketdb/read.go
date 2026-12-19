@@ -2,7 +2,10 @@ package ticketdb
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Reads are single statements outside a transaction. Every transaction takes
@@ -10,7 +13,7 @@ import (
 
 // Get returns one ticket.
 func (s *Store) Get(ctx context.Context, id string) (Ticket, error) {
-	return get(ctx, s.db, id)
+	return s.get(ctx, s.db, id)
 }
 
 // List returns tickets in any of the given statuses, or all tickets when none
@@ -34,35 +37,65 @@ func (s *Store) Ready(ctx context.Context) ([]Ticket, error) {
 }
 
 // FiledBy returns the open or deferred, unclaimed tickets that run created.
+// An empty run is refused: Actor{""} is the operator, and an unset variable
+// must not select the operator's backlog.
 func (s *Store) FiledBy(ctx context.Context, run string) ([]Ticket, error) {
+	if run == "" {
+		return nil, errors.New("a run ID is needed; an empty one would select the operator's tickets")
+	}
 	return list(ctx, s.db, `SELECT `+columns+` FROM tickets t
 		WHERE t.created_by = ? AND t.status IN ('open', 'deferred') AND t.assignee = '' ORDER BY t.id`,
 		Actor{run}.String())
 }
 
-// Search returns the tickets whose text or notes hold every word of query,
-// best match first.
-func (s *Store) Search(ctx context.Context, query string, limit int) ([]Ticket, error) {
-	match := matchQuery(query)
-	if match == "" {
+// Match says how many of a search's words a ticket must hold.
+type Match int
+
+const (
+	AllWords Match = iota // every word, each in any field or note
+	AnyWord               // at least one word
+)
+
+// Search returns up to limit tickets whose text or notes hold the words of
+// query as m asks, best match first: by the bm25 rank of the ticket's best
+// row for any of the words.
+func (s *Store) Search(ctx context.Context, query string, m Match, limit int) ([]Ticket, error) {
+	if limit < 1 {
+		return nil, fmt.Errorf("search limit %d is less than 1", limit)
+	}
+	words := quoted(query)
+	if len(words) == 0 {
 		return nil, nil
+	}
+	// Each field and note is its own row, so "every word" is an intersection
+	// of per-word matches, not one MATCH, which needs all words in one row.
+	args := []any{strings.Join(words, " OR ")}
+	var where string
+	if m == AllWords {
+		per := make([]string, len(words))
+		for i, w := range words {
+			per[i] = `SELECT ticket_id FROM ticket_search WHERE ticket_search MATCH ?`
+			args = append(args, w)
+		}
+		where = ` WHERE t.id IN (` + strings.Join(per, ` INTERSECT `) + `)`
 	}
 	// rank is bm25; SQLite refuses bm25() inside the aggregate.
 	return list(ctx, s.db, `SELECT `+columns+` FROM tickets t JOIN (
 			SELECT ticket_id, min(score) AS score FROM (
 				SELECT ticket_id, rank AS score FROM ticket_search WHERE ticket_search MATCH ?)
-			GROUP BY ticket_id) m ON m.ticket_id = t.id
-		ORDER BY m.score, t.id LIMIT ?`, match, limit)
+			GROUP BY ticket_id) m ON m.ticket_id = t.id`+where+`
+		ORDER BY m.score, t.id LIMIT ?`, append(args, limit)...)
 }
 
-// matchQuery quotes each word so FTS5 reads it as text: unquoted, "mo-3f9k"
-// is a column filter and fails. Quoted words are still stemmed.
-func matchQuery(query string) string {
-	words := strings.Fields(query)
+// quoted quotes each word so FTS5 reads it as text: unquoted, "mo-3f9k" is a
+// column filter and fails. Quoted words are still stemmed. NUL splits words:
+// FTS5 ends a string there and fails.
+func quoted(query string) []string {
+	words := strings.FieldsFunc(query, func(r rune) bool { return unicode.IsSpace(r) || r == 0 })
 	for i, w := range words {
 		words[i] = `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
 	}
-	return strings.Join(words, " ")
+	return words
 }
 
 // Events returns a ticket's history, oldest first.

@@ -43,8 +43,9 @@ table in `mola.db`:
 Consequences to build for:
 
 - **Reading never creates anything.** `mola route`, the dashboard and
-  `mola ticket show|list|ready|search` treat a missing file as "no tickets"
-  (check with `os.Stat`, as `openDeliveries` does for `mola.db`). Tests
+  `mola ticket show|list|ready|search` open the store with
+  `ticketdb.OpenExisting`, which returns an `fs.ErrNotExist` error for a
+  missing file, and treat that as "no tickets". Tests
   already assert that looking at a project leaves no `.mola`
   (`beads_test.go:183`, `attention_test.go:165`). The first write creates the
   file the way `store.Open` does: directory `0700`, file `0600` made before
@@ -84,11 +85,21 @@ file belongs outside `state_dir`, which Git normally ignores.
 
 ## Schema
 
-Open with `_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate`.
+Open `file:<path>?mode=rw&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate`.
 SQLite leaves foreign keys off by default, and `_txlock=immediate` makes every
 transaction take the write lock up front, so concurrent writers wait instead
 of failing on upgrade. Checked against modernc v1.64.0: with eight goroutines
-claiming the same ticket at the same revision, exactly one wins.
+claiming the same ticket at the same revision, exactly one wins. `mode=rw`
+keeps SQLite from creating the file; `Open` makes it first with mode `0600`.
+SQLite reads the path as a URI path, which decodes `%XX` and ends at `?` or
+`#`, so those three characters are escaped (`%25`, `%3f`, `%23`); otherwise a
+project in `proj #2` would write to a file named `proj `. `store.Open` does
+the same for `mola.db`.
+
+Several processes opening a new file at once can find it locked while one of
+them switches it to WAL, and SQLite fails that statement without waiting for
+the busy timeout. `Open` retries creating the schema on "busy" for up to the
+busy timeout.
 
 Times are RFC 3339 UTC strings (`2026-12-18T09:30:00Z`) so they compare as
 text. Always format with the fixed layout `2006-01-02T15:04:05Z`; `mola.db`
@@ -136,6 +147,8 @@ CREATE TABLE IF NOT EXISTS ticket_links(
   CHECK(ticket_id <> other_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ticket_links_other ON ticket_links(other_id, kind);
+-- A run's claimed ticket, looked up when it files one.
+CREATE INDEX IF NOT EXISTS tickets_claimed ON tickets(assignee) WHERE status = 'in_progress';
 
 -- Append-only history and memory. Every change writes one row in the same
 -- transaction as the change. Notes are events of kind 'note'.
@@ -151,6 +164,8 @@ CREATE TABLE IF NOT EXISTS ticket_events(
   data      TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(data)),
   UNIQUE(ticket_id, revision)
 );
+-- Whether a run has ever claimed, checked on every claim.
+CREATE INDEX IF NOT EXISTS ticket_events_claims ON ticket_events(actor) WHERE kind = 'claim';
 
 -- Full-text search over ticket text and notes. Maintained by the Go write
 -- path in the same transaction, not by triggers, so a rejected write never
@@ -182,9 +197,15 @@ Details the SQL leaves open:
 - **Schema version.** After creating the schema set `PRAGMA user_version = 1`.
   A binary that finds a higher number refuses to open the file: a long-running
   `serve` and a newer CLI can share it. Later changes are numbered steps
-  keyed on `user_version`, not more `IF NOT EXISTS`.
+  keyed on `user_version`, not more `IF NOT EXISTS`. A file at version 0 that
+  already has tables is some other database and is refused rather than
+  given the schema beside them.
 - **Reads are single statements outside a transaction**, since every
-  transaction takes the write lock. They never block and are never blocked.
+  transaction takes the write lock. In WAL they never block another
+  process's writer and are never blocked by one. Within one handle they can
+  wait: a handle has one connection, so a read waits for that handle's own
+  write, including while the write waits up to 5 s for another process's
+  lock.
 - **A link belongs to `ticket_id`.** Adding or removing one increases that
   ticket's revision and writes its event; `other_id` is not touched.
 - **Ready order** is `priority, created_at, id`. The view has no order; the
@@ -218,8 +239,8 @@ func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
 type Actor struct{ Run string }
 ```
 
-In order: scan `text` (every new title, description, acceptance, note, label
-and assignee) before taking the lock; begin; `UPDATE tickets SET revision =
+In order: scan `text` (every new title, description, acceptance, note and
+label) and the actor's run ID before taking the lock; begin; `UPDATE tickets SET revision =
 revision + 1, updated_at = ? WHERE id = ? AND <guard> RETURNING ...`; run
 `fn`; insert the event; refresh search; commit. The guard is part of the
 `UPDATE` itself, so two processes can't both pass it. No row back means
@@ -227,8 +248,9 @@ revision + 1, updated_at = ? WHERE id = ? AND <guard> RETURNING ...`; run
 a ticket is the same steps around an `INSERT`. `fn` changes the ticket in
 memory and may query `tx` to check a rule; `change` writes the fields, labels
 and links that differ. A write that would change nothing (a label already
-there, an edit to the same text, a link that exists or doesn't) writes
-nothing and keeps the revision, so it isn't new work.
+there, an edit to the same text, a link that exists or doesn't, a defer to
+the date already set) writes nothing and keeps the revision, so it isn't new
+work.
 
 `Guard` is defined once, in `internal/ticket` (see Go interface). Its
 revision is a string; one that isn't a number can't match a native ticket.
@@ -238,9 +260,9 @@ Errors and what callers do with them:
 | Error | CLI exit | Meaning |
 |---|---|---|
 | `ticket.ErrChanged` | 13 | The guard failed; nothing was written. Read again before deciding. `internal/ticket.run` already maps `bd`'s exit 13 to this message. |
-| a secret was found | 1 | Names the kind and line like `mola scan`, never the value. Nothing was written. |
+| a secret was found | 1 | Names the kind and line like `mola scan`, never the value. Nothing was written. The actor's run ID is scanned too. |
 | "the ticket store is busy" | 1 | The write lock wasn't free within 5 s (`SQLITE_BUSY`). Safe to retry as is. |
-| a rule refused it, or no such ticket | 1 | |
+| a rule refused it, or no such ticket | 1 | Arguments that are never stored, and so never scanned (an ID, a type, a link kind, a date), are named only when they are a short plain word with no likely secret in them; otherwise the error says "(not shown)". |
 
 Claiming is the important case:
 
@@ -264,7 +286,7 @@ Status only changes through these commands:
 | `claim` | ready, and the revision given | `in_progress`, assigned to `mola:<run-id>` |
 | `release` | `in_progress` | `open`, unassigned |
 | `close` | not closed; no open `parent` children unless forced | `closed`, `closed_at` set, assignee kept |
-| `reopen` | `closed` or `deferred` | `open`, unassigned, `closed_at` cleared |
+| `reopen` | `closed` or `deferred` | `open`, unassigned, `closed_at` and `defer_until` cleared |
 | `defer` | `open` | `deferred`; with `-until` it stays `open` and `defer_until` is set |
 
 A claim never expires. A worker that crashes keeps its ticket until the
@@ -357,7 +379,9 @@ actions, and gets its data from a `Source`:
 ```go
 type Source interface {
 	// List returns tickets in any of the given statuses. A status the source
-	// doesn't have (native has no "blocked") matches nothing.
+	// doesn't have (native has no "blocked") matches nothing. With no
+	// statuses the native store returns every ticket; Beads is passed an
+	// empty --status and may not.
 	List(ctx context.Context, statuses ...string) ([]Ticket, error)
 	Ready(ctx context.Context) ([]Ticket, error)
 	// Show always sets Revision. List and Ready may leave it empty only if
@@ -438,7 +462,7 @@ no dual writes and no sync between them.
 | `show <id>` | anyone | Ticket, labels, links, last notes, revision. |
 | `list [-status ... -label ... -type ...]` | anyone | |
 | `ready` | anyone | Unblocked, unassigned tickets, approved or not. `mola route` shows what will actually run. |
-| `search <query>` | anyone | FTS5 with bm25 ranking over text and notes. |
+| `search <query>` | anyone | FTS5 with bm25 ranking over text and notes. A ticket matches when each word is in any of its fields or notes, not necessarily the same one. |
 | `context <id>` | agents | Compact prompt-ready summary: the ticket, open blockers, parent, recent notes, and the top related search hits. |
 | `claim [<id> -rev N]` | flow step | Guarded claim as `mola:$MOLA_RUN_ID`. With no arguments, takes `.issue` and `.revision` from `$MOLA_EVENT_FILE`. Prints the new revision. |
 | `note <id> <text>` | claim owner, operator | Append to memory. |
@@ -446,7 +470,7 @@ no dual writes and no sync between them.
 | `edit`, `label`, `unlink`, `defer`, `reopen` | operator | |
 | `release <id>` | operator; claim owner | |
 | `close <id> [-force] [-note text]` | operator | |
-| `close -filed-by <run-id> [-note text]` | operator | Closes every open ticket that run created and that no one has claimed. Lists them first and asks unless `-yes`. |
+| `close -filed-by <run-id> [-note text]` | operator | Closes every open ticket that run created and that no one has claimed. Lists them first and asks unless `-yes`. An empty run ID is refused, since it would mean the operator. Tickets claimed or edited meanwhile, or with open children, are skipped and listed with the reason. |
 | `export`, `import` | operator | JSONL; `import -from-beads` for migration. |
 
 Conventions:
@@ -459,6 +483,9 @@ Conventions:
   source.
 - `search` quotes each word before `MATCH`. Raw FTS5 syntax fails on ordinary
   input: `mo-3f9k` is "no such column: 3f9k". Quoted words are still stemmed.
+  Each field and note is its own search row, so "every word" intersects one
+  `MATCH` per word; results are ranked by the ticket's best row for any of
+  the words. `context` uses the any-word mode (`ticketdb.AnyWord`).
 - `-json` uses the event's field names (`type`, `acceptance`, `labels`,
   `revision` as a string), not Beads' (`issue_type`, `acceptance_criteria`).
   Plain output escapes control characters like `displayName`.
@@ -622,9 +649,14 @@ Tests that show nothing changed:
   the ticket, events and search rows as they were. A secret in a title, note
   or label is refused, stores nothing, and the error doesn't repeat it. Cycle
   and self-link refused; close with open children refused, then forced.
-  Search stems, survives `mo-3f9k` and quotes in the query, and follows
-  edits. Each write a run may not make is refused, and each it may make
-  works.
+  Search stems, survives `mo-3f9k` and quotes in the query, finds words
+  spread over a ticket's fields and notes, and follows edits. Each write a
+  run may not make is refused, and each it may make works; a run can't claim
+  again after releasing. A write behind another handle's open transaction
+  returns `ErrBusy` (with a shortened busy timeout). Eight handles opening a
+  new file at once all succeed, and a path with `#`, `?` or `%` opens the
+  file named. `close -filed-by` refuses an empty run ID and skips a ticket
+  with open children without stopping.
 - **3.** `new "title" -type bug` parses; `-` reads stdin; exit 13 on a failed
   guard and 1 otherwise. The engine's environment has `MOLA_PROJECT`. Run from
   a worktree with its own `mola.yaml`, the command uses the scheduler's store.

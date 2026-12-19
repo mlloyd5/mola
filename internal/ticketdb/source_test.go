@@ -102,7 +102,7 @@ func TestSourceOperatorActions(t *testing.T) {
 		string(last.Data) != `{"note":"Operator accepted Mola run r2"}` || last.Actor != "operator" {
 		t.Fatal("complete:", got, last)
 	}
-	if found, _ := s.Search(ctx, "accepted", 5); len(found) != 1 {
+	if found, _ := s.Search(ctx, "accepted", AllWords, 5); len(found) != 1 {
 		t.Fatal("the note isn't searchable")
 	}
 }
