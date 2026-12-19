@@ -1037,3 +1037,23 @@ func TestConcurrentCreates(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// Close keeps the assignee, so a closed ticket still says who did the work;
+// release, even the operator's, leaves it.
+func TestReleaseKeepsClosedAssignee(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	a := mustCreate(t, s, Operator, New{Title: "a"})
+	if _, err := s.Claim(ctx, run1, a.ID, rev(a)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CloseTicket(ctx, Operator, a.ID, ticket.Guard{}, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Release(ctx, Operator, a.ID, ticket.Guard{}); err == nil || !strings.Contains(err.Error(), "is closed, not in progress") {
+		t.Fatal(err)
+	}
+	if got, err := s.Get(ctx, a.ID); err != nil || got.Status != StatusClosed || got.Assignee != "mola:r1" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

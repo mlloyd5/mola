@@ -205,7 +205,22 @@ func (s *Store) checkEach(recs []Record) []error {
 	return errs
 }
 
-// Refused is every reason an import was refused, one per ticket.
+// Assigned lists, sorted, the open or deferred records that have an
+// assignee: an export or Beads can hold them, and they wait until the
+// operator releases or reopens them. Call it on checked records only.
+func Assigned(recs []Record) []string {
+	var ids []string
+	for _, r := range recs {
+		if r.Assignee != "" && (r.Status == StatusOpen || r.Status == StatusDeferred) {
+			ids = append(ids, r.ID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// Refused is every reason an import was refused, one per ticket. Its
+// message says once that nothing was imported.
 type Refused []error
 
 // refusalsShown is how many reasons Refused lists before counting the rest.
@@ -213,7 +228,7 @@ const refusalsShown = 20
 
 func (e Refused) Error() string {
 	if len(e) == 1 {
-		return e[0].Error()
+		return e[0].Error() + "; nothing was imported"
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d problems, so nothing was imported:", len(e))
@@ -250,7 +265,7 @@ func (s *Store) checkRecord(r *Record) error {
 		return errors.New("the ticket ID must be letters, digits, '.', '_' or '-', starting with a letter or digit")
 	}
 	if f := s.secrets.First(r.ID); f != nil {
-		return fmt.Errorf("the ticket ID looks like a secret (%s); nothing was written", f.Kind)
+		return fmt.Errorf("the ticket ID looks like a secret (%s)", f.Kind)
 	}
 	if err := s.checkFields(r.Ticket); err != nil {
 		return err
@@ -418,7 +433,7 @@ func (s *Store) scanRecord(r *Record, data []map[string]any) error {
 
 func (s *Store) scanField(name, text string) error {
 	if f := s.secrets.First(text); f != nil {
-		return fmt.Errorf("%s: refusing to import a likely secret (%s on line %d of the text); nothing was written", name, f.Kind, f.Line)
+		return fmt.Errorf("%s: refusing to import a likely secret (%s on line %d of the text)", name, f.Kind, f.Line)
 	}
 	return nil
 }

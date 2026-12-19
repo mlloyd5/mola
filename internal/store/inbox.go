@@ -175,6 +175,24 @@ func (s *Store) Delivery(ctx context.Context, flow, eventID string) (*Delivery, 
 	return &d, nil
 }
 
+// EventIDs lists the event IDs of every delivery, in any flow and state.
+func (s *Store) EventIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT event_id FROM inbox ORDER BY event_id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // Inbox omits payloads and ownership tokens. Completed items remain deduplicated.
 func (s *Store) Inbox(ctx context.Context) ([]Delivery, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,flow,event_id,state,attempts,run_id FROM inbox WHERE state!='done' ORDER BY id`)
