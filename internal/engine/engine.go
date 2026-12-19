@@ -604,6 +604,8 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 	env := []string{
 		"MOLA_FLOW=" + c.Flow,
 		"MOLA_RUN_ID=" + c.RunID,
+		// mola ticket finds the scheduler's store from a worktree or any workdir.
+		"MOLA_PROJECT=" + e.Project.Dir,
 		"MOLA_RUN_DIR=" + c.RunDir,
 		"MOLA_STEP=" + stepID,
 		"MOLA_EVENT_ID=" + c.EventID,

@@ -1,7 +1,7 @@
 # Native ticket store (design sketch)
 
-Status: phases 1 and 2 are implemented (`internal/ticket`,
-`internal/ticketdb`); the rest is a proposal. Statements about today's
+Status: phases 1 to 3 are implemented (`internal/ticket`,
+`internal/ticketdb`, `mola ticket`); the rest is a proposal. Statements about today's
 behavior were checked against the code at `a77073b` and against `bd` 1.4.0.
 
 Mola reads and changes Beads tickets by running `bd` (`internal/ticket`). This
@@ -43,7 +43,7 @@ table in `mola.db`:
 Consequences to build for:
 
 - **Reading never creates anything.** `mola route`, the dashboard and
-  `mola ticket show|list|ready|search` open the store with
+  every `mola ticket` command but `new` open the store with
   `ticketdb.OpenExisting`, which returns an `fs.ErrNotExist` error for a
   missing file, and treat that as "no tickets". Tests
   already assert that looking at a project leaves no `.mola`
@@ -455,22 +455,24 @@ no dual writes and no sync between them.
 ## CLI
 
 `mola ticket <command>`; `-json` on every read; exit 13 on a failed guard.
+Every write but `claim` takes `-rev N`, a guard on the changed ticket's
+revision, and prints the new revision (`new` prints the ID).
 
 | Command | Who | What |
 |---|---|---|
 | `new <title> [-type -p -d -acceptance -label ... -blocked-by ID -blocks ID -from ID]` | anyone | Create. Prints the ID. `-from` adds `discovered_from`. |
-| `show <id>` | anyone | Ticket, labels, links, last notes, revision. |
-| `list [-status ... -label ... -type ...]` | anyone | |
+| `show <id>` | anyone | Ticket, labels, its own links, the five latest notes, revision. |
+| `list [-status ... -label ... -type ...]` | anyone | Each flag repeats. Any of the statuses (every status when none is given), all of the labels, any of the types. |
 | `ready` | anyone | Unblocked, unassigned tickets, approved or not. `mola route` shows what will actually run. |
-| `search <query>` | anyone | FTS5 with bm25 ranking over text and notes. A ticket matches when each word is in any of its fields or notes, not necessarily the same one. |
+| `search <query> [-limit N]` | anyone | FTS5 with bm25 ranking over text and notes. A ticket matches when each word is in any of its fields or notes, not necessarily the same one. The words may be separate arguments. `-limit` defaults to 20. |
 | `context <id>` | agents | Compact prompt-ready summary: the ticket, open blockers, parent, recent notes, and the top related search hits. |
 | `claim [<id> -rev N]` | flow step | Guarded claim as `mola:$MOLA_RUN_ID`. With no arguments, takes `.issue` and `.revision` from `$MOLA_EVENT_FILE`. Prints the new revision. |
 | `note <id> <text>` | claim owner, operator | Append to memory. |
-| `link <id> -blocked-by\|-blocks\|-related\|-from <other>` | operator; a run from its own tickets | |
-| `edit`, `label`, `unlink`, `defer`, `reopen` | operator | |
+| `link <id> -blocked-by\|-blocks\|-related\|-from\|-parent <other>` | operator; a run from its own tickets, never `-parent` | One kind per call. `-parent` makes `<id>` part of `<other>`. |
+| `unlink` (same flags), `edit <id> [-title -d -acceptance -type -p]`, `label <id> <label> [-remove]`, `defer <id> [-until time]`, `reopen <id>` | operator | `edit` changes only the flags given. |
 | `release <id>` | operator; claim owner | |
 | `close <id> [-force] [-note text]` | operator | |
-| `close -filed-by <run-id> [-note text]` | operator | Closes every open ticket that run created and that no one has claimed. Lists them first and asks unless `-yes`. An empty run ID is refused, since it would mean the operator. Tickets claimed or edited meanwhile, or with open children, are skipped and listed with the reason. |
+| `close -filed-by <run-id> [-note text] [-yes]` | operator | Closes every open ticket that run created and that no one has claimed. Lists them first and asks unless `-yes`; without a terminal to ask on, it refuses. An empty run ID is refused, since it would mean the operator. Tickets claimed or edited meanwhile, or with open children, are skipped and listed with the reason; skips don't fail the command. |
 | `export`, `import` | operator | JSONL; `import -from-beads` for migration. |
 
 Conventions:
@@ -480,7 +482,13 @@ Conventions:
 - `-blocked-by X` on ticket T stores `(T, X, 'waits_for')`: T waits for X.
   `-blocks X` stores `(X, T, 'waits_for')` and so changes X.
 - A text argument of `-` reads stdin, which keeps ticket text out of shell
-  source.
+  source. Only one argument per call can. `note` takes the rest of the line
+  as its text and parses no flags.
+- `new -blocks X` is a second write, to X, after the ticket is created. If
+  it is refused (a run linking from a ticket that isn't its own), the error
+  names the ticket that was created.
+- Only `new` creates `tickets.db`. Reads of a project with no file are
+  empty; other writes fail with "no tickets yet".
 - `search` quotes each word before `MATCH`. Raw FTS5 syntax fails on ordinary
   input: `mo-3f9k` is "no such column: 3f9k". Quoted words are still stemmed.
   Each field and note is its own search row, so "every word" intersects one
@@ -491,7 +499,8 @@ Conventions:
   Plain output escapes control characters like `displayName`.
 - `context` is bounded: the five latest notes, five related tickets (the
   title's words, any of them, by bm25, the ticket itself left out), and a cap
-  of about 8 KB with a truncation mark.
+  of 8 KB with a truncation mark. `-json` has the same counts but no byte
+  cap. Besides those it lists open `waits_for` tickets and `parent`s.
 - `ticket` is dispatched before `openState`, like `route`, so it never opens
   or creates `mola.db`. `main` exits 13 when the error is `ticket.ErrChanged`,
   checked before the redaction wrapper replaces the error.
