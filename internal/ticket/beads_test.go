@@ -12,9 +12,16 @@ import (
 // Event IDs are stored in the inbox. If this value changes, every ticket that
 // was already queued or run counts as new work.
 func TestBeadsEventIDIsStable(t *testing.T) {
-	tk := Ticket{ID: "x-1", UpdatedAt: "day 1", Title: "T", Type: "bug", Priority: 1}
-	if got, want := (Beads{}).EventID(tk), "x-1@73384cd4bf30c686"; got != want {
-		t.Fatalf("EventID = %s, want %s", got, want)
+	for want, tk := range map[string]Ticket{
+		"x-1@73384cd4bf30c686": {ID: "x-1", UpdatedAt: "day 1", Title: "T", Type: "bug", Priority: 1},
+		// Pins field order and JSON escaping; labels, status, assignee and
+		// revision don't count.
+		"x-1@8625aba03c22c244": {ID: "x-1", UpdatedAt: "2026-01-02T03:04:05Z", Title: "T <1> & more", Description: "D\nline é",
+			Acceptance: "A", Type: "bug", Priority: 2, Labels: []string{"approved"}, Status: "in_progress", Assignee: "mola:r1", Revision: "-42"},
+	} {
+		if got := (Beads{}).EventID(tk); got != want {
+			t.Errorf("EventID = %s, want %s", got, want)
+		}
 	}
 }
 

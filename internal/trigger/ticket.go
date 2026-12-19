@@ -2,6 +2,7 @@ package trigger
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
@@ -17,27 +18,38 @@ type Checker interface {
 	Current(ctx context.Context, ev event.Event) (ok bool, why string, err error)
 }
 
-// For builds the poller for a flow, or nil for manual triggers.
-func For(p *config.Project, fl *config.Flow) (Poller, error) {
+// For builds the poller for a flow, or nil for manual triggers. A ticket flow
+// reads src, which the caller opens once per project and closes after the
+// poller's last use; the other flows ignore it.
+func For(p *config.Project, fl *config.Flow, src ticket.Source) (Poller, error) {
 	if fl.Trigger.Type != config.TriggerTicket {
 		return New(fl.Trigger, p.Dir, p.Settings.PollInterval.D())
+	}
+	if src == nil {
+		return nil, fmt.Errorf("flow %s has a ticket trigger but no ticket source", fl.Name)
 	}
 	every := fl.Trigger.Every.D()
 	if every == 0 {
 		every = p.Settings.PollInterval.D()
 	}
-	src, err := ticket.For(p)
-	if err != nil {
-		return nil, err
-	}
 	return &Tickets{Project: p, Source: src, Flow: fl.Name, Every: every}, nil
+}
+
+// NeedsTickets reports whether any of p's flows reads tickets.
+func NeedsTickets(p *config.Project) bool {
+	for _, fl := range p.Flows {
+		if fl.Trigger.Type == config.TriggerTicket {
+			return true
+		}
+	}
+	return false
 }
 
 // Tickets emits the approved, ready tickets that the routes send to Flow.
 // Every flow evaluates the whole route table, so one ticket has one owner.
 type Tickets struct {
 	Project *config.Project
-	Source  ticket.Source // kept for the life of the process
+	Source  ticket.Source // owned by the caller of For; shared by every ticket flow
 	Flow    string
 	Every   time.Duration
 }
