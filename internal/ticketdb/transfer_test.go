@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -151,9 +149,11 @@ func TestExportRoundTrip(t *testing.T) {
 		t.Errorf("ready %q, restored %q", a, b)
 	}
 	for _, st := range []*Store{s, restored} {
-		found, _ := st.Search(ctx, "parser", AllWords, 5)
-		if len(found) != 1 {
-			t.Errorf("search %v", found)
+		// A note, a title and a description.
+		for _, word := range []string{"parser", "empty", "two"} {
+			if found, _ := st.Search(ctx, word, AllWords, 5); len(found) != 1 {
+				t.Errorf("search %s: %v", word, found)
+			}
 		}
 		// run1 claimed once already, in the history.
 		if _, err := st.Claim(ctx, run1, all[len(all)-1].ID, rev(all[len(all)-1])); err == nil || !strings.Contains(err.Error(), "already claimed") {
@@ -204,9 +204,29 @@ func edit(t *testing.T, data []byte, fn func(m map[string]any)) []byte {
 
 func events(m map[string]any) []any { return m["events"].([]any) }
 
+// idOf is the ID of the ticket in data with this title.
+func idOf(t *testing.T, data []byte, title string) string {
+	t.Helper()
+	for l := range bytes.Lines(data) {
+		var r Record
+		if err := json.Unmarshal(l, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Title == title {
+			return r.ID
+		}
+	}
+	t.Fatal("no ticket", title)
+	return ""
+}
+
 func TestImportRefusals(t *testing.T) {
 	data := export(t, busyStore(t))
 	token := "ghp_" + strings.Repeat("a1B2", 9)
+	// The claimed bug has a claim, a note and more, and isn't closed.
+	bug := idOf(t, data, "Crash on empty input")
+	other := idOf(t, data, "Follow-up")
+	onBug := func(fn func(m map[string]any)) []byte { return replaceLine(t, data, bug, fn) }
 	secretIn := func(field string) func(map[string]any) {
 		return func(m map[string]any) { m[field] = "see " + token }
 	}
@@ -236,6 +256,38 @@ func TestImportRefusals(t *testing.T) {
 		{"ID with a space", "line 1: the ticket ID must be", edit(t, data, func(m map[string]any) { m["id"] = "a b" })},
 		{"duplicate ID", "used twice", append(append([]byte{}, data...), bytes.SplitN(data, []byte("\n"), 2)[0]...)},
 		{"time", "created_at 2026-01-02 isn't a UTC time", edit(t, data, func(m map[string]any) { m["created_at"] = "2026-01-02" })},
+		{"fraction of a second", ".5Z isn't a UTC time", edit(t, data, func(m map[string]any) {
+			m["created_at"] = strings.Replace(m["created_at"].(string), "Z", ".5Z", 1)
+		})},
+		{"two labels", "a label is listed twice", edit(t, data, func(m map[string]any) { m["labels"] = []any{"x", "x"} })},
+		{"two links", "a link is listed twice", onBug(func(m map[string]any) {
+			l := map[string]any{"kind": "related", "other": other}
+			m["links"] = []any{l, l}
+		})},
+		{"open with closed_at", "closed_at must be set on a closed ticket and on no other", onBug(func(m map[string]any) {
+			m["status"], m["assignee"], m["closed_at"] = "open", "", m["created_at"]
+		})},
+		{"closed without closed_at", "closed_at must be set", onBug(func(m map[string]any) { m["status"] = "closed" })},
+		{"in progress unassigned", "a ticket in progress needs an assignee", onBug(func(m map[string]any) { m["assignee"] = "" })},
+		{"updated before created", "updated_at is before created_at", onBug(func(m map[string]any) { m["updated_at"] = "2000-01-01T00:00:00Z" })},
+		{"no create", "event 1 must be the create event", onBug(func(m map[string]any) {
+			events(m)[0].(map[string]any)["kind"] = "note"
+		})},
+		{"create by another", "event 1 must be the create event", onBug(func(m map[string]any) { m["created_by"] = "someone" })},
+		{"create at another time", "event 1 must be the create event", onBug(func(m map[string]any) {
+			events(m)[0].(map[string]any)["at"] = "2000-01-01T00:00:00Z"
+		})},
+		{"two creates", "event 2 is a second create event", onBug(func(m map[string]any) {
+			events(m)[1].(map[string]any)["kind"] = "create"
+		})},
+		{"deep data", "event 1 data is nested more than 1000 deep", edit(t, data, func(m map[string]any) {
+			var v any = map[string]any{}
+			for range 1000 {
+				v = map[string]any{"a": v}
+			}
+			events(m)[0].(map[string]any)["data"] = v
+		})},
+		{"huge number", "event 1 data has a number out of range", bytes.Replace(data, []byte(`"data":{`), []byte(`"data":{"n":1e999,`), 1)},
 		{"no creator", "created_by is empty", edit(t, data, func(m map[string]any) { m["created_by"] = "" })},
 		{"empty label", "a label is empty", edit(t, data, func(m map[string]any) { m["labels"] = []any{""} })},
 		{"revision without event", "revision 99 needs exactly that many events", edit(t, data, func(m map[string]any) { m["revision"] = "99" })},
@@ -320,16 +372,70 @@ func TestImportChecksAgain(t *testing.T) {
 }
 
 // A refused file never reaches Open, so it creates no tickets.db; the CLI
-// relies on that.
+// relies on that. Nothing is created in the working directory either.
 func TestReadExportOpensNothing(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := ReadExport(options(), strings.NewReader("{oops\n")); err == nil {
-		t.Fatal("took it")
+	t.Chdir(dir)
+	data := export(t, busyStore(t))
+	for _, in := range []string{"{oops\n", string(data), "\n\n"} {
+		recs, err := ReadExport(options(), strings.NewReader(in))
+		if (err == nil) != (in != "{oops\n") || (in == "\n\n" && len(recs) != 0) {
+			t.Fatal(recs, err)
+		}
+		if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+			t.Fatal(left, err)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".mola")); !errors.Is(err, fs.ErrNotExist) {
+}
+
+// What is stored is what was scanned: a key repeated in an event's data
+// keeps its last value, as the scanner read it, and nothing else reaches the
+// store or a later export.
+func TestImportStoresWhatWasScanned(t *testing.T) {
+	data := export(t, busyStore(t))
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	old := []byte(`{"note":"tried the parser;`)
+	if !bytes.Contains(data, old) {
+		t.Fatal("no note in the export")
+	}
+	edited := bytes.Replace(data, old, []byte(`{"note":"key `+token+`","note":"tried the parser;`), 1)
+	s := importInto(t, edited)
+	if got := export(t, s); !bytes.Equal(got, data) || bytes.Contains([]byte(snapshot(t, s)), []byte(token)) {
+		t.Fatalf("stored more than was scanned:\n%s", got)
+	}
+
+	// Data as deep as SQLite takes is imported, and numbers keep their form.
+	var v any = map[string]any{"n": json.Number("1.50")}
+	for range 999 {
+		v = map[string]any{"a": v}
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if recs, err := ReadExport(options(), strings.NewReader("\n\n")); err != nil || len(recs) != 0 {
-		t.Fatal(recs, err)
+	deep := edit(t, data, func(m map[string]any) {
+		events(m)[len(events(m))-1].(map[string]any)["data"] = json.RawMessage(b)
+	})
+	var first Record
+	if err := json.Unmarshal(bytes.SplitN(deep, []byte("\n"), 2)[0], &first); err != nil {
+		t.Fatal(err)
+	}
+	es, err := importInto(t, deep).Events(t.Context(), first.ID)
+	if err != nil || !bytes.Equal(es[len(es)-1].Data, b) {
+		t.Fatalf("deep data changed: %v", err)
+	}
+}
+
+// Every refused ticket is reported, each with its line.
+func TestImportReportsAll(t *testing.T) {
+	data := export(t, busyStore(t))
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	for _, i := range []int{0, 2} {
+		lines[i] = bytes.Replace(lines[i], []byte(`"type":"`), []byte(`"type":"x`), 1)
+	}
+	_, err := ReadExport(options(), bytes.NewReader(bytes.Join(lines, nil)))
+	if err == nil || !strings.Contains(err.Error(), "2 problems, so nothing was imported:") ||
+		!strings.Contains(err.Error(), "\n  line 1, ticket ") || !strings.Contains(err.Error(), "\n  line 3, ticket ") {
+		t.Fatal(err)
 	}
 }

@@ -102,6 +102,7 @@ type jsonTicket struct {
 	Priority    int      `json:"priority"`
 	Status      string   `json:"status"`
 	Assignee    string   `json:"assignee"`
+	DeferUntil  string   `json:"defer_until"`
 	Revision    string   `json:"revision"`
 	CreatedBy   string   `json:"created_by"`
 	Labels      []string `json:"labels"`
