@@ -1,8 +1,10 @@
 package ticketdb
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/ticket"
@@ -50,10 +53,11 @@ func snapshot(t *testing.T, s *Store) string {
 	t.Helper()
 	var parts [5]string
 	if err := s.db.QueryRow(`SELECT
-		(SELECT json_group_array(json_array(id, title, description, status, assignee, revision, updated_at, defer_until, closed_at)) FROM tickets),
+		(SELECT json_group_array(json_array(id, title, description, acceptance, type, priority, status, assignee,
+			defer_until, revision, created_by, created_at, updated_at, closed_at)) FROM tickets),
 		(SELECT json_group_array(json_array(ticket_id, label)) FROM ticket_labels),
 		(SELECT json_group_array(json_array(ticket_id, other_id, kind)) FROM ticket_links),
-		(SELECT json_group_array(json_array(seq, revision, kind, data)) FROM ticket_events),
+		(SELECT json_group_array(json_array(seq, ticket_id, revision, at, actor, kind, data)) FROM ticket_events),
 		(SELECT json_group_array(json_array(ticket_id, field, body)) FROM ticket_search)`).Scan(&parts[0], &parts[1], &parts[2], &parts[3], &parts[4]); err != nil {
 		t.Fatal(err)
 	}
@@ -106,9 +110,133 @@ func TestOpen(t *testing.T) {
 	if _, err := Open(path, Options{Prefix: "Mo"}); err == nil {
 		t.Fatal("accepted an uppercase prefix")
 	}
+
+	other := filepath.Join(t.TempDir(), "other.db")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE tickets(id TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if _, err := Open(other, options()); err == nil || !strings.Contains(err.Error(), "isn't a ticket store") {
+		t.Fatal("opened a database with other tables:", err)
+	}
 	if !regexp.MustCompile(`^mo-[0-9a-z]{4}$`).MatchString(a.ID) {
 		t.Fatal("ID", a.ID)
 	}
+}
+
+func TestOpenExisting(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".mola")
+	path := filepath.Join(dir, "tickets.db")
+	if _, err := OpenExisting(path, options()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("missing file:", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("OpenExisting created", dir)
+	}
+	s, err := Open(path, options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := mustCreate(t, s, Operator, New{Title: "a"})
+	s.Close()
+	s, err = OpenExisting(path, options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, err := s.Get(t.Context(), a.ID); err != nil || got.Title != "a" {
+		t.Fatal(got, err)
+	}
+}
+
+// TestOpenPathCharacters opens stores in directories whose names SQLite would
+// otherwise read as URI syntax, and checks the tickets land in tickets.db.
+func TestOpenPathCharacters(t *testing.T) {
+	for _, name := range []string{"proj #2", "what?", "100%41", "a%3fb"} {
+		dir := filepath.Join(t.TempDir(), name)
+		path := filepath.Join(dir, "tickets.db")
+		s, err := Open(path, options())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		mustCreate(t, s, Operator, New{Title: "a"})
+		s.Close()
+		entries, _ := os.ReadDir(filepath.Dir(dir))
+		if len(entries) != 1 {
+			t.Errorf("%s: stray files beside the project: %v", name, entries)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Size() == 0 || fi.Mode() != 0o600 {
+			t.Errorf("%s: %v %v", name, fi, err)
+		}
+	}
+}
+
+// TestConcurrentFirstOpen has several handles open a file that doesn't exist
+// yet. One of them switches it to WAL while the others' first statements find
+// it locked, which SQLite fails without waiting.
+func TestConcurrentFirstOpen(t *testing.T) {
+	for range 20 {
+		path := filepath.Join(t.TempDir(), "tickets.db")
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				s, err := Open(path, options())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer s.Close()
+				if _, err := s.Create(t.Context(), Operator, New{Title: "a"}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+	}
+}
+
+func TestBusy(t *testing.T) {
+	defer func(d time.Duration) { busyTimeout = d }(busyTimeout)
+	busyTimeout = 100 * time.Millisecond
+	path := filepath.Join(t.TempDir(), "tickets.db")
+	holder, other := openAt(t, path), openAt(t, path)
+	a := mustCreate(t, holder, Operator, New{Title: "a"})
+	tx, err := holder.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	start := time.Now()
+	if _, err := other.Note(t.Context(), Operator, a.ID, "waits"); !errors.Is(err, ErrBusy) {
+		t.Fatal("note behind a held lock:", err)
+	}
+	if _, err := other.Create(t.Context(), Operator, New{Title: "b"}); !errors.Is(err, ErrBusy) {
+		t.Fatal("create behind a held lock:", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatal("waited", d)
+	}
+	tx.Rollback()
+	if _, err := other.Note(t.Context(), Operator, a.ID, "now free"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openAt(t *testing.T, path string) *Store {
+	t.Helper()
+	s, err := Open(path, options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
 }
 
 func TestDefaultPrefix(t *testing.T) {
@@ -357,6 +485,9 @@ func TestNoopWritesNothing(t *testing.T) {
 	if _, err := s.Link(ctx, Operator, a.ID, Related, b.ID, ticket.Guard{}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.Defer(ctx, Operator, b.ID, ticket.Guard{}, "2999-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
 	before := snapshot(t, s)
 	for _, err := range []error{
 		second(s.AddLabel(ctx, Operator, a.ID, "x", ticket.Guard{})),
@@ -364,6 +495,7 @@ func TestNoopWritesNothing(t *testing.T) {
 		second(s.Edit(ctx, Operator, a.ID, ticket.Guard{}, Edit{Title: ptr("a")})),
 		second(s.Link(ctx, Operator, a.ID, Related, b.ID, ticket.Guard{})),
 		second(s.Unlink(ctx, Operator, a.ID, WaitsFor, b.ID, ticket.Guard{})),
+		second(s.Defer(ctx, Operator, b.ID, ticket.Guard{}, "2999-01-01T01:00:00+01:00")),
 	} {
 		if err != nil {
 			t.Fatal(err)
@@ -375,6 +507,8 @@ func TestNoopWritesNothing(t *testing.T) {
 }
 
 func second[T any](_ T, err error) error { return err }
+
+func third[T, U any](_ T, _ U, err error) error { return err }
 
 func TestFailedGuardWritesNothing(t *testing.T) {
 	ctx := t.Context()
@@ -424,10 +558,28 @@ func TestSecretsRefused(t *testing.T) {
 		"note":        second(s.Note(ctx, run1, a.ID, "found "+key)),
 		"edit":        second(s.Edit(ctx, Operator, a.ID, ticket.Guard{}, Edit{Acceptance: ptr(key)})),
 		"close note":  second(s.CloseTicket(ctx, Operator, a.ID, ticket.Guard{}, false, key)),
+		"run creates": second(s.Create(ctx, Actor{Run: key}, New{Title: "ok"})),
+		"run notes":   second(s.Note(ctx, Actor{Run: key}, a.ID, "ok")),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "github-token") || strings.Contains(err.Error(), key) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Arguments that are never stored aren't scanned, so errors leave them out.
+	for name, err := range map[string]error{
+		"id":          second(s.Note(ctx, Operator, "fix "+key, "text")),
+		"bare id":     second(s.Get(ctx, key)),
+		"link target": second(s.Link(ctx, Operator, a.ID, Related, key, ticket.Guard{})),
+		"type":        second(s.Create(ctx, Operator, New{Title: "ok", Type: key})),
+		"link kind":   second(s.Link(ctx, Operator, a.ID, key, a.ID+"x", ticket.Guard{})),
+		"defer date":  second(s.Defer(ctx, Operator, a.ID, ticket.Guard{}, key)),
+	} {
+		if err == nil || strings.Contains(err.Error(), key) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := s.Get(ctx, "mo-none"); err == nil || err.Error() != "no ticket mo-none" {
+		t.Error("a plain ID is still named:", err)
 	}
 	if after := snapshot(t, s); after != before {
 		t.Fatal("a secret was stored:\n", after)
@@ -493,11 +645,29 @@ func TestCloseWithChildren(t *testing.T) {
 	if got, _ := s.Reopen(ctx, Operator, epic.ID, ticket.Guard{}); got.Status != StatusOpen || got.ClosedAt != "" {
 		t.Fatal("reopen:", got)
 	}
+	var oc *OpenChildrenError
+	if _, err := s.CloseTicket(ctx, Operator, epic.ID, ticket.Guard{}, false, ""); !errors.As(err, &oc) || oc.ID != epic.ID || oc.Open != 1 {
+		t.Fatal("not an OpenChildrenError:", err)
+	}
 	if _, err := s.CloseTicket(ctx, Operator, child.ID, ticket.Guard{}, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.CloseTicket(ctx, Operator, epic.ID, ticket.Guard{}, false, ""); err != nil {
 		t.Fatal("closed children still block:", err)
+	}
+
+	// Reopening forgets a defer date, so the ticket is ready again.
+	later := mustCreate(t, s, Operator, New{Title: "later"})
+	for _, until := range []string{"2999-01-01T00:00:00Z", ""} {
+		if _, err := s.Defer(ctx, Operator, later.ID, ticket.Guard{}, until); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.Reopen(ctx, Operator, later.ID, ticket.Guard{}); err != nil || got.Status != StatusOpen || got.DeferUntil != "" {
+		t.Fatal("reopen kept the defer date:", got, err)
+	}
+	if ready, _ := s.Ready(ctx); !slices.ContainsFunc(ready, func(r Ticket) bool { return r.ID == later.ID }) {
+		t.Fatal("reopened ticket isn't ready")
 	}
 }
 
@@ -571,7 +741,7 @@ func TestRunRules(t *testing.T) {
 		"parent link":     second(s.Link(ctx, run1, mine.ID, Parent, other.ID, none)),
 		"create parent":   second(s.Create(ctx, run1, New{Title: "n", Links: []Link{{Parent, other.ID}}})),
 		"create approved": second(s.Create(ctx, run1, New{Title: "n", Labels: []string{"approved"}})),
-		"close filed":     second(s.CloseFiledBy(ctx, run1, "r1", "")),
+		"close filed":     third(s.CloseFiledBy(ctx, run1, "r1", "")),
 	} {
 		if err == nil || errors.Is(err, ticket.ErrChanged) {
 			t.Errorf("%s: %v", name, err)
@@ -598,6 +768,10 @@ func TestRunRules(t *testing.T) {
 	}
 	if _, err := s.Note(ctx, run1, mine.ID, "after release"); err == nil {
 		t.Fatal("noted a released ticket")
+	}
+	other, _ = s.Get(ctx, other.ID)
+	if _, err := s.Claim(ctx, run1, other.ID, rev(other)); err == nil || !strings.Contains(err.Error(), "already claimed") {
+		t.Fatal("claimed again after releasing:", err)
 	}
 	if got, _ := s.Get(ctx, other.ID); got.Revision != other.Revision {
 		t.Fatal("a run's link moved the other ticket")
@@ -635,12 +809,13 @@ func TestSearch(t *testing.T) {
 	s := openTest(t)
 	a := mustCreate(t, s, Operator, New{Title: "Running the parser fails", Description: "see mo-3f9k"})
 	b := mustCreate(t, s, Operator, New{Title: "Parser docs", Acceptance: "mentions parsers"})
+	c := mustCreate(t, s, Operator, New{Title: "Login fails", Description: "timeout talking to the server"})
 	if _, err := s.Note(ctx, Operator, a.ID, "tried caching the tokens"); err != nil {
 		t.Fatal(err)
 	}
 	ids := func(q string) []string {
 		t.Helper()
-		ts, err := s.Search(ctx, q, 10)
+		ts, err := s.Search(ctx, q, AllWords, 10)
 		if err != nil {
 			t.Fatalf("%q: %v", q, err)
 		}
@@ -663,6 +838,10 @@ func TestSearch(t *testing.T) {
 		`"`:                     nil,
 		"":                      nil,
 		"col:parser":            nil,
+		"login timeout":         {c.ID}, // title and description
+		"timeout caching":       nil,
+		"parser tokens":         {a.ID}, // title and a note
+		"parser\x00tokens":      {a.ID},
 	} {
 		if got := ids(q); !slices.Equal(got, want) {
 			t.Errorf("%q: %v, want %v", q, got, want)
@@ -680,6 +859,21 @@ func TestSearch(t *testing.T) {
 	if got := ids("cache"); !slices.Equal(got, []string{a.ID}) {
 		t.Error("note lost on edit:", got)
 	}
+
+	hits, err := s.Search(ctx, "docs timeout nothing", AnyWord, 10)
+	if err != nil || len(hits) != 2 {
+		t.Fatal("any word:", hits, err)
+	}
+	// The ticket whose best row matches best comes first.
+	top, err := s.Search(ctx, "parser parsers docs", AnyWord, 1)
+	if err != nil || len(top) != 1 || top[0].ID != b.ID {
+		t.Fatal("rank:", top, err)
+	}
+	for _, limit := range []int{0, -1} {
+		if _, err := s.Search(ctx, "parser", AllWords, limit); err == nil {
+			t.Error("limit", limit)
+		}
+	}
 }
 
 func TestCloseFiledBy(t *testing.T) {
@@ -694,11 +888,11 @@ func TestCloseFiledBy(t *testing.T) {
 	s.Defer(ctx, Operator, n2.ID, ticket.Guard{}, "")
 	elsewhere := mustCreate(t, s, run2, New{Title: "elsewhere"})
 
-	closed, err := s.CloseFiledBy(ctx, Operator, "r1", "not needed")
+	closed, skipped, err := s.CloseFiledBy(ctx, Operator, "r1", "not needed")
 	want := []string{n1.ID, n2.ID}
 	slices.Sort(want)
-	if err != nil || !slices.Equal(closed, want) {
-		t.Fatal(closed, err, want)
+	if err != nil || !slices.Equal(closed, want) || skipped != nil {
+		t.Fatal(closed, skipped, err, want)
 	}
 	for id, status := range map[string]string{n1.ID: StatusClosed, n2.ID: StatusClosed, n3.ID: StatusInProgress, mine.ID: StatusInProgress, elsewhere.ID: StatusOpen} {
 		if got, _ := s.Get(ctx, id); got.Status != status {
@@ -708,6 +902,44 @@ func TestCloseFiledBy(t *testing.T) {
 	events, _ := s.Events(ctx, n1.ID)
 	if last := events[len(events)-1]; last.Kind != "close" || string(last.Data) != `{"note":"not needed"}` {
 		t.Fatal(last)
+	}
+}
+
+// TestCloseFiledByEmptyRun: Actor{""} is the operator, so an unset run ID
+// would otherwise close the operator's backlog.
+func TestCloseFiledByEmptyRun(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	mustCreate(t, s, Operator, New{Title: "operator's"})
+	before := snapshot(t, s)
+	if _, err := s.FiledBy(ctx, ""); err == nil {
+		t.Fatal("FiledBy accepted an empty run")
+	}
+	if _, _, err := s.CloseFiledBy(ctx, Operator, "", "oops"); err == nil {
+		t.Fatal("CloseFiledBy accepted an empty run")
+	}
+	if after := snapshot(t, s); after != before {
+		t.Fatal("wrote:\n", before, "\n", after)
+	}
+}
+
+// TestCloseFiledBySkips closes the rest when one filed ticket has an open
+// child, wherever it sorts.
+func TestCloseFiledBySkips(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	var filed []string
+	for i := range 6 {
+		filed = append(filed, mustCreate(t, s, run1, New{Title: fmt.Sprint("n", i)}).ID)
+	}
+	slices.Sort(filed)
+	parent := filed[2]
+	mustCreate(t, s, Operator, New{Title: "child", Links: []Link{{Parent, parent}}})
+	closed, skipped, err := s.CloseFiledBy(ctx, Operator, "r1", "")
+	var oc *OpenChildrenError
+	if err != nil || len(closed) != 5 || slices.Contains(closed, parent) ||
+		len(skipped) != 1 || skipped[0].ID != parent || !errors.As(skipped[0].Err, &oc) {
+		t.Fatal(closed, skipped, err)
 	}
 }
 

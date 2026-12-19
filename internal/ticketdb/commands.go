@@ -30,12 +30,12 @@ func holds(by Actor, t *Ticket) bool {
 
 var types = []string{"bug", "feature", "task", "chore", "epic"}
 
-func checkFields(t Ticket) error {
+func (s *Store) checkFields(t Ticket) error {
 	if t.Title == "" {
 		return errors.New("a ticket needs a title")
 	}
 	if !slices.Contains(types, t.Type) {
-		return fmt.Errorf("unknown ticket type %q (want one of %v)", t.Type, types)
+		return fmt.Errorf("unknown ticket type %s (want one of %v)", s.shown(t.Type), types)
 	}
 	if t.Priority < 0 || t.Priority > 4 {
 		return fmt.Errorf("priority %d is outside 0 to 4", t.Priority)
@@ -62,7 +62,7 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 	if n.Priority != nil {
 		t.Priority = *n.Priority
 	}
-	if err := checkFields(t); err != nil {
+	if err := s.checkFields(t); err != nil {
 		return Ticket{}, err
 	}
 	t.Labels, t.Links = []string{}, []Link{}
@@ -85,7 +85,7 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 			t.Links = append(t.Links, l)
 		}
 	}
-	if err := s.scan(append([]string{t.Title, t.Description, t.Acceptance}, t.Labels...)...); err != nil {
+	if err := s.scan(append([]string{by.Run, t.Title, t.Description, t.Acceptance}, t.Labels...)...); err != nil {
 		return Ticket{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -103,7 +103,7 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 		}
 	}
 	for _, l := range t.Links {
-		if err := exists(ctx, tx, l.Other); err != nil {
+		if err := s.exists(ctx, tx, l.Other); err != nil {
 			return Ticket{}, err
 		}
 	}
@@ -113,13 +113,13 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 	return t, tx.Commit()
 }
 
-func exists(ctx context.Context, q querier, id string) error {
+func (s *Store) exists(ctx context.Context, q querier, id string) error {
 	var ok bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?)`, id).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("no ticket %s", id)
+		return s.noTicket(id)
 	}
 	return nil
 }
@@ -134,7 +134,7 @@ func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, er
 	if rev == "" {
 		return Ticket{}, errors.New("a claim needs the revision the run was started for")
 	}
-	return s.change(ctx, id, ticket.Guard{Revision: rev}, by, "claim", []string{by.String()}, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
+	return s.change(ctx, id, ticket.Guard{Revision: rev}, by, "claim", nil, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
 		var claimed, ready bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ticket_events WHERE actor = ? AND kind = 'claim'),
 			EXISTS(SELECT 1 FROM ready_tickets WHERE id = ?)`, by.String(), id).Scan(&claimed, &ready)
@@ -200,12 +200,22 @@ func (s *Store) CloseTicket(ctx context.Context, by Actor, id string, g ticket.G
 				return nil, err
 			}
 			if open > 0 {
-				return nil, fmt.Errorf("%s has %d open child tickets; close them first or force it", id, open)
+				return nil, &OpenChildrenError{ID: id, Open: open}
 			}
 		}
 		t.Status, t.ClosedAt = StatusClosed, t.UpdatedAt
 		return withNote(map[string]any{}, note), nil
 	})
+}
+
+// OpenChildrenError refuses to close a ticket whose parent children are open.
+type OpenChildrenError struct {
+	ID   string
+	Open int
+}
+
+func (e *OpenChildrenError) Error() string {
+	return fmt.Sprintf("%s has %d open child tickets; close them first or force it", e.ID, e.Open)
 }
 
 func withNote(data map[string]any, note string) map[string]any {
@@ -215,7 +225,8 @@ func withNote(data map[string]any, note string) map[string]any {
 	return data
 }
 
-// Reopen returns a closed or deferred ticket to the queue, unassigned.
+// Reopen returns a closed or deferred ticket to the queue, unassigned and
+// with no defer date.
 func (s *Store) Reopen(ctx context.Context, by Actor, id string, g ticket.Guard) (Ticket, error) {
 	if err := operatorOnly(by, "reopen"); err != nil {
 		return Ticket{}, err
@@ -224,13 +235,14 @@ func (s *Store) Reopen(ctx context.Context, by Actor, id string, g ticket.Guard)
 		if t.Status != StatusClosed && t.Status != StatusDeferred {
 			return nil, fmt.Errorf("%s is %s, not closed or deferred", id, t.Status)
 		}
-		t.Status, t.Assignee, t.ClosedAt = StatusOpen, "", ""
+		t.Status, t.Assignee, t.ClosedAt, t.DeferUntil = StatusOpen, "", "", ""
 		return nil, nil
 	})
 }
 
 // Defer sets an open ticket aside. With until (RFC 3339) it stays open and
-// isn't ready before then; without, it is deferred until reopened.
+// isn't ready before then; without, it is deferred until reopened. Deferring
+// to the date it already has writes nothing.
 func (s *Store) Defer(ctx context.Context, by Actor, id string, g ticket.Guard, until string) (Ticket, error) {
 	if err := operatorOnly(by, "defer"); err != nil {
 		return Ticket{}, err
@@ -238,7 +250,8 @@ func (s *Store) Defer(ctx context.Context, by Actor, id string, g ticket.Guard, 
 	if until != "" {
 		at, err := time.Parse(time.RFC3339, until)
 		if err != nil {
-			return Ticket{}, fmt.Errorf("defer until: %w", err)
+			// time's error repeats the argument.
+			return Ticket{}, fmt.Errorf("defer until %s: want an RFC 3339 time like 2026-01-02T15:04:05Z", s.shown(until))
 		}
 		until = at.UTC().Format(layout)
 	}
@@ -249,6 +262,9 @@ func (s *Store) Defer(ctx context.Context, by Actor, id string, g ticket.Guard, 
 		if until == "" {
 			t.Status = StatusDeferred
 			return nil, nil
+		}
+		if until == t.DeferUntil {
+			return nil, errNoop
 		}
 		t.DeferUntil = until
 		return map[string]any{"until": until}, nil
@@ -290,7 +306,7 @@ func (s *Store) Edit(ctx context.Context, by Actor, id string, g ticket.Guard, e
 		if len(data) == 0 {
 			return nil, errNoop
 		}
-		return data, checkFields(*t)
+		return data, s.checkFields(*t)
 	})
 }
 
@@ -330,7 +346,7 @@ var kinds = []string{WaitsFor, Parent, DiscoveredFrom, Related}
 
 func (s *Store) checkLinkKind(by Actor, kind string) error {
 	if !slices.Contains(kinds, kind) {
-		return fmt.Errorf("unknown link kind %q (want one of %v)", kind, kinds)
+		return fmt.Errorf("unknown link kind %s (want one of %v)", s.shown(kind), kinds)
 	}
 	if by.Run != "" && kind == Parent {
 		return errors.New("a run can't add parent links")
@@ -353,7 +369,7 @@ func (s *Store) Link(ctx context.Context, by Actor, id, kind, other string, g ti
 		if by.Run != "" && !holds(by, t) && t.CreatedBy != by.String() {
 			return nil, fmt.Errorf("run %s can only link from its claimed ticket or tickets it created", by.Run)
 		}
-		if err := exists(ctx, tx, other); err != nil {
+		if err := s.exists(ctx, tx, other); err != nil {
 			return nil, err
 		}
 		if slices.Contains(t.Links, l) {
@@ -405,30 +421,38 @@ func (s *Store) Unlink(ctx context.Context, by Actor, id, kind, other string, g 
 	})
 }
 
+// Skip is a ticket CloseFiledBy left open, and why.
+type Skip struct {
+	ID  string
+	Err error // ticket.ErrChanged or *OpenChildrenError
+}
+
 // CloseFiledBy closes every ticket the run created that is still open or
 // deferred and unclaimed, each as its own change guarded by what FiledBy
-// read. A ticket claimed or edited in the meantime is left alone. It returns
-// the IDs it closed.
-func (s *Store) CloseFiledBy(ctx context.Context, by Actor, runID, note string) ([]string, error) {
+// read. A ticket claimed or edited in the meantime, or with open children,
+// is skipped; any other error stops it. It returns the IDs it closed and the
+// tickets it skipped.
+func (s *Store) CloseFiledBy(ctx context.Context, by Actor, runID, note string) (closed []string, skipped []Skip, err error) {
 	if err := operatorOnly(by, "close"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	filed, err := s.FiledBy(ctx, runID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var closed []string
 	none := ""
 	for _, t := range filed {
 		g := ticket.Guard{Revision: fmt.Sprint(t.Revision), Assignee: &none}
 		_, err := s.CloseTicket(ctx, by, t.ID, g, false, note)
-		if errors.Is(err, ticket.ErrChanged) {
-			continue
+		var children *OpenChildrenError
+		switch {
+		case errors.Is(err, ticket.ErrChanged) || errors.As(err, &children):
+			skipped = append(skipped, Skip{t.ID, err})
+		case err != nil:
+			return closed, skipped, err
+		default:
+			closed = append(closed, t.ID)
 		}
-		if err != nil {
-			return closed, err
-		}
-		closed = append(closed, t.ID)
 	}
-	return closed, nil
+	return closed, skipped, nil
 }
