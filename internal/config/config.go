@@ -303,6 +303,9 @@ func Load(dir string) (*Project, error) {
 	if !validPrefix.MatchString(p.Tickets.Prefix) {
 		return nil, fmt.Errorf("tickets.prefix %q must be a lowercase letter followed by lowercase letters or digits", p.Tickets.Prefix)
 	}
+	if err := p.Tickets.checkSource(abs, len(p.Routes) > 0); err != nil {
+		return nil, err
+	}
 	switch p.Settings.Workspace.Backend {
 	case "":
 		p.Settings.Workspace.Backend = workspace.Git

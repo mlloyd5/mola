@@ -42,7 +42,7 @@ case "$1" in
 esac
 `)
 	for _, name := range []string{"api", "web"} {
-		c.write(name+"/mola.yaml", "routes: [{match: {type: [bug, task]}, flow: fix}]")
+		c.write(name+"/mola.yaml", "tickets: {source: beads}\nroutes: [{match: {type: [bug, task]}, flow: fix}]")
 		c.write(name+"/flows/fix.yaml", "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 5}\nsteps:\n  s: {shell: 'true'}\n")
 		c.write(name+"/issues.json", "[]")
 	}
@@ -98,7 +98,7 @@ func (c *console) update(msg tea.Msg) tea.Cmd {
 
 func (c *console) refresh() string {
 	c.t.Helper()
-	c.update(loadBoard(c.t.Context(), c.m.sites))
+	c.update(loadBoard(c.t.Context(), c.m.sites, nil))
 	c.m.loading = false
 	c.update(c.m.read()())
 	return c.text()

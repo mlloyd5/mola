@@ -57,12 +57,13 @@ The footer lists the decisions available for the selected row. **Each one asks f
 |---|---|
 | `a` approve, `h` hold | Add or remove a ticket's approval label. Approving fails if the ticket was edited after you read it |
 | `c` complete, `r` release | Close a ticket after checking its finished run, or give it back to run again |
+| `f` close filed | Close the open tickets that run created, as listed in the question. Native tickets only |
 | `r` retry, `a` ack | Same as `mola inbox retry` and `ack` |
 | `m` mark failed | Same as `mola reconcile`, for stale manual runs |
 | `p` promote | Same verification and promotion as `mola promote`. Verification runs trusted project commands |
 | `x` dismiss | Hide a failed run or a winner from Attention. Its history is kept |
 
-Local state refreshes about once a second. Tickets are read every 30 seconds while Attention or Work is open, or when you press **g**. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
+Local state refreshes about once a second. While Attention or Work is open, native tickets are read on each refresh and Beads tickets every 30 seconds; press **g** to read both now. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
 
 For scripting, `status` shows run-level progress. Each unfinished run gets its own row with flow, run ID, current step, kind, visit, elapsed times, completed step count and cost **from completed steps**. A parallel step is one row, not live branch-level progress. The view excludes event data, prompts and outputs. Use `runs`, `show` and `experiments` for history.
 
@@ -271,10 +272,10 @@ Claims expire after 60 s without renewal. Polling automatically retries unstarte
 
 ### Routing tickets
 
-Plan work as [Beads](https://github.com/steveyegge/beads) tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Requires `bd` 1.4.0 or newer.
+Plan work as [Beads](https://github.com/steveyegge/beads) tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Requires `bd` 1.4.0 or newer. A project with routes must name its ticket source: `beads`, or `native` for tickets kept by `mola ticket` (see [docs/ticket-store.md](docs/ticket-store.md)).
 
 ```yaml
-tickets: {approve_label: approved}   # the default
+tickets: {source: beads, approve_label: approved}   # source is required with routes
 routes:                              # tried in order; the first match wins
   - match: {type: bug}
     flow: fix

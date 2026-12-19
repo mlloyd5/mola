@@ -11,7 +11,7 @@ import (
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
-	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 	"github.com/mlloyd5/mola/internal/trigger"
 )
 
@@ -31,7 +31,7 @@ func newBoard(t *testing.T) *board {
 	b := &board{t: t, dir: t.TempDir(), poll: map[string]trigger.Poller{}}
 	flow := "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 2}\nsteps:\n  s: {shell: 'true'}\n"
 	for name, body := range map[string]string{
-		"mola.yaml":      "routes:\n  - {match: {type: bug}, flow: fix}\n  - {match: {type: task}, flow: plan}\n",
+		"mola.yaml":      "tickets: {source: beads}\nroutes:\n  - {match: {type: bug}, flow: fix}\n  - {match: {type: task}, flow: plan}\n",
 		"flows/fix.yaml": flow, "flows/plan.yaml": flow,
 		"bin/bd": "#!/bin/sh\ntest ! -e \"$BOARD/down\" || { echo 'database is down' >&2; exit 1; }\ncat \"$BOARD/issues.json\"\n",
 	} {
@@ -47,7 +47,7 @@ func newBoard(t *testing.T) *board {
 	b.check(err)
 	t.Cleanup(func() { st.Close() })
 	b.srv = &Server{Engine: &engine.Engine{Project: p, Store: st, Log: slog.Default()}, Log: slog.Default()}
-	src, err := ticket.For(p)
+	src, err := ticketdb.SourceFor(p)
 	b.check(err)
 	t.Cleanup(func() { src.Close() })
 	for name, fl := range p.Flows {

@@ -12,6 +12,7 @@ import (
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 	"github.com/mlloyd5/mola/internal/trigger"
 )
 
@@ -82,7 +83,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	var src ticket.Source
 	if trigger.NeedsTickets(proj) {
 		var err error
-		if src, err = ticket.For(proj); err != nil {
+		if src, err = ticketdb.SourceFor(proj); err != nil {
 			return err
 		}
 		defer src.Close()
