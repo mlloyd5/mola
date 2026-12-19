@@ -199,3 +199,8 @@ func unchanged(ctx context.Context, src Source, t Ticket) (Ticket, error) {
 }
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// ValidID reports whether id is a ticket ID Mola accepts from Beads and from
+// an import: letters, digits, '.', '_' and '-', starting with a letter or
+// digit, so it is one shell word that can't be read as a flag.
+func ValidID(id string) bool { return validID.MatchString(id) }

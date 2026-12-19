@@ -52,6 +52,13 @@ every write but new and note takes it):
 Writes print the changed ticket's revision. A text argument of - reads stdin.
 -- ends the flags. With MOLA_RUN_ID set, writes are the run's and limited to
 its own tickets.
+
+Operator only:
+  export [-o file]            every ticket with its history as JSONL, by ID
+  import <file|->             restore an export into a store with no tickets
+  import -from-beads [-default-type T]
+                              copy bd export's tickets into a store with no
+                              tickets; Beads is left as it is
 `
 
 // Bounds on what context prints, so it fits in a prompt. Each part has its
@@ -110,14 +117,16 @@ func (c *ticketCmd) run(ctx context.Context, args []string) error {
 		return err
 	}
 	// Routing reads Beads, so a native write would go where nothing looks.
-	if c.p.Tickets.Source == config.SourceBeads {
-		return errors.New("this project's tickets are in Beads (tickets.source: beads); use bd")
+	// Copying Beads into tickets.db is how a project moves; importTickets
+	// checks the flag again once it is parsed.
+	if c.p.Tickets.Source == config.SourceBeads && !(args[0] == "import" && fromBeadsFlag(args[1:])) {
+		return errUseBD
 	}
 	cmds := map[string]func(context.Context, []string) error{
 		"new": c.create, "show": c.show, "list": c.list, "ready": c.ready, "search": c.search,
 		"context": c.context, "claim": c.claim, "note": c.note, "link": c.link, "unlink": c.unlink,
 		"edit": c.edit, "label": c.label, "defer": c.deferTicket, "reopen": c.reopen,
-		"release": c.release, "close": c.close,
+		"release": c.release, "close": c.close, "export": c.export, "import": c.importTickets,
 	}
 	run := cmds[args[0]]
 	if run == nil {
