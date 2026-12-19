@@ -162,7 +162,7 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 - **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.
 - **Close filed** is offered for native tickets when the run filed open tickets no one has claimed. It lists them, one `ID  title` line each, and closes exactly those; one claimed or edited since stays open. Complete and release say how many filed tickets will stay open, since their row, and with it `f`, goes away: after that, `mola ticket close -filed-by <run>` closes them.
 
-To send a ticket to another flow, change its type, labels or priority in Beads.
+To send a ticket to another flow, change its type, labels or priority: `mola ticket edit` and `mola ticket label` for native tickets, `bd` for Beads ones.
 
 **Other keys:** `Enter` reads the [ticket](#ticket) and `t` opens the timeline of its run.
 
@@ -487,7 +487,7 @@ Press `Enter` on a ticket in Attention or Work.
  ↑↓ scroll   esc close api-opz   q quit
 ```
 
-It shows the title, type, priority, Beads status, labels, routing state, description and acceptance criteria. Long lines wrap. Likely secrets are redacted. The text is as of the last ticket refresh.
+It shows the title, type, priority, status, labels, routing state, description and acceptance criteria. Long lines wrap. Likely secrets are redacted. The text is as of the last ticket refresh.
 
 **Keys:** `↑`/`↓` scroll one line at a time. `Esc` or `Enter` closes it. Decisions are made from the list, not from here.
 
