@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
 )
@@ -92,7 +93,9 @@ func (c *ticketCmd) export(ctx context.Context, args []string) error {
 }
 
 // outsideState refuses an export file that is the store, or anything in the
-// state directory, where it could replace tickets.db or mola.db.
+// state directory, where it could replace tickets.db or mola.db. Directories
+// are compared by identity, not by name, so a symbolic link or another
+// spelling on a case-insensitive filesystem is caught too.
 func (c *ticketCmd) outsideState(path string) error {
 	refused := fmt.Errorf("won't write the export to %s: it is in the state directory (%s); write it elsewhere", displayName(path), displayName(c.p.Settings.StateDir))
 	if fi, err := os.Stat(path); err == nil {
@@ -100,18 +103,25 @@ func (c *ticketCmd) outsideState(path string) error {
 			return refused
 		}
 	}
+	state, err := os.Stat(c.p.Settings.StateDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Then there is no store to replace, and nowhere in it to write.
+		return nil
+	} else if err != nil {
+		return err
+	}
 	dir, err := realPath(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	state, err := realPath(c.p.Settings.StateDir)
-	if err != nil {
-		return err
+	for ; ; dir = filepath.Dir(dir) {
+		if fi, err := os.Stat(dir); err == nil && os.SameFile(fi, state) {
+			return refused
+		}
+		if filepath.Dir(dir) == dir {
+			return nil
+		}
 	}
-	if rel, err := filepath.Rel(state, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return refused
-	}
-	return nil
 }
 
 // realPath is path made absolute with symbolic links resolved, as far as it
@@ -218,11 +228,53 @@ func (c *ticketCmd) importTickets(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(c.out, "imported %d tickets with %d events into %s\n", len(recs), events, c.path())
 	c.printReady(ready)
+	c.printAssigned(ticketdb.Assigned(recs))
 	// See "Decisions" in docs/ticket-store.md.
-	if _, err := os.Stat(filepath.Join(c.p.Settings.StateDir, "mola.db")); err == nil {
-		fmt.Fprintln(c.errOut, "mola.db remembers which ticket revisions were handled. If this export is older than tickets.db was, a ticket edited again can reach a revision that already ran and be skipped as done until it changes once more; check mola route.")
+	if _, err := os.Stat(c.molaDB()); err == nil {
+		fmt.Fprintln(c.errOut, revisionsWarning)
 	}
 	return nil
+}
+
+// revisionsWarning is printed when imported tickets may reuse revisions that
+// mola.db saw handled. See "Decisions" in docs/ticket-store.md.
+const revisionsWarning = "mola.db remembers which ticket revisions were handled. If an earlier tickets.db got further than these tickets, a ticket can be at, or reach when edited again, a revision that already ran, and is skipped as done until it changes once more; check mola route."
+
+func (c *ticketCmd) molaDB() string { return filepath.Join(c.p.Settings.StateDir, "mola.db") }
+
+// handledNatively reports whether mola.db has a delivery <id>@<revision> for
+// any of recs: a native store had these tickets before, so a redone import
+// can reuse revisions that ran. Deliveries made under Beads name a hash, not
+// a revision, so the first move from Beads finds none.
+func (c *ticketCmd) handledNatively(ctx context.Context, recs []ticketdb.Record) (bool, error) {
+	if _, err := os.Stat(c.molaDB()); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	st, err := store.Open(c.molaDB())
+	if err != nil {
+		return false, err
+	}
+	defer st.Close()
+	ids, err := st.EventIDs(ctx)
+	if err != nil {
+		return false, err
+	}
+	imported := map[string]bool{}
+	for _, r := range recs {
+		imported[r.ID] = true
+	}
+	for _, eid := range ids {
+		i := strings.LastIndexByte(eid, '@')
+		if i < 0 || !imported[eid[:i]] {
+			continue
+		}
+		if n, err := strconv.ParseInt(eid[i+1:], 10, 64); err == nil && n > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // fill imports recs into the project's store, creating it if needed, and
@@ -259,6 +311,15 @@ func (c *ticketCmd) fill(ctx context.Context, recs []ticketdb.Record) (int, erro
 // assignees and actors are imported as written, approval included.
 func (c *ticketCmd) printReady(n int) {
 	fmt.Fprintf(c.out, "approved and ready: %d (mola route shows which of them serve starts on once tickets.source is native)\n", n)
+}
+
+// printAssigned names the imported open or deferred tickets that have an
+// assignee. Release leaves a deferred ticket deferred, so it names reopen,
+// which clears the assignee too.
+func (c *ticketCmd) printAssigned(ids []string) {
+	if len(ids) > 0 {
+		fmt.Fprintf(c.out, "\nThese open or deferred tickets have an assignee, so they wait; mola ticket release <id> clears it from an open one, mola ticket reopen <id> from a deferred one: %s\n", displayName(strings.Join(ids, " ")))
+	}
 }
 
 // importBeads copies bd export's tickets into tickets.db. Beads is only read,
@@ -303,9 +364,13 @@ func (c *ticketCmd) importBeads(ctx context.Context, defType string) error {
 	if len(sum.LinksDropped) > 0 {
 		fmt.Fprintln(c.out, "\nbd export leaves out the targets of the links not imported, so a ticket that waited for one no longer does.")
 	}
-	if len(sum.Assigned) > 0 {
-		fmt.Fprintf(c.out, "\nThese open or deferred tickets have an assignee, so they wait; mola ticket release <id> clears it: %s\n", displayName(strings.Join(sum.Assigned, " ")))
+	c.printAssigned(sum.Assigned)
+	if _, err = fmt.Fprintln(c.out, "\nSet tickets.source: native, then compare mola route | sort with the copy saved before the import."); err != nil {
+		return err
 	}
-	_, err = fmt.Fprintln(c.out, "\nSet tickets.source: native, then compare mola route | sort with the copy saved before the import.")
-	return err
+	// The tickets are in; a mola.db that can't be read gets the warning.
+	if again, err := c.handledNatively(ctx, recs); err != nil || again {
+		fmt.Fprintln(c.errOut, revisionsWarning)
+	}
+	return nil
 }

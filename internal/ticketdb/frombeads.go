@@ -146,9 +146,6 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 		}
 		recs = append(recs, r)
 		sum.Events += len(r.Events)
-		if r.Assignee != "" && (r.Status == StatusOpen || r.Status == StatusDeferred) {
-			sum.Assigned = append(sum.Assigned, s.shown(r.ID))
-		}
 	}
 	// Links are checked only once every ticket maps, so a refused ticket
 	// isn't also reported as missing.
@@ -167,7 +164,7 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 		return cmp.Or(cmp.Compare(slices.Index(order, a.What), slices.Index(order, b.What)),
 			cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
 	})
-	slices.Sort(sum.Assigned)
+	sum.Assigned = Assigned(recs)
 	return recs, sum, nil
 }
 
@@ -363,7 +360,7 @@ func (s *Store) beadsTime(name, v string) (string, error) {
 // can find it with bd.
 func (s *Store) scanBeads(bi beadsIssue) error {
 	if f := s.secrets.First(bi.ID); f != nil {
-		return fmt.Errorf("the ticket ID looks like a secret (%s); nothing was written", f.Kind)
+		return fmt.Errorf("the ticket ID looks like a secret (%s)", f.Kind)
 	}
 	fields := []struct{ name, text string }{
 		{"title", bi.Title}, {"description", bi.Description}, {"design", bi.Design},

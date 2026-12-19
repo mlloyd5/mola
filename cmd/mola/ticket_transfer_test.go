@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
@@ -149,8 +150,37 @@ func TestTicketImportWarnsAboutRuns(t *testing.T) {
 	if err := cmdTicket(t.Context(), p, p.Secrets(), []string{"import", "-"}, strings.NewReader(data), &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stderr.String(), "already ran and be skipped") {
+	if !strings.Contains(stderr.String(), "a revision that already ran, and is skipped as done") {
 		t.Fatalf("%q", stderr.String())
+	}
+}
+
+// The state directory spelled in another case is the state directory where
+// the filesystem ignores case.
+func TestExportRefusesStateDirInAnotherCase(t *testing.T) {
+	ticketEnv(t)
+	src := ticketProject(t, "")
+	ok(t, src, "", "new", "One")
+	state := filepath.Join(src, ".mola")
+	openStore := func() error {
+		st, err := store.Open(filepath.Join(state, "mola.db"))
+		if err == nil {
+			st.Close()
+		}
+		return err
+	}
+	if err := openStore(); err != nil {
+		t.Fatal(err)
+	}
+	upper := filepath.Join(src, ".MOLA")
+	a, errA := os.Stat(upper)
+	b, errB := os.Stat(state)
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		t.Skip("the filesystem is case-sensitive")
+	}
+	fails(t, src, "it is in the state directory", "export", "-o", filepath.Join(upper, "mola.db"))
+	if err := openStore(); err != nil {
+		t.Fatal("mola.db was replaced:", err)
 	}
 }
 
@@ -242,7 +272,7 @@ func TestTicketImportFromBeads(t *testing.T) {
 	}
 	out = squash(ok(t, ticketProject(t, "tickets: {source: beads}\n"), "", "import", "-from-beads", "-default-type", "task"))
 	for _, want := range []string{"link not imported blocks external:other:cap 1", "a ticket that waited for one no longer does",
-		"mola ticket release <id> clears it: demo-b1"} {
+		"mola ticket reopen <id> from a deferred one: demo-b1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q:\n%s", want, out)
 		}
@@ -255,6 +285,60 @@ func TestTicketImportFromBeads(t *testing.T) {
 	}
 	fails(t, other, "bd export: bd broke", "import", "-from-beads")
 	noState(t, other)
+}
+
+// Moving from Beads beside a mola.db that only saw Beads is quiet; doing the
+// import again after deliveries of native revisions warns.
+func TestTicketImportFromBeadsAgainWarns(t *testing.T) {
+	ticketEnv(t)
+	fixture, err := os.ReadFile("../../internal/ticketdb/testdata/bd-export.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubBeads(t, string(fixture))
+	dir := ticketProject(t, "tickets: {source: beads}\n")
+	state := filepath.Join(dir, ".mola")
+	deliver := func(flow string, ids ...string) {
+		t.Helper()
+		st, err := store.Open(filepath.Join(state, "mola.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		var evs []event.Event
+		for _, id := range ids {
+			evs = append(evs, event.Event{ID: id})
+		}
+		if err := st.Enqueue(t.Context(), flow, "", "1", evs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	importBeads := func() string {
+		t.Helper()
+		p, err := config.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if err := cmdTicket(t.Context(), p, p.Secrets(), []string{"import", "-from-beads", "-default-type", "task"}, nil, &stdout, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		return stderr.String()
+	}
+	// A Beads event ID, and a native one for a ticket not imported.
+	deliver("fix", "demo-a1@0123456789abcdef", "other-1@1")
+	if got := importBeads(); got != "" {
+		t.Fatalf("the first move warned: %q", got)
+	}
+	for _, f := range []string{"tickets.db", "tickets.db-wal", "tickets.db-shm"} {
+		if err := os.Remove(filepath.Join(state, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	deliver("plan", "demo-a1@1")
+	if got := importBeads(); !strings.Contains(got, "a revision that already ran, and is skipped as done") {
+		t.Fatalf("no warning: %q", got)
+	}
 }
 
 // Every spelling flag takes as true gets past the first check, which only
