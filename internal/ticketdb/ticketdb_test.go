@@ -741,7 +741,7 @@ func TestRunRules(t *testing.T) {
 		"parent link":     second(s.Link(ctx, run1, mine.ID, Parent, other.ID, none)),
 		"create parent":   second(s.Create(ctx, run1, New{Title: "n", Links: []Link{{Parent, other.ID}}})),
 		"create approved": second(s.Create(ctx, run1, New{Title: "n", Labels: []string{"approved"}})),
-		"close filed":     third(s.CloseFiledBy(ctx, run1, "r1", "")),
+		"close filed":     third(s.CloseFiled(ctx, run1, []Ticket{other}, "")),
 	} {
 		if err == nil || errors.Is(err, ticket.ErrChanged) {
 			t.Errorf("%s: %v", name, err)
@@ -797,11 +797,60 @@ func TestCreate(t *testing.T) {
 	if n := mustCreate(t, s, run2, New{Title: "n", Links: []Link{{DiscoveredFrom, b.ID}}}); !slices.Equal(n.Links, []Link{{DiscoveredFrom, b.ID}}) {
 		t.Fatal(n.Links)
 	}
-	for _, n := range []New{{}, {Title: "x", Type: "story"}, {Title: "x", Priority: ptr(5)}, {Title: "x", Links: []Link{{WaitsFor, "mo-none"}}}} {
+	before := snapshot(t, s)
+	for _, n := range []New{{}, {Title: "x", Type: "story"}, {Title: "x", Priority: ptr(5)}, {Title: "x", Links: []Link{{WaitsFor, "mo-none"}}},
+		{Title: "two\nlines"}, {Title: "nul\x00"}, {Title: "bidi \u202e"}, {Title: "sep \u2028"}} {
 		if _, err := s.Create(ctx, Operator, n); err == nil {
-			t.Error("created", n)
+			t.Errorf("created %q", n.Title)
+		}
+		if err := CheckNew(options(), Operator, n); (err == nil) != (len(n.Links) > 0) {
+			t.Errorf("CheckNew %q: %v", n.Title, err)
 		}
 	}
+	if _, err := s.Edit(ctx, Operator, b.ID, ticket.Guard{}, Edit{Title: ptr("a\tb")}); err == nil {
+		t.Error("edited in a tab")
+	}
+	if after := snapshot(t, s); after != before {
+		t.Fatal("a refused create wrote")
+	}
+}
+
+// TestCreateBlocks links each -blocks ticket in the create's transaction,
+// so a missing or refused one leaves nothing behind.
+func TestCreateBlocks(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	x := mustCreate(t, s, Operator, New{Title: "x"})
+	y := mustCreate(t, s, Operator, New{Title: "y"})
+	n := mustCreate(t, s, Operator, New{Title: "n", Blocks: []string{x.ID, y.ID, x.ID}})
+	for _, o := range []Ticket{x, y} {
+		got, _ := s.Get(ctx, o.ID)
+		if got.Revision != 2 || !slices.Equal(got.Links, []Link{{WaitsFor, n.ID}}) {
+			t.Fatal(got)
+		}
+		if events, _ := s.Events(ctx, o.ID); events[1].Kind != "link" || events[1].Actor != "operator" {
+			t.Fatal(events)
+		}
+	}
+	mine := mustCreate(t, s, run1, New{Title: "mine"})
+	before := snapshot(t, s)
+	for name, n := range map[string]New{
+		"missing":       {Title: "orphan", Blocks: []string{x.ID, "mo-zzzz"}},
+		"cycle":         {Title: "loop", Links: []Link{{WaitsFor, x.ID}}, Blocks: []string{x.ID}},
+		"not the run's": {Title: "theirs", Blocks: []string{x.ID}},
+	} {
+		by := Operator
+		if name == "not the run's" {
+			by = run1
+		}
+		if _, err := s.Create(ctx, by, n); err == nil {
+			t.Error(name)
+		}
+	}
+	if after := snapshot(t, s); after != before {
+		t.Fatal("a refused create wrote:\n", before, "\n", after)
+	}
+	mustCreate(t, s, run1, New{Title: "found", Blocks: []string{mine.ID}})
 }
 
 func TestSearch(t *testing.T) {
@@ -876,7 +925,7 @@ func TestSearch(t *testing.T) {
 	}
 }
 
-func TestCloseFiledBy(t *testing.T) {
+func TestCloseFiled(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
 	mine := mustCreate(t, s, Operator, New{Title: "mine"})
@@ -888,7 +937,11 @@ func TestCloseFiledBy(t *testing.T) {
 	s.Defer(ctx, Operator, n2.ID, ticket.Guard{}, "")
 	elsewhere := mustCreate(t, s, run2, New{Title: "elsewhere"})
 
-	closed, skipped, err := s.CloseFiledBy(ctx, Operator, "r1", "not needed")
+	filed, err := s.FiledBy(ctx, "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed, skipped, err := s.CloseFiled(ctx, Operator, filed, "not needed")
 	want := []string{n1.ID, n2.ID}
 	slices.Sort(want)
 	if err != nil || !slices.Equal(closed, want) || skipped != nil {
@@ -905,37 +958,56 @@ func TestCloseFiledBy(t *testing.T) {
 	}
 }
 
-// TestCloseFiledByEmptyRun: Actor{""} is the operator, so an unset run ID
-// would otherwise close the operator's backlog.
-func TestCloseFiledByEmptyRun(t *testing.T) {
+// TestCloseFiledShownOnly closes only what was shown, as it was shown: a
+// ticket filed, edited or claimed after the listing stays open.
+func TestCloseFiledShownOnly(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
-	mustCreate(t, s, Operator, New{Title: "operator's"})
-	before := snapshot(t, s)
-	if _, err := s.FiledBy(ctx, ""); err == nil {
-		t.Fatal("FiledBy accepted an empty run")
+	edited := mustCreate(t, s, run1, New{Title: "edited"})
+	claimed := mustCreate(t, s, run1, New{Title: "claimed"})
+	kept := mustCreate(t, s, run1, New{Title: "kept"})
+	shown, _ := s.FiledBy(ctx, "r1")
+	later := mustCreate(t, s, run1, New{Title: "later"})
+	s.AddLabel(ctx, Operator, edited.ID, "approved", ticket.Guard{})
+	s.Claim(ctx, run2, claimed.ID, rev(claimed))
+	closed, skipped, err := s.CloseFiled(ctx, Operator, shown, "")
+	if err != nil || !slices.Equal(closed, []string{kept.ID}) || len(skipped) != 2 {
+		t.Fatal(closed, skipped, err)
 	}
-	if _, _, err := s.CloseFiledBy(ctx, Operator, "", "oops"); err == nil {
-		t.Fatal("CloseFiledBy accepted an empty run")
+	for _, sk := range skipped {
+		if !errors.Is(sk.Err, ticket.ErrChanged) {
+			t.Fatal(sk)
+		}
 	}
-	if after := snapshot(t, s); after != before {
-		t.Fatal("wrote:\n", before, "\n", after)
+	for _, id := range []string{edited.ID, later.ID} {
+		if got, _ := s.Get(ctx, id); got.Status != StatusOpen {
+			t.Errorf("%s: %s", id, got.Status)
+		}
 	}
 }
 
-// TestCloseFiledBySkips closes the rest when one filed ticket has an open
+// TestFiledByEmptyRun: Actor{""} is the operator, so an unset run ID would
+// otherwise list the operator's backlog for closing.
+func TestFiledByEmptyRun(t *testing.T) {
+	s := openTest(t)
+	mustCreate(t, s, Operator, New{Title: "operator's"})
+	if _, err := s.FiledBy(t.Context(), ""); err == nil {
+		t.Fatal("FiledBy accepted an empty run")
+	}
+}
+
+// TestCloseFiledSkips closes the rest when one filed ticket has an open
 // child, wherever it sorts.
-func TestCloseFiledBySkips(t *testing.T) {
+func TestCloseFiledSkips(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
-	var filed []string
 	for i := range 6 {
-		filed = append(filed, mustCreate(t, s, run1, New{Title: fmt.Sprint("n", i)}).ID)
+		mustCreate(t, s, run1, New{Title: fmt.Sprint("n", i)})
 	}
-	slices.Sort(filed)
-	parent := filed[2]
+	filed, _ := s.FiledBy(ctx, "r1")
+	parent := filed[2].ID
 	mustCreate(t, s, Operator, New{Title: "child", Links: []Link{{Parent, parent}}})
-	closed, skipped, err := s.CloseFiledBy(ctx, Operator, "r1", "")
+	closed, skipped, err := s.CloseFiled(ctx, Operator, filed, "")
 	var oc *OpenChildrenError
 	if err != nil || len(closed) != 5 || slices.Contains(closed, parent) ||
 		len(skipped) != 1 || skipped[0].ID != parent || !errors.As(skipped[0].Err, &oc) {

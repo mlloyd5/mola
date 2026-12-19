@@ -216,17 +216,9 @@ func OpenExisting(path string, o Options) (*Store, error) {
 }
 
 func open(path string, o Options, create bool) (*Store, error) {
-	if o.Prefix == "" {
-		o.Prefix = "t"
-	}
-	if !validPrefix.MatchString(o.Prefix) {
-		return nil, fmt.Errorf("ticket prefix %q must be a lowercase letter followed by lowercase letters or digits", o.Prefix)
-	}
-	if o.ApproveLabel == "" {
-		o.ApproveLabel = "approved"
-	}
-	if o.Secrets == nil {
-		o.Secrets = secret.New(os.Environ(), nil)
+	s, err := settings(o)
+	if err != nil {
+		return nil, err
 	}
 	if create {
 		if err := createFile(path); err != nil {
@@ -244,7 +236,25 @@ func open(path string, o Options, create bool) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, prefix: o.Prefix, approveLabel: o.ApproveLabel, secrets: o.Secrets}, nil
+	s.db = db
+	return s, nil
+}
+
+// settings is a Store with o's defaults and no database yet.
+func settings(o Options) (*Store, error) {
+	if o.Prefix == "" {
+		o.Prefix = "t"
+	}
+	if !validPrefix.MatchString(o.Prefix) {
+		return nil, fmt.Errorf("ticket prefix %q must be a lowercase letter followed by lowercase letters or digits", o.Prefix)
+	}
+	if o.ApproveLabel == "" {
+		o.ApproveLabel = "approved"
+	}
+	if o.Secrets == nil {
+		o.Secrets = secret.New(os.Environ(), nil)
+	}
+	return &Store{prefix: o.Prefix, approveLabel: o.ApproveLabel, secrets: o.Secrets}, nil
 }
 
 // createFile makes the file before SQLite does, which would make it 0666

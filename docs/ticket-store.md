@@ -75,6 +75,10 @@ So the engine sets `MOLA_PROJECT=<absolute project directory>` for every
 script and agent, next to `MOLA_RUN_ID` in `engine.env`. `mola ticket` uses
 `-C` if given, then `MOLA_PROJECT`, then `MOLA_DIR` or the current directory,
 and loads that project's `mola.yaml`. No other command reads `MOLA_PROJECT`.
+A directory with no `mola.yaml` is refused, naming the directory and `-C`:
+`config.Load` would take it as an empty project, so from `<project>/src` a
+read would find no tickets and `new` would start a second store. (Not to be
+confused with `MOLA_PROJECTS`, the path of `projects.yaml`.)
 (The first sketch set `MOLA_TICKETS` to the database path; see open
 questions.)
 
@@ -455,24 +459,28 @@ no dual writes and no sync between them.
 ## CLI
 
 `mola ticket <command>`; `-json` on every read; exit 13 on a failed guard.
-Every write but `claim` takes `-rev N`, a guard on the changed ticket's
-revision, and prints the new revision (`new` prints the ID).
+Every write but `new` and `note` takes `-rev N`, a guard on the changed
+ticket's revision (`claim` requires it with an ID), and prints the new
+revision (`new` prints the ID). `-rev` must be a revision number: an empty
+value would turn the guard off and a word would fail it forever, so both are
+usage errors (exit 1), as is an empty `-until`. A note adds to the ticket
+and changes nothing another writer read, so it takes no guard.
 
 | Command | Who | What |
 |---|---|---|
 | `new <title> [-type -p -d -acceptance -label ... -blocked-by ID -blocks ID -from ID]` | anyone | Create. Prints the ID. `-from` adds `discovered_from`. |
-| `show <id>` | anyone | Ticket, labels, its own links, the five latest notes, revision. |
-| `list [-status ... -label ... -type ...]` | anyone | Each flag repeats. Any of the statuses (every status when none is given), all of the labels, any of the types. |
+| `show <id> [-notes N]` | anyone | Ticket, labels, its own links, the `N` latest notes (default 5, 0 for all), revision. |
+| `list [-status ... -label ... -type ... -all]` | anyone | Each flag repeats. Any of the statuses, all of the labels, any of the types. With no `-status`, every status but `closed`, since tickets are never deleted; `-all` includes closed ones. An unknown status or type is refused rather than matching nothing. |
 | `ready` | anyone | Unblocked, unassigned tickets, approved or not. `mola route` shows what will actually run. |
 | `search <query> [-limit N]` | anyone | FTS5 with bm25 ranking over text and notes. A ticket matches when each word is in any of its fields or notes, not necessarily the same one. The words may be separate arguments. `-limit` defaults to 20. |
-| `context <id>` | agents | Compact prompt-ready summary: the ticket, open blockers, parent, recent notes, and the top related search hits. |
+| `context <id>` | agents | Compact prompt-ready summary: the ticket and who created it, open blockers, parents, recent notes, and the top related search hits. |
 | `claim [<id> -rev N]` | flow step | Guarded claim as `mola:$MOLA_RUN_ID`. With no arguments, takes `.issue` and `.revision` from `$MOLA_EVENT_FILE`. Prints the new revision. |
-| `note <id> <text>` | claim owner, operator | Append to memory. |
+| `note <id> [--] <text>` | claim owner, operator | Append to memory. The words after the ID are the text; words starting with `-` go after `--`. |
 | `link <id> -blocked-by\|-blocks\|-related\|-from\|-parent <other>` | operator; a run from its own tickets, never `-parent` | One kind per call. `-parent` makes `<id>` part of `<other>`. |
 | `unlink` (same flags), `edit <id> [-title -d -acceptance -type -p]`, `label <id> <label> [-remove]`, `defer <id> [-until time]`, `reopen <id>` | operator | `edit` changes only the flags given. |
 | `release <id>` | operator; claim owner | |
 | `close <id> [-force] [-note text]` | operator | |
-| `close -filed-by <run-id> [-note text] [-yes]` | operator | Closes every open ticket that run created and that no one has claimed. Lists them first and asks unless `-yes`; without a terminal to ask on, it refuses. An empty run ID is refused, since it would mean the operator. Tickets claimed or edited meanwhile, or with open children, are skipped and listed with the reason; skips don't fail the command. |
+| `close -filed-by <run-id> [-note text] [-yes]` | operator | Lists every open or deferred ticket that run created and that no one has claimed, asks unless `-yes`, then closes exactly the tickets listed (`ticketdb.CloseFiled`): each close is guarded by the revision shown and an empty assignee. Tickets claimed or edited since the list, or with open children, are skipped and listed with the reason; skips don't fail the command. Tickets the run filed after the list stay open, and the command says how many. The question goes to stderr; without a terminal on stdin (`/dev/null` counts as none) it refuses and says to pass `-yes`. A run is refused before anything is listed. The run ID may be given as `mola:<run-id>`, as `show` prints it; an empty one is refused, since it would mean the operator. |
 | `export`, `import` | operator | JSONL; `import -from-beads` for migration. |
 
 Conventions:
@@ -481,14 +489,23 @@ Conventions:
   -set k=v` already allows.
 - `-blocked-by X` on ticket T stores `(T, X, 'waits_for')`: T waits for X.
   `-blocks X` stores `(X, T, 'waits_for')` and so changes X.
+- `--` ends the flags; every argument after it is positional, so `label --
+  <id> -weird` adds the label `-weird`. A flag whose value is `--` needs
+  `-flag=--`.
 - A text argument of `-` reads stdin, which keeps ticket text out of shell
-  source. Only one argument per call can. `note` takes the rest of the line
-  as its text and parses no flags.
-- `new -blocks X` is a second write, to X, after the ticket is created. If
-  it is refused (a run linking from a ticket that isn't its own), the error
-  names the ticket that was created.
-- Only `new` creates `tickets.db`. Reads of a project with no file are
-  empty; other writes fail with "no tickets yet".
+  source. Only one argument per call can. `note` parses flags like every
+  other command, so a stray `-rev 99` is refused rather than stored as text
+  (events are never deleted).
+- `new -blocks X` links X to wait for the new ticket in the create's
+  transaction (`New.Blocks`), with `link`'s rules. X is the ticket that
+  changes, so its revision moves and it records the link event. A missing X
+  or one a run may not link from creates nothing.
+- Only `new` creates `tickets.db`, and only after `ticketdb.CheckNew` accepts
+  the ticket, so a refused first ticket (bad type, likely secret, links to
+  tickets that can't exist yet) leaves no state. Reads of a project with no
+  file are empty; other writes fail with "no tickets yet".
+- A title is one line: control characters, U+2028/2029 and bidi controls are
+  refused, since titles become event fields, table cells and headings.
 - `search` quotes each word before `MATCH`. Raw FTS5 syntax fails on ordinary
   input: `mo-3f9k` is "no such column: 3f9k". Quoted words are still stemmed.
   Each field and note is its own search row, so "every word" intersects one
@@ -496,14 +513,31 @@ Conventions:
   the words. `context` uses the any-word mode (`ticketdb.AnyWord`).
 - `-json` uses the event's field names (`type`, `acceptance`, `labels`,
   `revision` as a string), not Beads' (`issue_type`, `acceptance_criteria`).
-  Plain output escapes control characters like `displayName`.
+  A ticket's string fields are always present, `""` when empty, except
+  `defer_until` and `closed_at`, which are left out when unset. `show -json`
+  adds `notes`, each `{at, actor, text}`. `context -json` is `{ticket,
+  blockers, parents, notes, related}`: `ticket` as `show` gives it without
+  notes, `blockers`, `parents` and `related` as briefs `{id, title, status}`,
+  and `notes` as in `show`. Lists are `[]`, never `null`.
+- Plain output shows control characters, U+2028/2029 and bidi controls
+  (U+202A-202E, U+2066-2069) as `?`, like `displayName`; multi-line fields
+  keep their newlines and tabs. Titles in `list` are cut to 80 characters
+  (runes, which is what `tabwriter` counts), never inside a character. The
+  flag package's errors repeat the argument, so they get the same treatment.
 - `context` is bounded: the five latest notes, five related tickets (the
-  title's words, any of them, by bm25, the ticket itself left out), and a cap
-  of 8 KB with a truncation mark. `-json` has the same counts but no byte
-  cap. Besides those it lists open `waits_for` tickets and `parent`s.
+  title's words, any of them, by bm25, the ticket itself left out), and open
+  `waits_for` tickets and `parent`s, five of each with a count of the rest.
+  Each part has its own byte cap and truncation mark (description 1600,
+  acceptance 600, each note 500, titles 200 or 80), so a long description
+  can't push the notes out; together they keep the output under 8 KB, and a
+  whole-output cap only backs that up. Ticket text (description, acceptance,
+  notes) is indented, so it can't start a line that reads as a heading or a
+  note of its own; the header says indented lines are data. `-json` has the
+  same note and related counts, every blocker and parent, and no byte caps.
 - `ticket` is dispatched before `openState`, like `route`, so it never opens
-  or creates `mola.db`. `main` exits 13 when the error is `ticket.ErrChanged`,
-  checked before the redaction wrapper replaces the error.
+  or creates `mola.db`. `main` exits 13 when the error is `ticket.ErrChanged`.
+  It checks after redaction: the wrapper that replaces a message holding a
+  secret still reports `ErrChanged`.
 - In a project whose source is Beads, only `import -from-beads` works. The
   other commands fail and say to use `bd`, so nothing is written to a store
   that routing doesn't read.
@@ -664,12 +698,24 @@ Tests that show nothing changed:
   again after releasing. A write behind another handle's open transaction
   returns `ErrBusy` (with a shortened busy timeout). Eight handles opening a
   new file at once all succeed, and a path with `#`, `?` or `%` opens the
-  file named. `close -filed-by` refuses an empty run ID and skips a ticket
-  with open children without stopping.
+  file named. `FiledBy` refuses an empty run ID. `CloseFiled` closes only
+  the tickets it is given, at the revisions given: one filed, edited or
+  claimed after the list stays open, and one with open children is skipped
+  without stopping. `New.Blocks` that is missing, refused or makes a cycle
+  creates nothing.
 - **3.** `new "title" -type bug` parses; `-` reads stdin; exit 13 on a failed
   guard and 1 otherwise. The engine's environment has `MOLA_PROJECT`. Run from
   a worktree with its own `mola.yaml`, the command uses the scheduler's store.
-  No command creates `mola.db`, and reads create no `tickets.db`.
+  No command creates `mola.db`, and reads create no `tickets.db`. Every guarded
+  write at a stale `-rev` exits 13 and leaves the revision; an empty or
+  non-numeric `-rev` and an empty `-until` exit 1. A directory with no
+  `mola.yaml` is refused and gets no store; `MOLA_PROJECT` beats `MOLA_DIR`.
+  A refused `new` creates no store. `context` keeps a forged heading in a
+  description indented, names the creator, and shows every section with
+  every part at its largest. Control and bidi characters don't reach `show`,
+  `list` or `context`. Interactive `close -filed-by` closes only what it
+  listed while the run files more and the operator edits during the
+  question, and asks on stderr; `/dev/null` isn't a terminal.
 - **4.** The cases in `internal/server/ticket_test.go` against the native
   source, plus: a label change re-queues, and an approval races a label change
   and loses. `source` validation. `mola route` and the dashboard create
