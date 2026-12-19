@@ -44,8 +44,13 @@ func (f *fake) Update(_ context.Context, id string, g Guard, c Change) error {
 	f.writes, f.guarded = append(f.writes, w), append(f.guarded, g)
 	return nil
 }
-func (f *fake) EventID(t Ticket) string { return t.ID + "@" + t.Title }
-func (f *fake) Close() error            { return nil }
+
+// EventID moves with the title and labels, as a real source's moves with
+// every change.
+func (f *fake) EventID(t Ticket) string {
+	return t.ID + "@" + t.Title + "|" + strings.Join(t.Labels, ",")
+}
+func (f *fake) Close() error { return nil }
 
 func project() *config.Project {
 	return &config.Project{
@@ -61,15 +66,14 @@ func TestApprove(t *testing.T) {
 	ctx := t.Context()
 	p := project()
 	seen := Ticket{ID: "w-1", Title: "T", Status: "open"}
-	d := Decide(p, seen, true)
 	for name, now := range map[string]Ticket{
 		"text":     {ID: "w-1", Title: "edited", Status: "open"},
 		"status":   {ID: "w-1", Title: "T", Status: "in_progress"},
 		"assignee": {ID: "w-1", Title: "T", Status: "open", Assignee: "someone"},
-		"route":    {ID: "w-1", Title: "T", Status: "open", Labels: []string{"urgent"}},
+		"labels":   {ID: "w-1", Title: "T", Status: "open", Labels: []string{"urgent"}},
 	} {
 		f := &fake{tickets: map[string]Ticket{"w-1": now}}
-		if err := Approve(ctx, f, p, seen, d); err == nil {
+		if err := Approve(ctx, f, p, seen); err == nil {
 			t.Errorf("approved after a change to its %s", name)
 		}
 		if f.writes != nil {
@@ -78,7 +82,7 @@ func TestApprove(t *testing.T) {
 	}
 
 	f := &fake{tickets: map[string]Ticket{"w-1": seen}}
-	if err := Approve(ctx, f, p, seen, d); err != nil {
+	if err := Approve(ctx, f, p, seen); err != nil {
 		t.Fatal(err)
 	}
 	if f.writes[0] != "add w-1 approved" || f.guarded[0] != (Guard{Revision: "7"}) {

@@ -133,10 +133,6 @@ type siteWork struct {
 	err      error
 }
 
-// boardAge is how long a board in which no project has routes is kept: there
-// are no tickets to read, but mola.yaml may gain routes.
-const boardAge = 30 * time.Second
-
 // merge is b with v's reading of each project that v read later. Readings can
 // overlap, a decision's with the refresh's, and arrive in any order; keeping
 // whichever arrived last could drop the decision's result.
@@ -165,19 +161,6 @@ func (b *board) oldest() time.Time {
 		}
 	}
 	return at
-}
-
-// due reports whether a refresh should read tickets again.
-func (b *board) due() bool {
-	if time.Since(b.at) > boardAge {
-		return true
-	}
-	for _, w := range b.sites {
-		if !w.noRoutes {
-			return true
-		}
-	}
-	return false
 }
 
 // loadBoard reads every project's tickets.

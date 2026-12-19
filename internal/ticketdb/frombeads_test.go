@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -275,8 +276,8 @@ func readyIDs(t *testing.T, s *Store) []string {
 	return ids
 }
 
-// Every ticket that can't be imported is named at once, without the line of
-// a bd export the operator never saw.
+// Every ticket that can't be imported is named at once, with its line, which
+// helps with a file the operator passed.
 func TestFromBeadsReportsAll(t *testing.T) {
 	data := replaceLine(t, bdExport(t), "demo-a7", func(m map[string]any) { m["status"] = "pinned" })
 	data = replaceLine(t, data, "demo-a2", func(m map[string]any) { m["title"] = "a\tb" })
@@ -292,8 +293,10 @@ func TestFromBeadsReportsAll(t *testing.T) {
 			t.Errorf("lacks %q: %v", want, err)
 		}
 	}
-	if fileLine.MatchString(err.Error()) {
-		t.Errorf("names a line: %v", err)
+	for _, want := range []string{"line 2, ticket demo-a2: ", "line 3, ticket demo-a3: "} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("lacks %q: %v", want, err)
+		}
 	}
 }
 
@@ -357,7 +360,7 @@ func TestFromBeadsRefusals(t *testing.T) {
 		{"bad time", "created_at yesterday isn't an RFC 3339 time", "task", set("demo-a7", "created_at", "yesterday")},
 		{"two-line title", "one line", "task", set("demo-a7", "title", "a\nb")},
 		{"priority", "priority 9", "task", set("demo-a7", "priority", 9)},
-		{"not JSON", "bd export printed a line that isn't a ticket: invalid character", "task", append(append([]byte{}, data...), "{oops\n"...)},
+		{"not JSON", "line 9: this isn't a bd export ticket: invalid character", "task", append(append([]byte{}, data...), "{oops\n"...)},
 		{"secret title", "ticket demo-a1: title: refusing to import a likely secret", "task", set("demo-a1", "title", token)},
 		{"secret description", "description: refusing", "task", set("demo-a1", "description", token)},
 		{"secret design", "design: refusing", "task", set("demo-a1", "design", token)},
@@ -378,7 +381,7 @@ func TestFromBeadsRefusals(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			_, _, err := FromBeads(options(), c.data, c.defaultType)
-			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), token) || fileLine.MatchString(err.Error()) {
+			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), token) || c.defaultType != "story" && !fileLine.MatchString(err.Error()) {
 				t.Fatalf("want %q, got %v", c.want, err)
 			}
 		})
@@ -392,5 +395,27 @@ func TestFromBeadsIgnoresCounts(t *testing.T) {
 	recs, sum, err := FromBeads(options(), []byte(line), "")
 	if err != nil || len(recs) != 1 || len(sum.NotImported) != 0 {
 		t.Fatal(recs, sum, err)
+	}
+}
+
+// A mola ticket export passed to -from-beads is refused rather than mapped
+// as Beads, which would drop its events, links and revisions.
+func TestFromBeadsRefusesNativeExport(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "tickets.db"), options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	mustCreate(t, s, Operator, New{Title: "a", Type: "bug"})
+	var native bytes.Buffer
+	if _, err := s.Export(t.Context(), &native); err != nil {
+		t.Fatal(err)
+	}
+	noEvents := regexp.MustCompile(`,"events":\[.*\]`).ReplaceAll(native.Bytes(), nil)
+	for name, data := range map[string][]byte{"export": native.Bytes(), "type without issue_type": noEvents} {
+		_, _, err := FromBeads(options(), append(bdExport(t), data...), "task")
+		if err == nil || !strings.Contains(err.Error(), "line 9: this looks like mola ticket export output; use mola ticket import <file> without -from-beads") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

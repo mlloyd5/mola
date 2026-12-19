@@ -178,7 +178,7 @@ func TestTicketsExample(t *testing.T) {
 	check(err)
 	defer src.Close()
 	seen := find(draft, workUnapproved)
-	check(ticket.Approve(t.Context(), src, proj, seen.t, seen.Decision))
+	check(ticket.Approve(t.Context(), src, proj, seen.t))
 	find(draft, workRouted)
 	check(ticket.Hold(t.Context(), src, "approved", draft))
 	find(draft, workUnapproved)

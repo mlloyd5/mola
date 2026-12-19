@@ -33,8 +33,9 @@ func TestRouteAllReportsBrokenProjects(t *testing.T) {
 	}
 	write("broken/.mola/tickets.db", strings.Repeat("not a database ", 512))
 	id := ok(t, filepath.Join(root, "good"), "", "new", "leak", "-type", "bug", "-label", "approved")
-	// Text the store would refuse, as if from an older version: route must
-	// still neither print the secret nor pass the escape on.
+	// Text the store would refuse now: a secret that became known after it
+	// was written, or a hand-edited file. route must still neither print the
+	// secret nor pass the escape on.
 	token := "ghp_" + strings.Repeat("a1B2", 9)
 	db, err := sql.Open("sqlite", filepath.Join(root, "good", ".mola", "tickets.db"))
 	if err != nil {

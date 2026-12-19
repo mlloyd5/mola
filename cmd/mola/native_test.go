@@ -278,26 +278,6 @@ func TestCloseFiledListsEveryTicket(t *testing.T) {
 	}
 }
 
-// Tickets are read on every refresh while a project has routes; a board
-// with none is kept for boardAge, in case mola.yaml gains some.
-func TestBoardReadsOnEachRefresh(t *testing.T) {
-	routed, unrouted := &site{}, &site{}
-	now := time.Now()
-	b := &board{at: now, sites: map[*site]siteWork{unrouted: {noRoutes: true, at: now}}}
-	if b.due() {
-		t.Fatal("a board with no routes read again before boardAge")
-	}
-	b.sites[routed] = siteWork{at: now}
-	if !b.due() {
-		t.Fatal("tickets not read on refresh")
-	}
-	old := now.Add(-boardAge - time.Second)
-	b = &board{at: old, sites: map[*site]siteWork{unrouted: {noRoutes: true, at: old}}}
-	if !b.due() {
-		t.Fatal("a board with no routes not read after boardAge")
-	}
-}
-
 func TestTicketHelpOutsideProject(t *testing.T) {
 	ticketEnv(t)
 	out, err := mola(t, "", "-C", t.TempDir(), "ticket", "help")
@@ -307,8 +287,8 @@ func TestTicketHelpOutsideProject(t *testing.T) {
 }
 
 // A project with .beads/ and no tickets.db may still have its tickets in
-// Beads: every mola ticket command but import refuses it, and says how to
-// move, so a first new can't start a second backlog. tickets.source: beads
+// Beads: validate, route and every mola ticket command but import refuse
+// it, and say how to move, so a first new can't start a second backlog. tickets.source: beads
 // no longer loads.
 func TestTicketRefusedWithTicketsLeftInBeads(t *testing.T) {
 	ticketEnv(t)
@@ -322,8 +302,8 @@ func TestTicketRefusedWithTicketsLeftInBeads(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"ticket", "new", "x"}, {"ticket", "list"}, {"ticket", "claim"}, {"ticket", "close", "t-1"}, {"ticket", "export"}, {"route"}} {
-		if _, err := mola(t, "", append([]string{"-C", dir}, args...)...); err == nil || !strings.Contains(err.Error(), "has .beads/ but no") || !strings.Contains(err.Error(), "mola ticket import -from-beads") {
+	for _, args := range [][]string{{"ticket", "new", "x"}, {"ticket", "list"}, {"ticket", "claim"}, {"ticket", "close", "t-1"}, {"ticket", "export"}, {"route"}, {"validate"}} {
+		if _, err := mola(t, "", append([]string{"-C", dir}, args...)...); err == nil || !strings.Contains(err.Error(), "found Beads tickets in "+filepath.Join(dir, ".beads")) || !strings.Contains(err.Error(), "mola ticket import -from-beads") {
 			t.Fatal(args, err)
 		}
 	}

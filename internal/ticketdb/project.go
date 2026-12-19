@@ -33,26 +33,69 @@ func SourceFor(p *config.Project) (ticket.Source, error) {
 	return &lazy{path: Path(p), o: OptionsFor(p)}, nil
 }
 
-// CheckMoved refuses to read a project that has a .beads directory but no
-// tickets.db and no tickets.source setting. Until Mola dropped its Beads
-// adapter, such a project's tickets were read with bd; reading it now would
-// show an empty board and start nothing, as if the backlog were gone. Running
-// mola ticket import -from-beads creates tickets.db, and setting
-// tickets.source: native says to start without them. Like the old
-// tickets.source check it looks only in the project directory, not in the
-// parents where bd also looks.
+// CheckMoved refuses to read a project whose tickets may still be in Beads:
+// it has a mola.yaml with no tickets.source setting, a .beads directory, and
+// no tickets.db with a ticket in it. Until Mola dropped its Beads adapter,
+// such a project's tickets were read with bd; reading it now would show an
+// empty board and start nothing, as if the backlog were gone. Running mola
+// ticket import -from-beads fills tickets.db, and setting tickets.source:
+// native says to start without them. An empty tickets.db doesn't count,
+// since an import that failed part way may leave one. A directory without
+// mola.yaml isn't a Mola project to fix, so it is never refused.
 func CheckMoved(p *config.Project) error {
 	if p.Tickets.Source != "" {
 		return nil
 	}
-	if fi, err := os.Stat(filepath.Join(p.Dir, ".beads")); err != nil || !fi.IsDir() {
+	if _, err := os.Stat(filepath.Join(p.Dir, "mola.yaml")); err != nil {
 		return nil
 	}
-	if _, err := os.Stat(Path(p)); !errors.Is(err, fs.ErrNotExist) {
+	beads := beadsDir(p.Dir)
+	if beads == "" {
 		return nil
 	}
-	return fmt.Errorf("this project has .beads/ but no %s: Mola no longer reads Beads. "+
-		"Run mola ticket import -from-beads to move its tickets, or set tickets: {source: native} in mola.yaml to start without them", Path(p))
+	if n, err := ticketCount(p); err != nil || n > 0 {
+		return err
+	}
+	return fmt.Errorf("found Beads tickets in %s but none in %s: Mola no longer reads Beads. "+
+		"Run mola ticket import -from-beads to move them, or set tickets: {source: native} in mola.yaml to start without them", beads, Path(p))
+}
+
+// beadsDir is the .beads directory bd would use for dir, looking in dir and
+// its parents up to the top of its Git checkout, or "" if there is none.
+// Outside a checkout only dir itself is checked, so a stray ~/.beads can't
+// refuse unrelated projects.
+func beadsDir(dir string) string {
+	var dirs []string
+	for d := dir; ; d = filepath.Dir(d) {
+		dirs = append(dirs, d)
+		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+			break
+		}
+		if filepath.Dir(d) == d {
+			dirs = dirs[:1]
+			break
+		}
+	}
+	for _, d := range dirs {
+		if fi, err := os.Stat(filepath.Join(d, ".beads")); err == nil && fi.IsDir() {
+			return filepath.Join(d, ".beads")
+		}
+	}
+	return ""
+}
+
+// ticketCount is how many tickets p's store holds; 0 without one.
+func ticketCount(p *config.Project) (int, error) {
+	s, err := OpenExisting(Path(p), OptionsFor(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer s.Close()
+	ts, err := s.List(context.Background())
+	return len(ts), err
 }
 
 // lazy opens the store on first use once the file exists, so a long-running

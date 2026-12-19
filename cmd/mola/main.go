@@ -176,6 +176,10 @@ func run(args []string) (result error) {
 		return cmdScan(scan, os.Stdin)
 	}
 	if cmd == "validate" {
+		// What route, serve and mola ticket would refuse.
+		if err := ticketdb.CheckMoved(proj); err != nil {
+			return err
+		}
 		warnings, err := proj.SecretWarnings()
 		if err != nil {
 			return err

@@ -228,7 +228,9 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.follow()
 			cmd = m.load()
 		}
-		if m.tab <= tabWork && m.run == "" && m.board != nil && m.board.due() {
+		// Tickets are a local query, so each tick reads them again; that also
+		// retries projects that didn't load.
+		if m.tab <= tabWork && m.run == "" && m.board != nil {
 			cmd = tea.Batch(cmd, m.loadTickets())
 		}
 	case *board:

@@ -453,18 +453,31 @@ tickets:
 `mola.yaml` loads; `beads` gets a message saying Beads support was removed
 and how to move: remove the setting, then run `mola ticket import
 -from-beads`. Removing it first is what lets the import load the project.
+If the tickets are already in `tickets.db`, removing the line is all there is
+to do, and the message says so.
 
-A project with a `.beads/` directory, no `tickets.db` and no `source`
-setting may still have its tickets in Beads, and reading it would show an
-empty board and start nothing. `ticketdb.CheckMoved` refuses it, naming the
-import and `source: native` (which says to start without those tickets). It
-runs in `SourceFor`, so `mola route`, `poll`, `serve` and the dashboard
-refuse such a project, and in `mola ticket` before every command but `help`
-and `import`, since a first `new` would create `tickets.db` and quiet the
-check. It isn't in `config.Load`, because the import itself loads the
-project, and a `.beads/` with a `tickets.db` beside it is a project that has
-moved. Like the check it replaces, it looks only in the project directory,
-not in the parents where `bd` also looks.
+A project with a `mola.yaml` and no `source` setting, a `.beads/`
+directory, and no `tickets.db` with a ticket in it may still have its tickets
+in Beads, and reading it would show an empty board and start nothing.
+`ticketdb.CheckMoved` refuses it, naming the `.beads/` found, the import and
+`source: native` (which says to start without those tickets).
+
+- **Where it looks.** `bd` finds a `.beads/` in a parent directory, so the
+  check looks in the project directory and each parent up to the first one
+  holding `.git` (the top of the checkout), inclusive. Outside a Git
+  checkout it looks only in the project directory, so a stray `~/.beads`
+  can't refuse unrelated projects.
+- **An empty `tickets.db` doesn't count.** An import stopped part way could
+  leave one; `fill` also removes a `tickets.db` (and its `-wal` and `-shm`)
+  that it created when the import fails.
+- **No `mola.yaml`, no check.** A repository that uses Beads without Mola
+  has no file to fix, so `mola route -all` and the dashboard read it as
+  before (it has no routes anyway).
+- **Who calls it.** `SourceFor`, so `mola route`, `poll`, `serve` and the
+  dashboard refuse such a project; `mola validate`; and `mola ticket` before
+  every command but `help` and `import`, since a first `new` would create
+  `tickets.db` and quiet the check. It isn't in `config.Load`, because the
+  import itself loads the project.
 
 ## CLI
 
@@ -589,11 +602,13 @@ it, and there is no setting to go back to.
 
 1. Stop `serve`. With the Mola version that still read Beads, save `mola
    route | sort` for comparison (Beads lists tickets in its own order, the
-   store by ID). Without one, skip the comparison in step 3.
+   store by ID). Without one, save `bd ready --unassigned --limit 0 --json`
+   instead: routing is decided from type, labels and priority, which the
+   import keeps, so comparing which tickets are ready covers the rest.
 2. Remove `tickets.source: beads` from `mola.yaml`; with it, the project no
-   longer loads. Until step 3 creates `tickets.db`, a `.beads/` in the
-   project directory keeps routing, the dashboard and `serve` from reading an
-   empty board (`ticketdb.CheckMoved`).
+   longer loads. Until step 3 fills `tickets.db`, the `.beads/` keeps
+   routing, the dashboard, `serve` and `validate` from reading an empty
+   board (`ticketdb.CheckMoved`).
 3. `mola ticket import -from-beads` runs `bd export` in the project, or
    `mola ticket import -from-beads <file>` reads one (`-` for stdin), so a
    machine without `bd` can import an export made elsewhere. It writes
@@ -603,8 +618,10 @@ it, and there is no setting to go back to.
    from its Beads events, so once tickets have run natively a ticket can be
    at, or reach, a revision `mola.db` saw handled and be skipped as done;
    the import warns on stderr when `mola.db` has a delivery
-   `<id>@<revision>` for an imported ticket (the first move has none: Beads
-   event IDs are hashes). It keeps IDs (per-ticket run limits are
+   `<id>@<revision>` for an imported ticket. Deliveries made through the
+   Beads adapter end in a 16-hex-digit hash, which no revision is that long,
+   so they never warn; those made by a script trigger that used `bd`'s own
+   revision can, and rightly, since those revisions ran. It keeps IDs (per-ticket run limits are
    keyed on `issue`), labels including approval, status, assignee (so
    `mola:<run-id>` claims still find their runs) and timestamps. A dependency
    becomes `(issue_id, depends_on_id, kind)`; one on a ticket `bd export`
@@ -623,8 +640,8 @@ it, and there is no setting to go back to.
    approved and ready. It only reads Beads. Run without a file, it uses the
    `.beads/` that `bd` finds, like any `bd` command, which may be a parent
    directory's when the project has none of its own.
-4. Compare `mola route | sort` with the saved copy. Destinations should
-   match, except:
+4. Compare `mola route | sort` with the saved copy (or `mola ticket ready
+   -json` with the saved `bd ready`). Destinations should match, except:
    - a ticket already handled under Beads (`done (fix)`) shows as `→ fix`:
      its event ID changed form (step 6);
    - a ticket deferred to a date is listed as `waiting`, where Beads didn't
@@ -649,10 +666,7 @@ hash of the ticket's fields, where native ones are `<id>@<revision>`. Nothing
 needs them to match: a queued one is dropped as edited when it comes up
 (`trigger.Tickets.Current` compares event IDs), a finished one stays in the
 run lists and timelines as history, and per-ticket run limits, keyed on
-`issue`, still count them. The redone-import warning parses the part after
-`@` as a decimal revision, so a hash happens to warn only if all its 16
-digits are decimal, about one in 2,000; the warning is advice, not a
-refusal.
+`issue`, still count them.
 
 ## Export and import
 
@@ -797,9 +811,12 @@ store.
   stopping the move: `bd dep remove` would be the only other way on, and
   Beads is left as it was. A ticket that waited only for such a target no
   longer waits.
-- Every ticket that can't be mapped or checked is reported at once, by ID
-  and Beads field; line numbers, which number a `bd export` the operator
-  never saw, are left out.
+- Every ticket that can't be mapped or checked is reported at once, by line,
+  ID and Beads field. (Phase 6 left line numbers out, since they numbered a
+  `bd export` the operator never saw; with a file argument they help.)
+- A line with `events`, or with `type` and no `issue_type`, is a `mola
+  ticket export` line: the import stops and points at plain `import`, since
+  mapping it as Beads would drop its history.
 - Two Beads dependencies that map to the same link (`related` and `tracks`
   to one ticket) become one link; the summary counts links stored.
 - Fields with nothing to keep them in (`external_ref`, `due_at`, …) are
@@ -808,8 +825,9 @@ store.
 - `-from-beads` with a file reads the same `bd export` output as running
   `bd`; with no file it runs `bd export` in the project directory with a
   two-minute timeout and the environment `internal/proc` gives every
-  program (Beads metrics and tracing off). A missing `bd` says to pass a
-  file instead.
+  program (Beads metrics and tracing off). Only a missing `bd` gets the hint
+  to pass a file instead; a failed `bd` is reported with its exit code and
+  the first line of its stderr.
 - An input with no tickets is refused rather than creating an empty store.
 
 ## Decisions
@@ -874,7 +892,8 @@ before phase 1, and notes on what phases 4, 5 and 7 built; phase 6 is
 described under Export and import. Phases 1 to 6 name files and tests that
 served Beads (`internal/ticket/beads.go`, `cmd/mola/beads_test.go`,
 `MOLA_TEST_BEADS`, `examples/beads`, `Source.GuardsLabels`, the dashboard's
-30 s Beads reading); phase 7 removed them.
+30 s Beads reading); phase 7 removed them, and brought back only
+`TestBeadsImport` behind `MOLA_TEST_BEADS=1`.
 
 ### Phases
 
@@ -1042,13 +1061,21 @@ Tests that show nothing changed:
   `cmd/mola/beads_test.go`, `internal/server/ticket_test.go` (its cases
   already had native twins in `native_test.go`; the outage case moved there
   with a failing wrapper source) and `examples/beads`.
-- `board.due` keeps `boardAge`: a board in which no project has routes is
-  read again only every 30 s, in case `mola.yaml` gains routes. `merge`
-  stays, since a decision's reading and a tick's can still overlap.
+- `board.due` and `boardAge` went too: every tick reads tickets again,
+  which also retries projects that didn't load. `merge` stays, since a
+  decision's reading and a tick's can still overlap.
+- Leftovers of two sources went in the review: `ticket.Ticket.UpdatedAt`
+  (only Beads' event ID used it), and `Approve`'s second routing decision,
+  which can't differ once the event ID, which moves with labels, type and
+  priority, is unchanged; `Approve` no longer takes the decision seen.
 - Tests that drove the dashboard and `route -all` through a stub `bd` now
   use native projects; `route -all` writes a secret and an escape into a
-  title with SQL, as an older store might hold, to check they still don't
-  reach the output.
+  title with SQL, as a hand-edited file or a secret learned after the write
+  would leave, to check they still don't reach the output.
+- `cmd/mola/beads_test.go` came back trimmed to `TestBeadsImport`, behind
+  `MOLA_TEST_BEADS=1`: a real `bd` 1.4.0 project in a disposable Git
+  repository with its own `HOME`, imported by running `bd` and from a file,
+  checked by the summary, `show`, `route` and `bd export` unchanged.
 - Kept: `ticket.ValidID` (import uses it), `FromBeads` and its fixture, the
   redone-import warning, `proc`'s Beads environment settings (it still runs
   `bd export`, and flows may run `bd` themselves), `.beads` among the paths
