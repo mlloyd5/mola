@@ -17,6 +17,7 @@ import (
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/ticket"
 )
 
 // console drives a dashboard over stub projects, one key at a time.
@@ -286,6 +287,24 @@ func TestWorkApprovesWhatWasRead(t *testing.T) {
 	}
 	c.decide("h")
 	if got := c.writes("web"); !strings.HasSuffix(got, "label|remove|w-1|approved|\n") {
+		t.Fatal(got)
+	}
+}
+
+// A ticket already in the inbox is found by its event ID.
+func TestWorkFindsQueuedTicket(t *testing.T) {
+	c := newConsole(t)
+	tk := ticket.Ticket{ID: "a-1", Title: "Queued", Description: "d", Type: "bug", Status: "open", Labels: []string{"approved"}, UpdatedAt: "day 1"}
+	b, err := json.Marshal([]ticket.Ticket{tk})
+	c.check(err)
+	c.write("api/issues.json", string(b))
+	c.m.tab = tabWork
+	if got := c.refresh(); !strings.Contains(got, "routed      → fix") {
+		t.Fatal(got)
+	}
+	ev := tk.Event(ticket.Beads{}.EventID(tk), ticket.Decision{})
+	c.check(c.m.eng.Store.Enqueue(t.Context(), "fix", "", "", []event.Event{ev}))
+	if got := c.refresh(); !strings.Contains(got, "queued") || strings.Contains(got, "routed      → fix") {
 		t.Fatal(got)
 	}
 }

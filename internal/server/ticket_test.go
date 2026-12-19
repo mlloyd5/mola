@@ -11,6 +11,7 @@ import (
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/trigger"
 )
 
@@ -46,8 +47,11 @@ func newBoard(t *testing.T) *board {
 	b.check(err)
 	t.Cleanup(func() { st.Close() })
 	b.srv = &Server{Engine: &engine.Engine{Project: p, Store: st, Log: slog.Default()}, Log: slog.Default()}
+	src, err := ticket.For(p)
+	b.check(err)
+	t.Cleanup(func() { src.Close() })
 	for name, fl := range p.Flows {
-		b.poll[name], err = trigger.For(p, fl)
+		b.poll[name], err = trigger.For(p, fl, src)
 		b.check(err)
 	}
 	return b

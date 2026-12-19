@@ -351,7 +351,8 @@ type Source interface {
 	// doesn't have (native has no "blocked") matches nothing.
 	List(ctx context.Context, statuses ...string) ([]Ticket, error)
 	Ready(ctx context.Context) ([]Ticket, error)
-	// Show always sets Revision. List and Ready may leave it empty (Beads).
+	// Show always sets Revision. List and Ready may leave it empty only if
+	// EventID doesn't use it (Beads). Native sets it everywhere.
 	Show(ctx context.Context, id string) (Ticket, error)
 
 	AddLabel(ctx context.Context, id, label string, g Guard) error
@@ -359,7 +360,8 @@ type Source interface {
 	Update(ctx context.Context, id string, g Guard, c Change) error
 
 	// EventID identifies one version of t for the inbox. Native:
-	// "<id>@<revision>". Beads: today's field hash.
+	// "<id>@<revision>". Beads: today's field hash. It is called with
+	// tickets from List and Ready too, so it may only use fields they set.
 	EventID(t Ticket) string
 	// GuardsLabels reports whether a label change moves the revision.
 	// When false, Approve keeps today's recheck and its documented race,
@@ -375,7 +377,9 @@ type Guard struct {
 	Assignee *string // nil: any; a pointer to "" means unassigned
 }
 
-// Change is what the operator actions need, not a general edit.
+// Change is what the operator actions need, not a general edit: Release
+// sets Status open and Assignee "", Complete sets Status closed with a Note.
+// A source may refuse any other combination; native does.
 type Change struct {
 	Status   *string
 	Assignee *string
@@ -386,7 +390,9 @@ var ErrChanged = errors.New("the ticket changed in the meantime; nothing was wri
 ```
 
 `Source` carries only what routing, the trigger and the dashboard use. The
-CLI calls `internal/ticketdb` directly for everything else.
+CLI calls `internal/ticketdb` directly for everything else. `mola serve`
+shares one source between its ticket flows, so a source must be safe for
+concurrent use.
 
 `Ticket.EventID()` and the package functions `List`, `Ready`, `Show`,
 `Approve`, `Hold`, `Release`, `Complete` become methods or take a `Source`.
@@ -556,10 +562,12 @@ for a non-empty guard instead of dropping it.
 
 Call sites:
 
-- `internal/trigger/ticket.go`: `Tickets` gains `Source ticket.Source`, set by
-  `trigger.For` from `ticket.For(p)`. `Poll` and `Current` call
-  `t.Source.Ready`, `t.Source.Show` and `t.Source.EventID`. The poller keeps
-  its source for the life of the process.
+- `internal/trigger/ticket.go`: `Tickets` gains `Source ticket.Source`, which
+  `trigger.For` takes from its caller. `Poll` and `Current` call
+  `t.Source.Ready`, `t.Source.Show` and `t.Source.EventID`. The caller owns
+  the source: `Serve` and `mola poll` open one per process with
+  `ticket.For(p)`, only when a ticket flow needs it, share it between the
+  ticket flows, and close it when they stop.
 - `cmd/mola/route.go`: `ticketRows` and `explainRoute` open a source with
   `ticket.For(p)` and close it when done. `routeRow` gains the event ID,
   filled where the row is made; `addDeliveries` uses it instead of
