@@ -97,7 +97,7 @@ func cmdUI(ctx context.Context, e *engine.Engine, temp bool, args []string) erro
 	return err
 }
 
-func (m dashboard) Init() tea.Cmd { return tea.Batch(m.read(), m.readBoard()) }
+func (m dashboard) Init() tea.Cmd { return tea.Batch(m.read(), m.readBoard(nil)) }
 
 func (m dashboard) read() tea.Cmd {
 	return func() tea.Msg {
@@ -106,8 +106,8 @@ func (m dashboard) read() tea.Cmd {
 		return s
 	}
 }
-func (m dashboard) readBoard() tea.Cmd {
-	return func() tea.Msg { return loadBoard(m.ctx, m.sites) }
+func (m dashboard) readBoard(prev *board) tea.Cmd {
+	return func() tea.Msg { return loadBoard(m.ctx, m.sites, prev) }
 }
 
 // project names the project that the single-project screens show.
@@ -174,13 +174,14 @@ func (m *dashboard) show() tea.Cmd {
 	return m.load()
 }
 
-// loadTickets reads tickets again, at most once at a time.
-func (m *dashboard) loadTickets() tea.Cmd {
+// loadTickets reads tickets again, at most once at a time. With prev, Beads
+// projects read recently keep that reading.
+func (m *dashboard) loadTickets(prev *board) tea.Cmd {
 	if m.boardLoading {
 		return nil
 	}
 	m.boardLoading = true
-	return m.readBoard()
+	return m.readBoard(prev)
 }
 func (m *dashboard) selectRow(pos int) {
 	m.pos = max(0, min(len(m.screen.rows)-1, pos))
@@ -198,8 +199,8 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.follow()
 			cmd = m.load()
 		}
-		if m.tab <= tabWork && m.run == "" && m.board != nil && time.Since(m.board.at) > boardAge {
-			cmd = tea.Batch(cmd, m.loadTickets())
+		if m.tab <= tabWork && m.run == "" && m.board != nil && m.board.due() {
+			cmd = tea.Batch(cmd, m.loadTickets(m.board))
 		}
 	case *board:
 		m.boardLoading = false
@@ -231,7 +232,7 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if v.tickets {
 			// A read already under way may predate the change.
 			m.boardLoading = false
-			cmd = m.loadTickets()
+			cmd = m.loadTickets(nil)
 		}
 	case tea.KeyPressMsg:
 		key := v.String()
@@ -297,7 +298,7 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "g":
 			if m.tab <= tabWork && m.run == "" {
-				cmd = m.loadTickets()
+				cmd = m.loadTickets(nil)
 			}
 		case "j", "down":
 			m.selectRow(m.pos + 1)
