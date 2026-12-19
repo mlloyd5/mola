@@ -1,4 +1,4 @@
-# Native tickets, kept by `mola ticket`. No API key, model calls, bd or jq.
+# Native tickets, kept by `mola ticket`. No API key, model calls or jq.
 agents:
   planner: {harness: echo}
   fixer: {harness: echo}

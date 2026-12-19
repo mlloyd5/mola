@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 )
 
 func TestRouteAllReportsBrokenProjects(t *testing.T) {
+	ticketEnv(t)
 	root := t.TempDir()
 	write := func(name, body string) {
 		t.Helper()
@@ -21,18 +23,27 @@ func TestRouteAllReportsBrokenProjects(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("bin/bd", "#!/bin/sh\ncat issues.json\n")
 	for _, name := range []string{"broken", "good"} {
-		write(name+"/mola.yaml", "tickets: {source: beads}\nroutes: [{match: {type: bug}, flow: fix}]")
+		write(name+"/mola.yaml", "tickets: {prefix: g}\nroutes: [{match: {type: bug}, flow: fix}]")
 		write(name+"/flows/fix.yaml", "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 1}\nsteps:\n  s: {shell: 'true'}\n")
 	}
+	write("broken/.mola/tickets.db", strings.Repeat("not a database ", 512))
+	id := ok(t, filepath.Join(root, "good"), "", "new", "leak", "-type", "bug", "-label", "approved")
+	// Text the store would refuse, as if from an older version: route must
+	// still neither print the secret nor pass the escape on.
 	token := "ghp_" + strings.Repeat("a1B2", 9)
-	write("good/issues.json", `[{"id":"g-1","title":"leak `+token+` \u001b[31m","issue_type":"bug","status":"open","revision":"1","labels":["approved"]}]`)
-	t.Setenv("PATH", filepath.Join(root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	db, err := sql.Open("sqlite", filepath.Join(root, "good", ".mola", "tickets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE tickets SET title = ? WHERE id = ?`, "leak "+token+" \x1b[31m", id); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
 	t.Setenv("MOLA_PROJECTS", filepath.Join(root, "projects.yaml"))
 	for _, name := range []string{"broken", "good"} {
 		if _, err := config.AddProject("", filepath.Join(root, name)); err != nil {
@@ -40,7 +51,7 @@ func TestRouteAllReportsBrokenProjects(t *testing.T) {
 		}
 	}
 	var out strings.Builder
-	err := cmdRoute(t.Context(), nil, []string{"-all"}, &out)
+	err = cmdRoute(t.Context(), nil, []string{"-all"}, &out)
 	if err == nil || !strings.Contains(err.Error(), "broken") || strings.Contains(err.Error(), "good") {
 		t.Fatal(err)
 	}
@@ -56,12 +67,12 @@ func TestUIOpensFirstProjectThatLoads(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(broken, "mola.yaml"), []byte("routes: [\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.CopyFS(good, os.DirFS("../../examples/beads")); err != nil {
+	if err := os.CopyFS(good, os.DirFS("../../examples/tickets")); err != nil {
 		t.Fatal(err)
 	}
 	// Valid config, but a database that is not SQLite.
 	corrupt := t.TempDir()
-	if err := os.CopyFS(corrupt, os.DirFS("../../examples/beads")); err != nil {
+	if err := os.CopyFS(corrupt, os.DirFS("../../examples/tickets")); err != nil {
 		t.Fatal(err)
 	}
 	p, err := config.Load(corrupt)
@@ -90,7 +101,7 @@ func TestUIOpensFirstProjectThatLoads(t *testing.T) {
 // and must show the database once a run creates one.
 func TestUIViewsProjectWithoutDatabase(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("../../examples/beads")); err != nil {
+	if err := os.CopyFS(dir, os.DirFS("../../examples/tickets")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("MOLA_PROJECTS", filepath.Join(t.TempDir(), "projects.yaml"))
@@ -147,7 +158,7 @@ func TestUIViewsProjectWithoutDatabase(t *testing.T) {
 // first must still be known as temporary, or nothing would ever replace it.
 func TestUIFollowsDatabaseCreatedDuringStartup(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("../../examples/beads")); err != nil {
+	if err := os.CopyFS(dir, os.DirFS("../../examples/tickets")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("MOLA_PROJECTS", filepath.Join(t.TempDir(), "projects.yaml"))

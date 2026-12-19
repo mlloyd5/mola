@@ -56,9 +56,9 @@ its own tickets.
 Operator only:
   export [-o file]            every ticket with its history as JSONL, by ID
   import <file|->             restore an export into a store with no tickets
-  import -from-beads [-default-type T]
-                              copy bd export's tickets into a store with no
-                              tickets; Beads is left as it is
+  import -from-beads [-default-type T] [file|-]
+                              copy Beads tickets into a store with no tickets,
+                              from a bd export file, or by running bd export
 `
 
 // Bounds on what context prints, so it fits in a prompt. Each part has its
@@ -116,11 +116,12 @@ func (c *ticketCmd) run(ctx context.Context, args []string) error {
 	if help, err := ticketHelp(args, c.out); help {
 		return err
 	}
-	// Routing reads Beads, so a native write would go where nothing looks.
-	// Copying Beads into tickets.db is how a project moves; importTickets
-	// checks the flag again once it is parsed.
-	if c.p.Tickets.Source == config.SourceBeads && !(args[0] == "import" && fromBeadsFlag(args[1:])) {
-		return errUseBD
+	// Tickets may still be in Beads. A first new would make tickets.db and
+	// quiet the check, so only import, which fills the store, goes on.
+	if args[0] != "import" {
+		if err := ticketdb.CheckMoved(c.p); err != nil {
+			return err
+		}
 	}
 	cmds := map[string]func(context.Context, []string) error{
 		"new": c.create, "show": c.show, "list": c.list, "ready": c.ready, "search": c.search,

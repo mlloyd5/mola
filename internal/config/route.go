@@ -3,8 +3,6 @@ package config
 import (
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,8 +18,10 @@ const TicketField = "issue"
 
 // Tickets configures the project's tickets and how they become eligible.
 type Tickets struct {
-	// Source is where tickets live: native (tickets.db, mola ticket) or
-	// beads (bd). Required with routes; otherwise native.
+	// Source is where tickets live. Mola keeps them itself, so the only
+	// value is native, which is also what an empty one means. Setting it
+	// says the project chose the native store, which quiets the check for
+	// tickets left in Beads (ticketdb.CheckMoved).
 	Source string `yaml:"source"`
 	// ApproveLabel must be on a ticket before any flow may run it.
 	ApproveLabel string `yaml:"approve_label"` // default "approved"
@@ -29,34 +29,23 @@ type Tickets struct {
 	Prefix string `yaml:"prefix"` // default "t"
 }
 
-// Ticket sources. A project has one at a time; nothing syncs between them.
-const (
-	SourceNative = "native"
-	SourceBeads  = "beads"
-)
+// SourceNative is the one ticket source: tickets.db, read and written by
+// mola ticket.
+const SourceNative = "native"
 
-// checkSource refuses a missing source wherever guessing could switch a
-// project's tickets: routing reads them, or Beads is already in use. The
-// .beads/ check needs a mola.yaml, since a repository that uses Beads
-// without Mola has no setting to fix.
-func (t *Tickets) checkSource(dir string, routed, hasFile bool) error {
+// checkSource refuses a source other than native. Beads was the other one
+// until Mola dropped its adapter; a project still set to it is told how to
+// move rather than started with an empty board.
+func (t *Tickets) checkSource() error {
 	switch t.Source {
-	case SourceNative, SourceBeads:
+	case "", SourceNative:
 		return nil
-	case "":
-	default:
-		return fmt.Errorf("unknown tickets.source %q (want native or beads)", t.Source)
+	case "beads":
+		return errors.New("mola.yaml: tickets.source: beads is no longer supported; Mola keeps tickets itself in .mola/tickets.db. " +
+			"To move this project's tickets, remove tickets.source from mola.yaml, then run mola ticket import -from-beads " +
+			"(it runs bd export, or reads a bd export file you name)")
 	}
-	if routed {
-		// Before tickets.source, routes always read Beads, so an upgraded
-		// project needs to hear what keeps that.
-		return errors.New("mola.yaml: tickets.source is required with routes. Routes read Beads (bd) until now: set tickets: {source: beads} to keep that, or {source: native} to use mola ticket")
-	}
-	if fi, err := os.Stat(filepath.Join(dir, ".beads")); hasFile && err == nil && fi.IsDir() {
-		return errors.New("mola.yaml: this project has .beads/ but no tickets.source; set tickets: {source: beads} to keep using bd, or {source: native} for mola ticket")
-	}
-	t.Source = SourceNative
-	return nil
+	return fmt.Errorf("mola.yaml: unknown tickets.source %q (the only source is native, which is also the default)", t.Source)
 }
 
 // validPrefix is ticketdb's rule, repeated because ticketdb imports config

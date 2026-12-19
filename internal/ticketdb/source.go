@@ -62,8 +62,6 @@ func is(p *string, v string) bool { return p != nil && *p == v }
 // revision, so it names one version of the ticket.
 func (source) EventID(t ticket.Ticket) string { return t.ID + "@" + t.Revision }
 
-func (source) GuardsLabels() bool { return true }
-
 func (src source) Close() error { return src.s.Close() }
 
 // Common is t as routing and the trigger see it, with its revision.

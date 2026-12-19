@@ -62,7 +62,7 @@ type dashboard struct {
 	eng                     *engine.Engine
 	sites                   []*site
 	board                   *board
-	reads, slowReads        int // readings of tickets under way; slow ones ask Beads
+	reads                   int // readings of tickets under way
 	screen                  snapshot
 	tab, pos, width, height int
 	selected, back          string // row keys: current, and to return to
@@ -89,7 +89,7 @@ func cmdUI(ctx context.Context, e *engine.Engine, temp bool, args []string) erro
 			}
 		}
 	}()
-	m := dashboard{ctx: ctx, eng: e, sites: sites, width: 90, height: 24, loading: true, reads: 1, slowReads: 1}
+	m := dashboard{ctx: ctx, eng: e, sites: sites, width: 90, height: 24, loading: true, reads: 1}
 	_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithoutSignalHandler()).Run()
 	if ctx.Err() != nil {
 		return nil
@@ -97,7 +97,7 @@ func cmdUI(ctx context.Context, e *engine.Engine, temp bool, args []string) erro
 	return err
 }
 
-func (m dashboard) Init() tea.Cmd { return tea.Batch(m.read(), m.readBoard(nil, true)) }
+func (m dashboard) Init() tea.Cmd { return tea.Batch(m.read(), m.readBoard()) }
 
 func (m dashboard) read() tea.Cmd {
 	return func() tea.Msg {
@@ -106,12 +106,8 @@ func (m dashboard) read() tea.Cmd {
 		return s
 	}
 }
-func (m dashboard) readBoard(prev *board, slow bool) tea.Cmd {
-	return func() tea.Msg {
-		b := loadBoard(m.ctx, m.sites, prev)
-		b.slow = slow
-		return b
-	}
+func (m dashboard) readBoard() tea.Cmd {
+	return func() tea.Msg { return loadBoard(m.ctx, m.sites) }
 }
 
 // project names the project that the single-project screens show.
@@ -178,23 +174,18 @@ func (m *dashboard) show() tea.Cmd {
 	return m.load()
 }
 
-// loadTickets reads tickets again unless a reading is under way. With prev,
-// Beads projects read recently keep that reading.
-func (m *dashboard) loadTickets(prev *board) tea.Cmd {
+// loadTickets reads tickets again unless a reading is under way.
+func (m *dashboard) loadTickets() tea.Cmd {
 	if m.reads > 0 {
 		return nil
 	}
-	return m.startReading(prev)
+	return m.startReading()
 }
 
 // startReading reads tickets whatever else is under way; readings merge.
-func (m *dashboard) startReading(prev *board) tea.Cmd {
-	slow := prev.slowWith()
+func (m *dashboard) startReading() tea.Cmd {
 	m.reads++
-	if slow {
-		m.slowReads++
-	}
-	return m.readBoard(prev, slow)
+	return m.readBoard()
 }
 
 // wrap fits lines to the screen for the text view.
@@ -238,13 +229,10 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.load()
 		}
 		if m.tab <= tabWork && m.run == "" && m.board != nil && m.board.due() {
-			cmd = tea.Batch(cmd, m.loadTickets(m.board))
+			cmd = tea.Batch(cmd, m.loadTickets())
 		}
 	case *board:
 		m.reads = max(0, m.reads-1)
-		if v.slow {
-			m.slowReads = max(0, m.slowReads-1)
-		}
 		m.board = m.board.merge(v)
 		if m.follow() {
 			cmd = m.load()
@@ -268,12 +256,8 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		m.message = v.message
 		if v.tickets {
-			// Read now: a reading under way may predate the change. Native
-			// projects come back at once, without waiting for bd.
-			cmd = m.startReading(nil)
-			if m.board != nil && !m.board.slowWith() {
-				cmd = tea.Batch(m.startReading(m.board), cmd)
-			}
+			// Read now: a reading under way may predate the change.
+			cmd = m.startReading()
 		}
 	case tea.KeyPressMsg:
 		key := v.String()
@@ -344,7 +328,7 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "g":
 			if m.tab <= tabWork && m.run == "" {
-				cmd = m.loadTickets(nil)
+				cmd = m.loadTickets()
 			}
 		case "j", "down":
 			m.selectRow(m.pos + 1)
@@ -418,10 +402,9 @@ func (m dashboard) View() tea.View {
 		where = " " + displayName(name)
 	} else if m.tab <= tabWork && m.run == "" {
 		where = " all projects · tickets "
-		// Native projects are read on each tick; only Beads is worth waiting for.
-		if m.slowReads > 0 {
-			where += "refreshing…"
-		} else if m.board != nil {
+		if m.board == nil {
+			where += "reading…"
+		} else {
 			where += "read " + m.board.oldest().Local().Format(time.TimeOnly)
 		}
 	}

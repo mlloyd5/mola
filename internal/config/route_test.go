@@ -87,73 +87,42 @@ func TestRouteValidation(t *testing.T) {
 		{"tickets: {prefix: 1a}", ticketFlow, "tickets.prefix"},
 		{"tickets: {prefix: mo-}", ticketFlow, "tickets.prefix"},
 	} {
-		yaml := c.yaml
-		if strings.HasPrefix(yaml, "routes:") {
-			yaml = "tickets: {source: beads}\n" + yaml
-		}
-		_, err := Load(routeProject(t, yaml, map[string]string{"f": c.flow}))
+		_, err := Load(routeProject(t, c.yaml, map[string]string{"f": c.flow}))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want %q, got %v", c.yaml, c.want, err)
 		}
 	}
 }
 
+// Native is the only source, and the default: routes no longer need one. A
+// project still set to Beads is told how to move its tickets. Tickets left in
+// .beads/ are ticketdb.CheckMoved's concern, not Load's: the import has to
+// load the project.
 func TestTicketSource(t *testing.T) {
 	routes := "routes: [{match: {}, flow: f}]\n"
-	for _, c := range []struct {
-		yaml  string
-		beads bool // the project has a .beads directory
-		want  string
-	}{
-		{routes, false, "mola.yaml: tickets.source is required with routes. Routes read Beads (bd) until now: set tickets: {source: beads} to keep that"},
-		{routes, true, "tickets.source is required with routes"},
-		{"tickets: {source: dolt}\n" + routes, false, `unknown tickets.source "dolt"`},
-		{"tickets: {source: Native}\n", false, "unknown tickets.source"},
-		{"agents: {}\n", true, "has .beads/ but no tickets.source"},
+	for _, c := range []struct{ yaml, want string }{
+		{"tickets: {source: beads}\n" + routes, "tickets.source: beads is no longer supported"},
+		{"tickets: {source: beads}\n", "remove tickets.source from mola.yaml, then run mola ticket import -from-beads"},
+		{"tickets: {source: dolt}\n" + routes, `unknown tickets.source "dolt" (the only source is native`},
+		{"tickets: {source: Native}\n", "unknown tickets.source"},
 	} {
-		dir := routeProject(t, c.yaml, map[string]string{"f": ticketFlow})
-		if c.beads {
-			if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%q beads=%v: want %q, got %v", c.yaml, c.beads, c.want, err)
+		if _, err := Load(routeProject(t, c.yaml, map[string]string{"f": ticketFlow})); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: want %q, got %v", c.yaml, c.want, err)
 		}
 	}
-	for _, c := range []struct {
-		yaml  string
-		beads bool
-		want  string
-	}{
-		{"agents: {}\n", false, SourceNative}, // new projects are native
-		{"tickets: {source: beads}\n" + routes, false, SourceBeads},
-		{"tickets: {source: native}\n" + routes, true, SourceNative}, // stated, so not ambiguous
-		{"tickets: {source: beads}\n", true, SourceBeads},
-	} {
+	for _, yaml := range []string{"agents: {}\n", routes, "tickets: {source: native}\n" + routes} {
 		flows := map[string]string{}
-		if strings.Contains(c.yaml, "routes") {
+		if strings.Contains(yaml, "routes") {
 			flows["f"] = ticketFlow
 		}
-		dir := routeProject(t, c.yaml, flows)
-		if c.beads {
-			if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
-				t.Fatal(err)
-			}
+		dir := routeProject(t, yaml, flows)
+		// .beads/ doesn't stop a project loading.
+		if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
+			t.Fatal(err)
 		}
-		p, err := Load(dir)
-		if err != nil || p.Tickets.Source != c.want {
-			t.Errorf("%q beads=%v: want %s, got %v", c.yaml, c.beads, c.want, err)
+		if _, err := Load(dir); err != nil {
+			t.Errorf("%q: %v", yaml, err)
 		}
-	}
-	// A repository that uses Beads without Mola has no mola.yaml to fix, and
-	// commands such as route -all load the current directory.
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if p, err := Load(dir); err != nil || p.Tickets.Source != SourceNative {
-		t.Errorf(".beads/ without mola.yaml: want native, got %v", err)
 	}
 }
 
