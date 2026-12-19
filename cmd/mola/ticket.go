@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,19 +92,32 @@ func newTicketCmd(p *config.Project, scan *secret.Scanner, in io.Reader, out, er
 		in: in, out: out, errOut: errOut, tty: isTerminal(in)}
 }
 
-func (c *ticketCmd) run(ctx context.Context, args []string) error {
+// ticketHelp answers mola ticket with no command, or help, which need no
+// project.
+func ticketHelp(args []string, w io.Writer) (bool, error) {
 	if len(args) == 0 {
-		return errors.New(ticketUsage)
+		return true, errors.New(ticketUsage)
+	}
+	if args[0] == "help" || args[0] == "-h" {
+		_, err := io.WriteString(w, ticketUsage)
+		return true, err
+	}
+	return false, nil
+}
+
+func (c *ticketCmd) run(ctx context.Context, args []string) error {
+	if help, err := ticketHelp(args, c.out); help {
+		return err
+	}
+	// Routing reads Beads, so a native write would go where nothing looks.
+	if c.p.Tickets.Source == config.SourceBeads {
+		return errors.New("this project's tickets are in Beads (tickets.source: beads); use bd")
 	}
 	cmds := map[string]func(context.Context, []string) error{
 		"new": c.create, "show": c.show, "list": c.list, "ready": c.ready, "search": c.search,
 		"context": c.context, "claim": c.claim, "note": c.note, "link": c.link, "unlink": c.unlink,
 		"edit": c.edit, "label": c.label, "defer": c.deferTicket, "reopen": c.reopen,
 		"release": c.release, "close": c.close,
-	}
-	if args[0] == "help" || args[0] == "-h" {
-		_, err := io.WriteString(c.out, ticketUsage)
-		return err
 	}
 	run := cmds[args[0]]
 	if run == nil {
@@ -114,10 +126,12 @@ func (c *ticketCmd) run(ctx context.Context, args []string) error {
 	return run(ctx, args[1:])
 }
 
-func (c *ticketCmd) path() string { return filepath.Join(c.p.Settings.StateDir, "tickets.db") }
+func (c *ticketCmd) path() string { return ticketdb.Path(c.p) }
 
 func (c *ticketCmd) options() ticketdb.Options {
-	return ticketdb.Options{Prefix: c.p.Tickets.Prefix, ApproveLabel: c.p.Tickets.ApproveLabel, Secrets: c.secrets}
+	o := ticketdb.OptionsFor(c.p)
+	o.Secrets = c.secrets
+	return o
 }
 
 // existing opens the store, or returns nil when there is none yet.

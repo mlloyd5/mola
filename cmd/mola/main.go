@@ -30,6 +30,7 @@ import (
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 	"github.com/mlloyd5/mola/internal/trigger"
 )
 
@@ -150,6 +151,9 @@ func run(args []string) (result error) {
 		*dir = p
 	}
 	if cmd == "ticket" {
+		if help, err := ticketHelp(cargs, os.Stdout); help {
+			return err
+		}
 		if err := isProject(*dir); err != nil {
 			return err
 		}
@@ -227,7 +231,7 @@ func run(args []string) (result error) {
 		}
 		var src ticket.Source
 		if fl.Trigger.Type == config.TriggerTicket {
-			if src, err = ticket.For(proj); err != nil {
+			if src, err = ticketdb.SourceFor(proj); err != nil {
 				return err
 			}
 			defer src.Close()

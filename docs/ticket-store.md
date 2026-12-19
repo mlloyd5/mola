@@ -1,7 +1,7 @@
 # Native ticket store (design sketch)
 
-Status: phases 1 to 3 are implemented (`internal/ticket`,
-`internal/ticketdb`, `mola ticket`); the rest is a proposal. Statements about today's
+Status: phases 1 to 4 are implemented (`internal/ticket`,
+`internal/ticketdb`, `mola ticket`, `tickets.source`); the rest is a proposal. Statements about today's
 behavior were checked against the code at `a77073b` and against `bd` 1.4.0.
 
 Mola reads and changes Beads tickets by running `bd` (`internal/ticket`). This
@@ -450,9 +450,10 @@ tickets:
   approve_label: approved
 ```
 
-Default `native` for new projects. A project with `.beads/` and no `source`
-setting fails validation with a message asking which to use, rather than
-silently switching. (`bd` also finds a `.beads/` in a parent directory, which
+`source` is required when the project has `routes`, and an unknown value is
+refused. Without routes it defaults to `native`, except that a project with
+`.beads/` and no `source` setting fails validation with a message asking which
+to use, rather than silently switching. (`bd` also finds a `.beads/` in a parent directory, which
 this check misses; see open questions.) A project has one source at a time:
 no dual writes and no sync between them.
 
@@ -681,6 +682,27 @@ Tests that show nothing changed:
   the same tests against the native source.
 - `go vet ./...` and `go test -race ./...`. Afterwards `"bd"` is named only in
   `internal/ticket/beads.go` and test stubs.
+
+### Phase 4 as built
+
+- `ticketdb.SourceFor(p)` replaced `ticket.For`, with `ticketdb.Path(p)` and
+  `ticketdb.OptionsFor(p)` for the CLI and the dashboard. For Beads it returns
+  `ticket.Beads`. The native source opens `tickets.db` with `OpenExisting` on
+  its first call that finds the file and keeps that handle, so a `serve` or
+  `poll` started before the first ticket sees it. Until then reads are empty,
+  and `Show` and writes fail with "no tickets yet".
+- `mola ticket` in a Beads project refuses every command but `help`, which
+  also works outside a project. (`import -from-beads` is phase 6.)
+- The dashboard keeps one reading per project. On each refresh (about once a
+  second, one reading at a time) it reads native projects again and reuses a
+  Beads project's reading until it is 30 s old. **g** and every decision read
+  both.
+- "Close everything run X filed" is `f` on the row of a ticket whose run
+  finished (Attention and Work). The board lists `FiledBy(run)` while reading
+  native tickets; the question names each ticket, and `CloseFiled` closes
+  exactly those, with the note "Operator closed what Mola run <id> filed".
+  Once the run is completed or released its row is gone; use `mola ticket
+  close -filed-by` then.
 
 ### Tests for later phases
 

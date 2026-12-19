@@ -81,12 +81,6 @@ type Change struct {
 // ErrChanged reports that a guarded write found the ticket changed.
 var ErrChanged = errors.New("the ticket changed in the meantime; nothing was written")
 
-// For returns the source of p's tickets. The caller closes it after its last
-// use.
-func For(p *config.Project) (Source, error) {
-	return Beads{Dir: p.Dir}, nil
-}
-
 // Event is the inbox event for t, whose event ID the source gave as id.
 func (t Ticket) Event(id string, d Decision) event.Event {
 	labels := t.Labels

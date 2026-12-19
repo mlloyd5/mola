@@ -14,6 +14,7 @@ import (
 	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
 // routeRow is one ticket in the dry run.
@@ -28,9 +29,10 @@ type routeRow struct {
 	// Delivery is set once this revision has been queued for its flow.
 	Delivery *store.Delivery `json:"delivery,omitempty"`
 
-	t   ticket.Ticket // unredacted
-	eid string        // the ticket's event ID in the inbox
-	run *store.Run    // the run working on it, on the dashboard only
+	t     ticket.Ticket     // unredacted
+	eid   string            // the ticket's event ID in the inbox
+	run   *store.Run        // the run working on it, on the dashboard only
+	filed []ticketdb.Ticket // open tickets that run created; native only
 }
 
 // cmdRoute is a dry run: it reads tickets and prints decisions, and never
@@ -116,7 +118,7 @@ func routeRows(ctx context.Context, p *config.Project) ([]routeRow, error) {
 }
 
 func ticketRows(ctx context.Context, p *config.Project, statuses ...string) ([]routeRow, error) {
-	src, err := ticket.For(p)
+	src, err := ticketdb.SourceFor(p)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +227,7 @@ type ruleCheck struct {
 
 // explainRoute shows how every rule judged one ticket.
 func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool, w io.Writer) error {
-	src, err := ticket.For(p)
+	src, err := ticketdb.SourceFor(p)
 	if err != nil {
 		return err
 	}
