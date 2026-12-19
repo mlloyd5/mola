@@ -178,3 +178,34 @@ func TestExtractJSON(t *testing.T) {
 		}
 	}
 }
+
+// mola ticket in a worktree or another workdir finds the scheduler's store
+// through MOLA_PROJECT.
+func TestStepsGetProject(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.MkdirAll(filepath.Join(dir, "flows"), 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte(`agents:
+  env: {harness: env}
+harnesses:
+  env: {command: [sh, -c, 'cat >/dev/null; printf %s "$MOLA_PROJECT"']}
+`), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), []byte(`steps:
+  sh: {shell: 'printf %s "$MOLA_PROJECT"', next: ask}
+  ask: {agent: env, prompt: x}
+`), 0o644))
+	p, err := config.Load(dir)
+	must(t, err)
+	st, err := store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
+	must(t, err)
+	t.Cleanup(func() { st.Close() })
+	e := &Engine{Project: p, Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	r, steps := runFlow(t, e, p.Flows["f"], nil)
+	if r.Status != store.StatusSucceeded || len(steps) != 2 {
+		t.Fatalf("status=%s err=%s steps=%d", r.Status, r.Error, len(steps))
+	}
+	for _, s := range steps {
+		if s.Output != p.Dir || !filepath.IsAbs(s.Output) {
+			t.Errorf("%s: MOLA_PROJECT=%q, want %q", s.Step, s.Output, p.Dir)
+		}
+	}
+}

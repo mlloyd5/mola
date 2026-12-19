@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -14,11 +15,17 @@ const TriggerTicket = "ticket"
 // TicketField is the event field that identifies a ticket across its runs.
 const TicketField = "issue"
 
-// Tickets configures how the project's Beads tickets become eligible.
+// Tickets configures the project's tickets and how they become eligible.
 type Tickets struct {
 	// ApproveLabel must be on a ticket before any flow may run it.
 	ApproveLabel string `yaml:"approve_label"` // default "approved"
+	// Prefix starts the IDs of tickets created by mola ticket.
+	Prefix string `yaml:"prefix"` // default "t"
 }
+
+// validPrefix is ticketdb's rule, repeated because ticketdb imports config
+// through ticket.
+var validPrefix = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 
 // Route sends matching tickets to a flow. Routes are tried in file order and
 // the first match wins, so each ticket has at most one destination.

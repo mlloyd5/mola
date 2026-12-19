@@ -43,6 +43,8 @@ Commands:
   flows                  list flows and their triggers
   route [-json] [-all]   dry run: where each open ticket would go, and why
   route <ticket>         show how every routing rule judged one ticket
+  ticket <command>       native tickets: new, show, list, ready, search, context,
+                         claim, note, link, edit, label, close... (mola ticket help)
   projects [add|remove]  list the projects covered by route -all
   run <flow>             run a flow once (-event file.json | -data '{...}' | -set k=v)
     -pin pool=agent      force a configured pool member for this run (repeatable)
@@ -66,14 +68,24 @@ Commands:
   promote <run-id> <seq> verify and accept the winning patch for a step visit
   arms [-class NAME] [pool] show agent pool (bandit) statistics
 
-The project dir defaults to $MOLA_DIR or the current directory.
+The project dir defaults to $MOLA_DIR or the current directory; mola ticket
+uses $MOLA_PROJECT first, which runs set for their steps.
 `
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "mola:", err)
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
+}
+
+// exitCode is 13 for a failed ticket guard, as bd uses, so a flow step can
+// tell "read again" from a failure.
+func exitCode(err error) int {
+	if errors.Is(err, ticket.ErrChanged) {
+		return 13
+	}
+	return 1
 }
 
 // flag normally echoes bad arguments to stderr before returning an error.
@@ -101,10 +113,7 @@ func run(args []string) (result error) {
 		if scan == nil {
 			scan = secret.New(os.Environ(), nil)
 		}
-		msg := result.Error()
-		if clean := scan.Redact(msg); clean != msg {
-			result = errors.New(clean)
-		}
+		result = redactErr(scan, result)
 	}()
 	global := newFlags("mola")
 	global.Usage = func() { fmt.Fprint(os.Stderr, usage) }
@@ -131,6 +140,11 @@ func run(args []string) (result error) {
 	// The list must stay usable when the current project doesn't load.
 	if cmd == "projects" {
 		return cmdProjects(cargs, os.Stdout)
+	}
+	// A worker in a worktree or another workdir must reach the scheduler's
+	// tickets, not a new store beside the worktree's copy of mola.yaml.
+	if p := os.Getenv("MOLA_PROJECT"); cmd == "ticket" && p != "" && !flagSet(global, "C") {
+		*dir = p
 	}
 	// The dashboard covers every listed project, so it can open from anywhere.
 	if _, err := os.Stat(filepath.Join(*dir, "mola.yaml")); cmd == "ui" && errors.Is(err, os.ErrNotExist) {
@@ -165,6 +179,12 @@ func run(args []string) (result error) {
 	}
 	if cmd == "flows" {
 		return listFlows(proj)
+	}
+	// Before openState: tickets never open or create mola.db.
+	if cmd == "ticket" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return cmdTicket(ctx, proj, scan, cargs, os.Stdin, os.Stdout)
 	}
 	if cmd == "route" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -350,6 +370,26 @@ func run(args []string) (result error) {
 	}
 	return fmt.Errorf("unknown command %q (try mola help)", cmd)
 }
+
+// redactErr replaces secrets in err's text. The result is still
+// ticket.ErrChanged when err was, so the exit code survives redaction.
+func redactErr(s *secret.Scanner, err error) error {
+	msg := err.Error()
+	clean := s.Redact(msg)
+	if clean == msg {
+		return err
+	}
+	return redacted{clean, errors.Is(err, ticket.ErrChanged)}
+}
+
+type redacted struct {
+	msg     string
+	changed bool
+}
+
+func (e redacted) Error() string { return e.msg }
+
+func (e redacted) Is(target error) bool { return e.changed && target == ticket.ErrChanged }
 
 // redactLog covers errors that quote agent or script output: serve's log often
 // ends up in a file.
@@ -642,6 +682,12 @@ func openState(p *config.Project, viewing bool) (st *store.Store, temp bool, err
 func noDatabase(p *config.Project) bool {
 	_, err := os.Stat(filepath.Join(p.Settings.StateDir, "mola.db"))
 	return errors.Is(err, os.ErrNotExist)
+}
+
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
 }
 
 func envOr(k, def string) string {
