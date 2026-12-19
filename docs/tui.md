@@ -14,7 +14,7 @@ This page shows every screen of `mola ui` as it works today. Start it with `mola
 
 ## How these mockups were made
 
-The mockups are screen text captured from the real program in a pseudo-terminal, 100 columns by 16 rows unless stated. The data comes from disposable copies of [examples/starter](../examples/starter), [examples/experiment](../examples/experiment) and [examples/beads](../examples/beads), with no model calls. Exceptions:
+The mockups are screen text captured from the real program in a pseudo-terminal, 100 columns by 16 rows unless stated. The data comes from disposable copies of [examples/starter](../examples/starter), [examples/experiment](../examples/experiment) and a Beads example project (since removed with the Beads adapter; [examples/tickets](../examples/tickets) gives the same screens), with no model calls. Exceptions:
 
 - **Live** and the active timeline use two small flows added to the copy, `slow-par` and `slow-worker`, whose shell agents sleep so there is something to see. The stale run in the copied data never finished.
 - **Inbox** rows, also seen in Attention, were created with Mola's own storage functions, because reaching `review` and `quarantined` otherwise needs a crashed worker and an unusable payload.
@@ -35,7 +35,7 @@ Plain text can't show color. In the terminal the open screen's tab and the selec
 | Message | Second from last | A question, the result of a decision, or an error. Normally blank. |
 | Key hints | Last line | What the selected row offers, then general keys. `j`/`k` and `1`–`8` also work but aren't listed. |
 
-Local state refreshes about once a second. While Attention or Work is open, native tickets are read again on each refresh. Beads tickets are slower to read, so they are read every 30 seconds, after a decision about a ticket, or when you press `g`; the project line says `refreshing…` while they are. A decision reads native projects at once and Beads projects when `bd` answers.
+Local state refreshes about once a second. While Attention or Work is open, tickets are read again on each refresh, at once after a decision about a ticket, and when you press `g`. The project line says `reading…` until the first reading arrives.
 
 The selection follows its row when a refresh reorders the list. Anything too wide is cut with `…`; there is no sideways scrolling. Control characters in names and text are shown as `?`.
 
@@ -156,13 +156,13 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 | `in progress` | Started, but not by a run that this project knows | `h` hold if approved |
 | `waiting` | Blocked, deferred (with or without a date) or assigned to someone | `h` hold if approved |
 
-- **Approve** adds the approval label. It fails if the ticket was edited after it was last read, or if a label change now sends it to a different flow, so you can't approve text or a flow you haven't seen. An edit in the moment between that check and the label being added would be missed.
+- **Approve** adds the approval label. It fails if the ticket was edited after it was last read, or if a label change now sends it to a different flow, so you can't approve text or a flow you haven't seen. The label is added only if the ticket is still at the revision that check read, so an edit in between fails it too.
 - **Hold** removes the label. It doesn't stop a run that has started.
 - **Complete** closes the ticket and notes the accepted run. It fails if the ticket was edited after it was last read.
 - **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.
-- **Close filed** is offered for native tickets when the run filed open tickets no one has claimed. It lists them, one `ID  title` line each, and closes exactly those; one claimed or edited since stays open. Complete and release say how many filed tickets will stay open, since their row, and with it `f`, goes away: after that, `mola ticket close -filed-by <run>` closes them.
+- **Close filed** is offered when the run filed open tickets no one has claimed. It lists them, one `ID  title` line each, and closes exactly those; one claimed or edited since stays open. Complete and release say how many filed tickets will stay open, since their row, and with it `f`, goes away: after that, `mola ticket close -filed-by <run>` closes them.
 
-To send a ticket to another flow, change its type, labels or priority: `mola ticket edit` and `mola ticket label` for native tickets, `bd` for Beads ones.
+To send a ticket to another flow, change its type, labels or priority: `mola ticket edit` and `mola ticket label`.
 
 **Other keys:** `Enter` reads the [ticket](#ticket) and `t` opens the timeline of its run.
 

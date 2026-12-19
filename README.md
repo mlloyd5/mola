@@ -57,13 +57,13 @@ The footer lists the decisions available for the selected row. **Each one asks f
 |---|---|
 | `a` approve, `h` hold | Add or remove a ticket's approval label. Approving fails if the ticket was edited after you read it |
 | `c` complete, `r` release | Close a ticket after checking its finished run, or give it back to run again |
-| `f` close filed | List the open tickets that run created, one per line with its title, and close exactly those. `y` works once the whole list has been on screen. Native tickets only |
+| `f` close filed | List the open tickets that run created, one per line with its title, and close exactly those. `y` works once the whole list has been on screen |
 | `r` retry, `a` ack | Same as `mola inbox retry` and `ack` |
 | `m` mark failed | Same as `mola reconcile`, for stale manual runs |
 | `p` promote | Same verification and promotion as `mola promote`. Verification runs trusted project commands |
 | `x` dismiss | Hide a failed run or a winner from Attention. Its history is kept |
 
-Local state refreshes about once a second. While Attention or Work is open, native tickets are read on each refresh and Beads tickets every 30 seconds; press **g** to read both now. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
+Local state refreshes about once a second. While Attention or Work is open, tickets are read again on each refresh; press **g** to read them now. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
 
 For scripting, `status` shows run-level progress. Each unfinished run gets its own row with flow, run ID, current step, kind, visit, elapsed times, completed step count and cost **from completed steps**. A parallel step is one row, not live branch-level progress. The view excludes event data, prompts and outputs. Use `runs`, `show` and `experiments` for history.
 
@@ -74,7 +74,7 @@ Workers send a local SQLite heartbeat every 10 seconds. `stale` means no heartbe
 Mola has no analytics service or external monitoring dependency. It keeps run data locally. The shared subprocess launcher applies the following defaults **after** inherited and per-agent environment settings, including for scripts and triggers:
 
 - Strip inherited OpenTelemetry configuration and trace context, disable SDK/exporters, remove Sentry DSNs and set `DO_NOT_TRACK=1`. OpenCode reads the OTLP endpoint directly, so an SDK opt-out alone isn't sufficient.
-- Force Beads usage metrics and OTEL off (`BD_DISABLE_METRICS=1`, `BD_OTEL_ENABLED=false`); suppress automatic Dolt event flushing, not local event files. To opt out of Beads usage metrics outside Mola too, run `bd metrics off` yourself.
+- Force Beads usage metrics and OTEL off (`BD_DISABLE_METRICS=1`, `BD_OTEL_ENABLED=false`) for any `bd` Mola starts, such as `mola ticket import -from-beads` or your own scripts; suppress automatic Dolt event flushing, not local event files. To opt out of Beads usage metrics outside Mola too, run `bd metrics off` yourself.
 - Use `PI_OFFLINE=1` for Pi startup traffic and disable OpenCode updates and model catalog fetching. These do not disable model requests. Worktrunk [reports no analytics](https://worktrunk.dev/code-signing/); Mola skips Worktrunk hooks.
 - Disable Claude Code nonessential traffic/error reporting, GitHub CLI update notices and, for the built-in Codex adapter, analytics, feedback, updates and OTLP exporters via CLI config.
 
@@ -250,7 +250,7 @@ For GitHub, script and ticket triggers, `every` sets the polling interval. Cron 
 
 The starter `pr-review` requires `jq`, validates a single JSON review and saves `reviews/<run-id>.json` locally. It no longer checks out, pushes, or comments on PRs. Inspect the report before authorizing fixes separately. Treat PRs and model output as untrusted; pass them via files, **not** interpolated shell code.
 
-A script trigger receives `MOLA_CURSOR`. It can print `{"_cursor": "..."}` to store a new cursor. Each item should have an `id`, which is used to dedupe events. The script trigger is the hook for a Slack channel or thread, a beads query, or anything else.
+A script trigger receives `MOLA_CURSOR`. It can print `{"_cursor": "..."}` to store a new cursor. Each item should have an `id`, which is used to dedupe events. The script trigger is the hook for a Slack channel or thread, another issue tracker's query, or anything else.
 
 ### Durable delivery and recovery
 
@@ -272,10 +272,10 @@ Claims expire after 60 s without renewal. Polling automatically retries unstarte
 
 ### Routing tickets
 
-Plan work as tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Tickets live in the state directory (`.mola/tickets.db`), kept by `mola ticket` with no other program. A project with routes or a `.beads/` directory must name its ticket source: `native`, or `beads` for the [Beads adapter](#beads-adapter). Routes read Beads before this setting existed, so a project upgrading from then sets `tickets: {source: beads}` to keep working as it did. Earlier versions also kept `mola.db` somewhere else when the project's path holds `#`, `?` or `%XX`: SQLite cut the path at `#` or `?` and decoded `%XX`, so a project in `proj #2` wrote a sibling file named `proj `. This version opens `<state_dir>/mola.db`, which would start without that run history or the record of which events were handled; stop `serve` and move the old file to `<state_dir>/mola.db` before upgrading such a project. The design is in [docs/ticket-store.md](docs/ticket-store.md).
+Plan work as tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Tickets live in the state directory (`.mola/tickets.db`), kept by `mola ticket` with no other program. Mola used to read [Beads](https://github.com/steveyegge/beads) tickets too; it no longer does. A project with `tickets: {source: beads}` doesn't load, and one with a `.beads/` directory but no `tickets.db` is refused by `mola route`, the dashboard, `serve` and every `mola ticket` command but `import`, so it never starts on an empty board; see [Moving a project from Beads](#moving-a-project-from-beads), or set `tickets: {source: native}` to start without those tickets. Earlier versions also kept `mola.db` somewhere else when the project's path holds `#`, `?` or `%XX`: SQLite cut the path at `#` or `?` and decoded `%XX`, so a project in `proj #2` wrote a sibling file named `proj `. This version opens `<state_dir>/mola.db`, which would start without that run history or the record of which events were handled; stop `serve` and move the old file to `<state_dir>/mola.db` before upgrading such a project. The design is in [docs/ticket-store.md](docs/ticket-store.md).
 
 ```yaml
-tickets: {source: native, approve_label: approved}   # source is required with routes
+tickets: {approve_label: approved}   # source: native is the default and only value
 routes:                              # tried in order; the first match wins
   - match: {type: bug}
     flow: fix
@@ -321,7 +321,7 @@ Things to know:
 
 ### Try native tickets
 
-`examples/tickets/` routes approved bugs to `fix` and approved features and tasks to `plan`. Each flow claims its ticket in the first step, runs an offline echo agent and notes the run on the ticket in the last step. No API key, model, `bd` or `jq`:
+`examples/tickets/` routes approved bugs to `fix` and approved features and tasks to `plan`. Each flow claims its ticket in the first step, runs an offline echo agent and notes the run on the ticket in the last step. No API key, model or `jq`:
 
 ```bash
 go build -o mola ./cmd/mola
@@ -341,47 +341,27 @@ From a terminal, `mola ticket release <id>` gives a ticket back to run again, up
 
 Agents that work on tickets should load the skill in [docs/skills/mola-tickets/SKILL.md](docs/skills/mola-tickets/SKILL.md): copy the `mola-tickets` directory into your harness's skills directory (for Claude Code, `.claude/skills/`) and commit it, since steps that run in a workspace get a `git worktree` checkout with only tracked files; or install it per user (`~/.claude/skills/`). It covers reading `mola ticket context`, noting what was learned, filing work found along the way and what a run may not do.
 
-### Beads adapter
+### Moving a project from Beads
 
-Set `tickets: {source: beads}` to route [Beads](https://github.com/steveyegge/beads) tickets instead (requires `bd` 1.4.0 or newer). `mola ticket` then refuses every command but `help` and `import -from-beads`, so nothing is written where routing doesn't look; use `bd`. Beads doesn't move a ticket's revision when its labels change, so approval is rechecked before a run and a short race remains, and the dashboard reads Beads every 30 seconds rather than on each refresh.
+`mola ticket import -from-beads` copies every ticket of a `bd export` into an empty `tickets.db` in one transaction. Given a file (or `-` for stdin) it reads a `bd export` written there, so the machine that imports doesn't need `bd`; given none it runs `bd export` in the project, which uses the `.beads/` that `bd` finds, possibly a parent directory's. It only reads Beads. The move is one way: Mola can't read Beads any more, so nothing written to `tickets.db` afterwards reaches Beads.
 
-Copy `examples/beads/` to a **disposable** initialized Beads project with `jq` and `bd` (tested with 1.4.0). Approved bugs go to `fix`, and approved features and tasks to `plan`. The first step claims the ticket, guarded by revision, status and assignee. The offline echo agent writes a local result and the last step adds a reference to the ticket. **The example modifies Beads**, not Git source. Failed runs can leave a claim for operator review.
-
-```bash
-bd label add <issue-id> approved
-mola route
-mola poll fix
-mola show <run-id>
-mola run resolve -set issue=<issue-id> -set run=<run-id> -set action=release
-# OR, after independently checking the work, use -set action=complete
-```
-
-Releasing a ticket keeps its approval, so it can run again, up to three runs per ticket and flow. Remove the label to hold it.
-
-Beads commits each write to its history by default, so check text **before** passing it to `bd`. `mola scan` reads stdin and fails if it finds a likely secret, naming the kind and line but not the value. Scripts run by Mola can use `$MOLA_BIN`:
+IDs, labels (approval included), statuses, assignees (so `mola:<run-id>` claims still find their runs) and timestamps are kept. `blocked` becomes `deferred`, `deferred` with a date becomes `open` with that date (it waits until then, as in Beads), and `in_progress` with no assignee becomes `deferred`; dependencies become links (`blocks` and `conditional-blocks` → `waits_for`, `parent-child` → `parent`, `discovered-from` → `discovered_from`, anything else → `related`), and one on something `bd export` leaves out (`external:…`, wisps, gates) is dropped and listed; notes, each comment, design text and a close reason other than bd's default become notes, in time order. A type Mola lacks (`decision`, `story`, …) stops the import unless you pass `-default-type task` (or another type), and so does a status it lacks (`pinned`, `hooked`: change it with `bd update <id> --status open`) or any likely secret in Beads text, naming the ticket and field; every such ticket is listed at once. It prints what it mapped, which Beads fields it had no place for, the open or deferred tickets that have an assignee (they wait until `mola ticket release <id>` clears it from an open one, or `mola ticket reopen <id>` from a deferred one) and how many tickets are approved and ready.
 
 ```bash
-printf '%s' "$note" | "$MOLA_BIN" scan && bd update "$issue" --append-notes "$note"
-```
-
-Mola can't check writes when an agent runs `bd` itself. The example script only writes run IDs, and any agent that can run `bd` can add the approval label, so tell planning agents not to.
-
-Only the named owner can release or complete its claim. The example creates no follow-up tickets. Run `MOLA_TEST_BEADS=1 go test ./cmd/mola -run TestBeads -count=1` for integration tests in temporary repositories.
-
-**Moving a project from Beads.** `mola ticket import -from-beads` runs `bd export` in the project and copies every ticket into an empty `tickets.db` in one transaction. It only reads Beads, and it is the one `mola ticket` command besides `help` that a Beads project accepts. IDs, labels (approval included), statuses, assignees (so `mola:<run-id>` claims still find their runs) and timestamps are kept. `blocked` becomes `deferred`, `deferred` with a date becomes `open` with that date (it waits until then, as in Beads), and `in_progress` with no assignee becomes `deferred`; dependencies become links (`blocks` and `conditional-blocks` → `waits_for`, `parent-child` → `parent`, `discovered-from` → `discovered_from`, anything else → `related`), and one on something `bd export` leaves out (`external:…`, wisps, gates) is dropped and listed; notes, each comment, design text and a close reason other than bd's default become notes, in time order. A type Mola lacks (`decision`, `story`, …) stops the import unless you pass `-default-type task` (or another type), and so does a status it lacks (`pinned`, `hooked`: change it with `bd update <id> --status open`) or any likely secret in Beads text, naming the ticket and field; every such ticket is listed at once. It prints what it mapped, which Beads fields it had no place for, the open or deferred tickets that have an assignee (they wait until `mola ticket release <id>` clears it from an open one, or `mola ticket reopen <id>` from a deferred one) and how many tickets are approved and ready. Like `bd`, it uses the `.beads/` that `bd` finds, which can be a parent directory's.
-
-```bash
-# 1. stop serve, then save what routing does today
+# 1. stop serve; with the Mola version you ran before, save what routing does
 mola route | sort > route-beads.txt
-# 2. copy the tickets; Beads is left as it was
-mola ticket import -from-beads
-# 3. set tickets: {source: native} in mola.yaml, then compare the ROUTE column
+# 2. remove tickets.source: beads from mola.yaml, then copy the tickets
+mola ticket import -from-beads              # runs bd export here
+mola ticket import -from-beads export.jsonl # or reads bd export > export.jsonl
+# 3. compare the ROUTE column
 mola route | sort | diff route-beads.txt -
 # 4. replace the flows' bd calls with "$MOLA_BIN" ticket claim and note
 # 5. hold what shouldn't run, then start serve again
 ```
 
-Event IDs change form, so a ticket already handled under Beads (`done (fix)`) shows as `→ fix` in step 3, and after step 5 every approved, ready, unclaimed ticket is new work once, within its run limit. A ticket deferred to a date is listed as `waiting` where Beads didn't list it. Beads also holds back the children of a ticket that waits for an open one, at every level; the store doesn't, so such a child can show `→ plan` in step 3: hold it (remove the approval label, or `mola ticket link <child> -blocked-by <ticket>`) before step 5. A ticket that waited only for a dropped link no longer waits. Every other destination should match. To do the import again, delete `.mola/tickets.db` first; revisions then start again from the Beads history, so a ticket that ran natively can sit at, or reach, a revision `mola.db` saw handled and be skipped as done (the import warns when that can happen; check `mola route`). Going back is setting `source: beads`: Beads is untouched, and nothing written natively since is copied to it. Details are in [docs/ticket-store.md](docs/ticket-store.md#moving-a-project-from-beads).
+Step 1 needs the earlier Mola, which still read Beads; skip it if you no longer have one. Event IDs change form, so a ticket already handled under Beads (`done (fix)`) shows as `→ fix` in step 3, and after step 5 every approved, ready, unclaimed ticket is new work once, within its run limit. A ticket deferred to a date is listed as `waiting` where Beads didn't list it. Beads also holds back the children of a ticket that waits for an open one, at every level; the store doesn't, so such a child can show `→ plan` in step 3: hold it (remove the approval label, or `mola ticket link <child> -blocked-by <ticket>`) before step 5. A ticket that waited only for a dropped link no longer waits. Every other destination should match. Runs recorded in `mola.db` while Mola read Beads stay in its history. To do the import again, delete `.mola/tickets.db` first; revisions then start again from the Beads history, so a ticket that ran natively can sit at, or reach, a revision `mola.db` saw handled and be skipped as done (the import warns when that can happen; check `mola route`). Details are in [docs/ticket-store.md](docs/ticket-store.md#moving-a-project-from-beads).
+
+`mola scan` reads stdin and fails if it finds a likely secret, naming the kind and line but not the value. Scripts that still write to Beads or another versioned store can check text first with `printf '%s' "$text" | "$MOLA_BIN" scan`.
 
 ## Steps
 
