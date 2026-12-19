@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mlloyd5/mola/internal/ticket"
 )
@@ -28,19 +31,34 @@ func holds(by Actor, t *Ticket) bool {
 	return t.Status == StatusInProgress && t.Assignee == by.String()
 }
 
-var types = []string{"bug", "feature", "task", "chore", "epic"}
+// Types and Statuses are the values the schema allows.
+var (
+	Types    = []string{"bug", "feature", "task", "chore", "epic"}
+	Statuses = []string{StatusOpen, StatusInProgress, StatusDeferred, StatusClosed}
+)
 
 func (s *Store) checkFields(t Ticket) error {
 	if t.Title == "" {
 		return errors.New("a ticket needs a title")
 	}
-	if !slices.Contains(types, t.Type) {
-		return fmt.Errorf("unknown ticket type %s (want one of %v)", s.shown(t.Type), types)
+	// Titles are event fields, table cells and one-line headings.
+	if strings.ContainsFunc(t.Title, unsafeInLine) {
+		return errors.New("a title must be one line without control characters")
+	}
+	if !slices.Contains(Types, t.Type) {
+		return fmt.Errorf("unknown ticket type %s (want one of %v)", s.shown(t.Type), Types)
 	}
 	if t.Priority < 0 || t.Priority > 4 {
 		return fmt.Errorf("priority %d is outside 0 to 4", t.Priority)
 	}
 	return nil
+}
+
+// unsafeInLine reports control characters, line and paragraph separators,
+// and the bidi controls that reorder what follows them on screen.
+func unsafeInLine(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' ||
+		r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
 }
 
 // New is a ticket to create.
@@ -49,12 +67,24 @@ type New struct {
 	Type                           string // default "task"
 	Priority                       *int   // default 2
 	Labels                         []string
-	Links                          []Link // the new ticket's own links
+	Links                          []Link   // the new ticket's own links
+	Blocks                         []string // tickets that will wait for the new one
 }
 
-// Create stores a new ticket. A run's ticket can't carry the approval label,
-// and without a discovered_from link it gets one to the run's claimed ticket.
-func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
+// CheckNew reports what Create would refuse about n before it opens a
+// store, except tickets that don't exist, so a refused first ticket creates
+// no tickets.db.
+func CheckNew(o Options, by Actor, n New) error {
+	s, err := settings(o)
+	if err == nil {
+		_, err = s.prepare(by, n)
+	}
+	return err
+}
+
+// prepare checks n against the rules that need no reads and returns the
+// ticket to insert.
+func (s *Store) prepare(by Actor, n New) (Ticket, error) {
 	t := Ticket{Title: n.Title, Description: n.Description, Acceptance: n.Acceptance, Type: n.Type, Priority: 2}
 	if t.Type == "" {
 		t.Type = "task"
@@ -85,7 +115,16 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 			t.Links = append(t.Links, l)
 		}
 	}
-	if err := s.scan(append([]string{by.Run, t.Title, t.Description, t.Acceptance}, t.Labels...)...); err != nil {
+	return t, s.scan(append([]string{by.Run, t.Title, t.Description, t.Acceptance}, t.Labels...)...)
+}
+
+// Create stores a new ticket. A run's ticket can't carry the approval label,
+// and without a discovered_from link it gets one to the run's claimed ticket.
+// Each of n.Blocks is linked to wait for it in the same transaction, as Link
+// would, so a missing or refused one creates nothing.
+func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
+	t, err := s.prepare(by, n)
+	if err != nil {
 		return Ticket{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -109,6 +148,11 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 	}
 	if t, err = s.insert(ctx, tx, t, by); err != nil {
 		return Ticket{}, err
+	}
+	for _, other := range slices.Compact(slices.Sorted(slices.Values(n.Blocks))) {
+		if _, err := s.changeIn(ctx, tx, other, ticket.Guard{}, by, "link", s.link(ctx, by, other, WaitsFor, t.ID)); err != nil {
+			return Ticket{}, err
+		}
 	}
 	return t, tx.Commit()
 }
@@ -364,8 +408,13 @@ func (s *Store) Link(ctx context.Context, by Actor, id, kind, other string, g ti
 	if id == other {
 		return Ticket{}, errors.New("a ticket can't link to itself")
 	}
+	return s.change(ctx, id, g, by, "link", nil, s.link(ctx, by, id, kind, other))
+}
+
+// link is Link's update once the kind and the two IDs are checked.
+func (s *Store) link(ctx context.Context, by Actor, id, kind, other string) update {
 	l := Link{kind, other}
-	return s.change(ctx, id, g, by, "link", nil, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
+	return func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
 		if by.Run != "" && !holds(by, t) && t.CreatedBy != by.String() {
 			return nil, fmt.Errorf("run %s can only link from its claimed ticket or tickets it created", by.Run)
 		}
@@ -382,7 +431,7 @@ func (s *Store) Link(ctx context.Context, by Actor, id, kind, other string, g ti
 		}
 		t.Links = append(t.Links, l)
 		return map[string]any{"kind": kind, "other": other}, nil
-	})
+	}
 }
 
 // noCycle refuses "id waits for other" when id is already reachable from
@@ -421,28 +470,24 @@ func (s *Store) Unlink(ctx context.Context, by Actor, id, kind, other string, g 
 	})
 }
 
-// Skip is a ticket CloseFiledBy left open, and why.
+// Skip is a ticket CloseFiled left open, and why.
 type Skip struct {
 	ID  string
 	Err error // ticket.ErrChanged or *OpenChildrenError
 }
 
-// CloseFiledBy closes every ticket the run created that is still open or
-// deferred and unclaimed, each as its own change guarded by what FiledBy
-// read. A ticket claimed or edited in the meantime, or with open children,
-// is skipped; any other error stops it. It returns the IDs it closed and the
-// tickets it skipped.
-func (s *Store) CloseFiledBy(ctx context.Context, by Actor, runID, note string) (closed []string, skipped []Skip, err error) {
+// CloseFiled closes the tickets the operator was shown, normally from
+// FiledBy, each as its own change guarded by the revision shown and an empty
+// assignee, so what is closed is exactly what was confirmed. A ticket
+// claimed or changed since, or with open children, is skipped; any other
+// error stops it. It returns the IDs it closed and the tickets it skipped.
+func (s *Store) CloseFiled(ctx context.Context, by Actor, shown []Ticket, note string) (closed []string, skipped []Skip, err error) {
 	if err := operatorOnly(by, "close"); err != nil {
 		return nil, nil, err
 	}
-	filed, err := s.FiledBy(ctx, runID)
-	if err != nil {
-		return nil, nil, err
-	}
 	none := ""
-	for _, t := range filed {
-		g := ticket.Guard{Revision: fmt.Sprint(t.Revision), Assignee: &none}
+	for _, t := range shown {
+		g := ticket.Guard{Revision: strconv.FormatInt(t.Revision, 10), Assignee: &none}
 		_, err := s.CloseTicket(ctx, by, t.ID, g, false, note)
 		var children *OpenChildrenError
 		switch {

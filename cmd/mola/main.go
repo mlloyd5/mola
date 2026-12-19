@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
@@ -69,7 +70,9 @@ Commands:
   arms [-class NAME] [pool] show agent pool (bandit) statistics
 
 The project dir defaults to $MOLA_DIR or the current directory; mola ticket
-uses $MOLA_PROJECT first, which runs set for their steps.
+uses $MOLA_PROJECT first, which runs set for their steps, and refuses a
+directory with no mola.yaml. $MOLA_PROJECTS, with an S, is the path of the
+projects.yaml that projects reads.
 `
 
 func main() {
@@ -146,6 +149,11 @@ func run(args []string) (result error) {
 	if p := os.Getenv("MOLA_PROJECT"); cmd == "ticket" && p != "" && !flagSet(global, "C") {
 		*dir = p
 	}
+	if cmd == "ticket" {
+		if err := isProject(*dir); err != nil {
+			return err
+		}
+	}
 	// The dashboard covers every listed project, so it can open from anywhere.
 	if _, err := os.Stat(filepath.Join(*dir, "mola.yaml")); cmd == "ui" && errors.Is(err, os.ErrNotExist) {
 		if refs, err := config.Projects(); err == nil {
@@ -184,7 +192,7 @@ func run(args []string) (result error) {
 	if cmd == "ticket" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return cmdTicket(ctx, proj, scan, cargs, os.Stdin, os.Stdout)
+		return cmdTicket(ctx, proj, scan, cargs, os.Stdin, os.Stdout, os.Stderr)
 	}
 	if cmd == "route" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -697,11 +705,26 @@ func envOr(k, def string) string {
 	return def
 }
 
+// isProject refuses a directory with no mola.yaml, which config.Load takes
+// as an empty project: mola ticket would read no tickets there, and new would
+// start a second store.
+func isProject(dir string) error {
+	_, err := os.Stat(filepath.Join(dir, "mola.yaml"))
+	if errors.Is(err, os.ErrNotExist) {
+		if abs, aerr := filepath.Abs(dir); aerr == nil {
+			dir = abs
+		}
+		return fmt.Errorf("%q has no mola.yaml; run mola ticket in the project directory or pass -C <project dir>", dir)
+	}
+	return err
+}
+
+// truncate cuts s to n runes, which is what tabwriter counts as width.
 func truncate(s string, n int) string {
-	if len(s) <= n {
+	if utf8.RuneCountInString(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return string([]rune(s)[:n]) + "…"
 }
 
 func indent(s string) string {
