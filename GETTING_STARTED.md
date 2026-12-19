@@ -1,6 +1,6 @@
 # Getting started with Mola
 
-Start with a local workflow, watch three candidates compete, then carry the winning implementation into a second run. **You don't need a model, API key, Beads or Worktrunk for the first five sections.** The [Pi and OpenCode walkthrough](#6-try-pi-or-opencode) is optional and can incur provider charges.
+Start with a local workflow, watch three candidates compete, then carry the winning implementation into a second run. **You don't need a model, API key or Worktrunk for the first five sections.** The [Pi and OpenCode walkthrough](#6-try-pi-or-opencode) is optional and can incur provider charges.
 
 ## 1. Build and check the starter project
 
@@ -261,7 +261,7 @@ Keep manual promotion until you trust the benchmark and independent checks. A lo
 ## 8. Add optional tools and scheduling
 
 - **Worktrunk:** With `wt` installed, change `settings.workspace.backend` to `worktrunk`. Set `project_vars: true` alongside it to expose candidate labels in Worktrunk. See [workspace configuration](README.md#optional-worktrunk-backend).
-- **Tickets:** See how [tickets are routed to flows](README.md#routing-tickets), then [try native tickets](README.md#try-native-tickets) in `examples/tickets`, offline. Projects on Beads use the [Beads adapter](README.md#beads-adapter) instead; its example modifies issues, so use a disposable Beads project.
+- **Tickets:** See how [tickets are routed to flows](README.md#routing-tickets), then [try native tickets](README.md#try-native-tickets) in `examples/tickets`, offline. A project that kept its tickets in Beads [moves them](README.md#moving-a-project-from-beads) with `mola ticket import -from-beads`.
 - **Scheduling:** Add a trigger at the flow root, alongside `steps`. For example, `trigger: {type: cron, schedule: "0 */4 * * *"}` schedules a run every four hours. `mola serve` watches **all triggered flows in the selected project**. Review them before starting it; the starter includes real GitHub and Claude integrations. Open `mola ui` in a second terminal to monitor it.
 
 If a worker stops unexpectedly, inspect `mola inbox` and [the recovery instructions](README.md#durable-delivery-and-recovery) before retrying. For the full configuration reference, see the [README](README.md).
