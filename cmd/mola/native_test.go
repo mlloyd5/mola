@@ -478,3 +478,38 @@ func TestWorkListsDeferredNative(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// Imported tickets that a finished run still holds: import lists the open
+// and deferred ones, and the dashboard says that releasing a deferred one
+// doesn't make it run.
+func TestImportedClaimsOnDashboard(t *testing.T) {
+	dir := nativeProject(t)
+	rec := func(id, status, assignee string) string {
+		return fmt.Sprintf(`{"id":%q,"title":"T","description":"","acceptance":"","type":"bug","priority":2,"status":%q,"assignee":%q,"revision":"1",`+
+			`"created_by":"operator","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","labels":["approved"],"links":[],`+
+			`"events":[{"revision":"1","at":"2026-12-01T00:00:00Z","actor":"operator","kind":"create","data":{}}]}`, id, status, assignee)
+	}
+	in := strings.Join([]string{rec("mo-aaaa", "deferred", "mola:run-7"), rec("mo-bbbb", "open", "mola:run-8"), rec("mo-cccc", "in_progress", "mola:run-9")}, "\n")
+	if out := ok(t, dir, in, "import", "-"); !strings.HasSuffix(out, "mola ticket reopen <id> from a deferred one: mo-aaaa mo-bbbb") {
+		t.Fatal(out)
+	}
+	c := nativeConsole(t, dir)
+	for _, r := range []string{"run-7", "run-8"} {
+		c.finish(c.m.eng.Store, r, "x@1", `{}`, store.StatusSucceeded, "")
+	}
+	c.m.tab = tabWork
+	for id, want := range map[string]string{"mo-aaaa": "It stays deferred until you reopen it.", "mo-bbbb": "If still approved, it will run again."} {
+		c.refresh()
+		c.choose(id)
+		i := slices.IndexFunc(c.m.screen.rows[c.m.pos].actions, func(a action) bool { return a.key == "r" })
+		if i < 0 || c.m.screen.rows[c.m.pos].actions[i].ask != "Release "+id+"? "+want {
+			t.Fatalf("%s: %+v", id, c.m.screen.rows[c.m.pos].actions)
+		}
+	}
+	c.refresh()
+	c.choose("mo-aaaa")
+	c.decide("r")
+	if got := show(t, dir, "mo-aaaa"); got.Status != "deferred" || got.Assignee != "" {
+		t.Fatalf("%+v %s", got, c.m.message)
+	}
+}

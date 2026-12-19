@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -437,5 +438,22 @@ func TestImportReportsAll(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "2 problems, so nothing was imported:") ||
 		!strings.Contains(err.Error(), "\n  line 1, ticket ") || !strings.Contains(err.Error(), "\n  line 3, ticket ") {
 		t.Fatal(err)
+	}
+}
+
+// A long refusal lists the first 20 problems and counts the rest; one
+// problem says once that nothing was imported.
+func TestRefusedShowsTwenty(t *testing.T) {
+	var errs Refused
+	for i := range 25 {
+		errs = append(errs, fmt.Errorf("problem %d", i+1))
+	}
+	got := errs.Error()
+	if !strings.HasPrefix(got, "25 problems, so nothing was imported:\n  problem 1\n") || !strings.Contains(got, "\n  problem 20\n  and 5 more") ||
+		strings.Contains(got, "problem 21") || strings.Count(got, "\n") != 21 {
+		t.Fatal(got)
+	}
+	if got := errs[:1].Error(); got != "problem 1; nothing was imported" {
+		t.Fatal(got)
 	}
 }
