@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mlloyd5/mola/internal/ticket"
 )
 
 // testdata/bd-export.jsonl has the shape bd 1.4.0's export writes, with
@@ -85,7 +89,9 @@ func TestFromBeadsMapping(t *testing.T) {
 	if a4 := get("demo-a4"); a4.Status != StatusInProgress || a4.Assignee != "mola:run-7" {
 		t.Errorf("a4: %+v", a4)
 	}
-	if c := get("demo-a4.1"); c.Status != StatusDeferred || c.DeferUntil != "2027-01-01T07:00:00Z" || !slices.Equal(c.Links, []Link{{Parent, "demo-a4"}}) {
+	// deferred with a date → open with that date, which waits until then
+	// natively as Beads does.
+	if c := get("demo-a4.1"); c.Status != StatusOpen || c.DeferUntil != "2099-01-01T07:00:00Z" || !slices.Equal(c.Links, []Link{{Parent, "demo-a4"}}) {
 		t.Errorf("child: %+v", c)
 	}
 	a5 := get("demo-a5")
@@ -120,7 +126,7 @@ func TestFromBeadsMapping(t *testing.T) {
 		lines = append(lines, fmt.Sprintf("%s %s %s %d", m.What, m.From, m.To, m.N))
 	}
 	wantLines := []string{
-		"status blocked deferred 1", "status closed closed 2", "status deferred deferred 1",
+		"status blocked deferred 1", "status closed closed 2", "status deferred open 1",
 		"status in_progress in_progress 1", "status open open 3",
 		"type bug bug 1", "type chore chore 1", "type decision task 1", "type epic epic 1",
 		"type feature feature 1", "type task task 3",
@@ -131,8 +137,163 @@ func TestFromBeadsMapping(t *testing.T) {
 	if !slices.Equal(lines, wantLines) {
 		t.Errorf("mapped:\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(wantLines, "\n"))
 	}
-	if len(sum.NotImported) != 1 || sum.NotImported["external_ref"] != 1 {
-		t.Errorf("not imported: %v", sum.NotImported)
+	if len(sum.NotImported) != 1 || sum.NotImported["external_ref"] != 1 || len(sum.LinksDropped) != 0 || len(sum.Assigned) != 0 {
+		t.Errorf("not imported: %+v", sum)
+	}
+	// run-7 holds demo-a4 without a claim event in the history; it still
+	// can't claim another ticket.
+	if _, err := s.Claim(ctx, Actor{Run: "run-7"}, "demo-a7", "1"); err == nil || !strings.Contains(err.Error(), "already claimed") {
+		t.Errorf("second claim: %v", err)
+	}
+}
+
+// fileLine is how an import names a line of its input.
+var fileLine = regexp.MustCompile(`line \d+[:,]`)
+
+// addLines appends Beads tickets, each a JSON object, to data.
+func addLines(t *testing.T, data []byte, lines ...string) []byte {
+	t.Helper()
+	out := append([]byte{}, data...)
+	for _, l := range lines {
+		var b bytes.Buffer
+		if err := json.Compact(&b, []byte(l)); err != nil {
+			t.Fatal(err, l)
+		}
+		out = append(append(out, b.Bytes()...), '\n')
+	}
+	return out
+}
+
+// What Beads holds back stays held back, and what the store can't represent
+// becomes something the operator can act on.
+func TestFromBeadsHoldsBack(t *testing.T) {
+	ctx := t.Context()
+	const base = `"_type":"issue","issue_type":"task","priority":2,"created_by":"alice","created_at":"2026-12-19T02:00:00Z","updated_at":"2026-12-19T02:30:00Z"`
+	data := addLines(t, bdExport(t),
+		`{"id":"demo-b1","title":"Someday","status":"deferred",`+base+`}`,
+		`{"id":"demo-b2","title":"Started by hand","status":"in_progress",`+base+`}`,
+		`{"id":"demo-b3","title":"Bob's","status":"open","assignee":"bob","labels":["approved"],`+base+`}`,
+		`{"id":"demo-b4","title":"If it fails","status":"open","labels":["approved"],`+base+`,"dependencies":[
+			{"issue_id":"demo-b4","depends_on_id":"demo-a1","type":"conditional-blocks"},
+			{"issue_id":"demo-b4","depends_on_id":"external:other:cap","type":"blocks"},
+			{"issue_id":"demo-b4","depends_on_id":"demo-wisp-1","type":"related"}]}`,
+		`{"id":"demo-b5","title":"Defaults","status":"open","issue_type":"task","created_at":"2026-12-19T02:00:00Z","updated_at":"2026-12-19T01:00:00Z"}`,
+		`{"id":"demo-b6","title":"Done","status":"closed",`+base+`,"closed_at":"2026-12-19T02:05:00Z","close_reason":"dup",
+			"design":"plan","notes":"last","comments":[{"author":"bob","text":"later","created_at":"2026-12-19T02:20:00Z"}]}`,
+		`{"id":"demo-b7","title":"Parked with Bob","status":"blocked","assignee":"bob",`+base+`}`,
+		`{"id":"demo-b8","title":"Links the wisp too","status":"open",`+base+`,"dependencies":[
+			{"issue_id":"demo-b8","depends_on_id":"demo-wisp-1","type":"related"}]}`,
+	)
+	recs, sum, err := FromBeads(options(), data, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := openTest(t)
+	if err := s.Import(ctx, recs); err != nil {
+		t.Fatal(err)
+	}
+	get := func(id string) Ticket {
+		t.Helper()
+		tk, err := s.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tk
+	}
+	// deferred without a date stays deferred until reopened.
+	if b1 := get("demo-b1"); b1.Status != StatusDeferred || b1.DeferUntil != "" {
+		t.Errorf("b1: %+v", b1)
+	}
+	// A ticket in progress natively has an assignee; one without is held.
+	if b2 := get("demo-b2"); b2.Status != StatusDeferred || b2.Assignee != "" {
+		t.Errorf("b2: %+v", b2)
+	}
+	// conditional-blocks holds back as blocks does; links to tickets bd
+	// export leaves out are dropped and counted.
+	if b4 := get("demo-b4"); !slices.Equal(b4.Links, []Link{{WaitsFor, "demo-a1"}}) {
+		t.Errorf("b4: %+v", b4)
+	}
+	if want := map[[2]string]int{{"blocks", "external:other:cap"}: 1, {"related", "demo-wisp-1"}: 2}; !maps.Equal(sum.LinksDropped, want) {
+		t.Errorf("dropped: %v", sum.LinksDropped)
+	}
+	// Defaults: priority 2 and the operator as creator; a clock that went
+	// back doesn't put updated_at before created_at.
+	b5 := get("demo-b5")
+	if b5.Priority != 2 || b5.CreatedBy != "operator" || b5.UpdatedAt != b5.CreatedAt {
+		t.Errorf("b5: %+v", b5)
+	}
+	if events, _ := s.Events(ctx, "demo-b5"); len(events) != 1 || events[0].Actor != "operator" {
+		t.Errorf("b5 events: %+v", events)
+	}
+	// Notes in time order: design at creation, the close reason, the
+	// comment, then notes at updated_at.
+	if n, _ := notes(t, s, "demo-b6"); !slices.Equal(n, []string{"Design:\nplan", "Closed: dup", "later", "last"}) {
+		t.Errorf("b6 notes: %q", n)
+	}
+	ready, err := s.Ready(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range ready {
+		if r.ID == "demo-b3" || r.ID == "demo-b4" {
+			t.Errorf("%s is ready", r.ID)
+		}
+	}
+
+	// Open or deferred with an assignee: counted, and the operator's release
+	// clears it, keeping the status; a run can't.
+	if !slices.Equal(sum.Assigned, []string{"demo-b3", "demo-b7"}) {
+		t.Errorf("assigned: %v", sum.Assigned)
+	}
+	if _, err := s.Release(ctx, Actor{Run: "bob"}, "demo-b3", ticket.Guard{}); err == nil {
+		t.Error("a run released an open ticket")
+	}
+	if b3, err := s.Release(ctx, Operator, "demo-b3", ticket.Guard{}); err != nil || b3.Status != StatusOpen || b3.Assignee != "" {
+		t.Errorf("b3: %+v %v", b3, err)
+	}
+	if b7, err := s.Release(ctx, Operator, "demo-b7", ticket.Guard{}); err != nil || b7.Status != StatusDeferred || b7.Assignee != "" {
+		t.Errorf("b7: %+v %v", b7, err)
+	}
+	if _, err := s.Release(ctx, Operator, "demo-b1", ticket.Guard{}); err == nil || !strings.Contains(err.Error(), "not in progress") {
+		t.Errorf("release with no assignee: %v", err)
+	}
+	if found := readyIDs(t, s); !slices.Contains(found, "demo-b3") {
+		t.Errorf("released b3 isn't ready: %v", found)
+	}
+}
+
+func readyIDs(t *testing.T, s *Store) []string {
+	t.Helper()
+	ready, err := s.Ready(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range ready {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
+// Every ticket that can't be imported is named at once, without the line of
+// a bd export the operator never saw.
+func TestFromBeadsReportsAll(t *testing.T) {
+	data := replaceLine(t, bdExport(t), "demo-a7", func(m map[string]any) { m["status"] = "pinned" })
+	data = replaceLine(t, data, "demo-a2", func(m map[string]any) { m["title"] = "a\tb" })
+	data = replaceLine(t, data, "demo-a3", func(m map[string]any) { m["status"] = "hooked" })
+	_, _, err := FromBeads(options(), data, "")
+	if err == nil {
+		t.Fatal("took it")
+	}
+	for _, want := range []string{"4 problems, so nothing was imported:", "ticket demo-a2: ", "one line",
+		"ticket demo-a3: Beads status hooked", "bd update demo-a3 --status open", "ticket demo-a5: unknown ticket type decision",
+		"ticket demo-a7: Beads status pinned"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("lacks %q: %v", want, err)
+		}
+	}
+	if fileLine.MatchString(err.Error()) {
+		t.Errorf("names a line: %v", err)
 	}
 }
 
@@ -181,15 +342,11 @@ func TestFromBeadsRefusals(t *testing.T) {
 		name, want, defaultType string
 		data                    []byte
 	}{
-		{"unknown type", "line 6: ticket demo-a5: unknown ticket type decision; pass -default-type task", "", data},
+		{"unknown type", "ticket demo-a5: unknown ticket type decision; pass -default-type task", "", data},
 		{"bad default type", "unknown default type story", "story", data},
-		{"unknown status", "ticket demo-a7: Beads status pinned has no native equivalent", "task", set("demo-a7", "status", "pinned")},
-		{"invalid ID", "line 8: the ticket ID must be", "task", set("demo-a7", "id", "-demo")},
+		{"unknown status", "ticket demo-a7: Beads status pinned has no native equivalent; change it with bd update demo-a7 --status open", "task", set("demo-a7", "status", "pinned")},
+		{"invalid ID", "the ticket ID must be", "task", set("demo-a7", "id", "-demo")},
 		{"ID with a slash", "the ticket ID must be", "task", set("demo-a7", "id", "demo/a7")},
-		{"missing dependency", "ticket demo-a2: it links to demo-zz, which isn't among the tickets imported", "task",
-			replaceLine(t, data, "demo-a2", func(m map[string]any) {
-				m["dependencies"] = []any{map[string]any{"issue_id": "demo-a2", "depends_on_id": "demo-zz", "type": "blocks"}}
-			})},
 		{"cycle", "cycle", "task", replaceLine(t, data, "demo-a1", func(m map[string]any) {
 			m["dependencies"] = []any{map[string]any{"issue_id": "demo-a1", "depends_on_id": "demo-a2", "type": "blocks"}}
 		})},
@@ -200,7 +357,7 @@ func TestFromBeadsRefusals(t *testing.T) {
 		{"bad time", "created_at yesterday isn't an RFC 3339 time", "task", set("demo-a7", "created_at", "yesterday")},
 		{"two-line title", "one line", "task", set("demo-a7", "title", "a\nb")},
 		{"priority", "priority 9", "task", set("demo-a7", "priority", 9)},
-		{"not JSON", "line 9: invalid character", "task", append(append([]byte{}, data...), "{oops\n"...)},
+		{"not JSON", "bd export printed a line that isn't a ticket: invalid character", "task", append(append([]byte{}, data...), "{oops\n"...)},
 		{"secret title", "ticket demo-a1: title: refusing to import a likely secret", "task", set("demo-a1", "title", token)},
 		{"secret description", "description: refusing", "task", set("demo-a1", "description", token)},
 		{"secret design", "design: refusing", "task", set("demo-a1", "design", token)},
@@ -216,12 +373,12 @@ func TestFromBeadsRefusals(t *testing.T) {
 		{"secret author", "comment 1 author: refusing", "task", replaceLine(t, data, "demo-a1", func(m map[string]any) {
 			m["comments"].([]any)[0].(map[string]any)["author"] = token
 		})},
-		{"secret ID", "line 8: the ticket ID looks like a secret", "task", set("demo-a7", "id", token)},
+		{"secret ID", "the ticket ID looks like a secret", "task", set("demo-a7", "id", token)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			_, _, err := FromBeads(options(), c.data, c.defaultType)
-			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), token) {
+			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), token) || fileLine.MatchString(err.Error()) {
 				t.Fatalf("want %q, got %v", c.want, err)
 			}
 		})

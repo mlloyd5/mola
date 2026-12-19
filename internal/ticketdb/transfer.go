@@ -162,26 +162,26 @@ func (s *Store) jsonError(err error) error {
 }
 
 // check refuses records that couldn't have come from a store: every field,
-// link and event must be one the store would have written, and every piece
-// of text must pass the secret scanner.
+// link and event must be one the store would have written, the ticket's
+// fields must agree with its history, and every piece of text must pass the
+// secret scanner. It reports every ticket it refuses, not just the first.
+// Event data is rewritten in the store's form, which is what was scanned.
 func (s *Store) check(recs []Record) error {
+	errs := s.checkEach(recs)
 	ids := map[string]bool{}
-	for i := range recs {
-		r := &recs[i]
-		if err := s.checkRecord(r); err != nil {
-			return s.at(r, err)
-		}
-		if ids[r.ID] {
-			return s.at(r, errors.New("the ticket ID is used twice"))
-		}
+	for _, r := range recs {
 		ids[r.ID] = true
 	}
 	for i := range recs {
 		for _, l := range recs[i].Links {
 			if !ids[l.Other] {
-				return s.at(&recs[i], fmt.Errorf("it links to %s, which isn't among the tickets imported", s.shown(l.Other)))
+				errs = append(errs, s.at(&recs[i], fmt.Errorf("it links to %s, which isn't among the tickets imported", s.shown(l.Other))))
+				break
 			}
 		}
+	}
+	if len(errs) > 0 {
+		return Refused(errs)
 	}
 	if r, id := waitCycle(recs); r != nil {
 		return s.at(r, fmt.Errorf("its waits_for links form a cycle through %s", id))
@@ -189,12 +189,60 @@ func (s *Store) check(recs []Record) error {
 	return nil
 }
 
-// at names where r was read and, when it is safe to show, its ID.
-func (s *Store) at(r *Record, err error) error {
-	if id := s.shown(r.ID); id != "(not shown)" && ticket.ValidID(r.ID) {
-		return fmt.Errorf("line %d, ticket %s: %w", r.line, id, err)
+// checkEach checks each record on its own, and that no ID is used twice.
+func (s *Store) checkEach(recs []Record) []error {
+	var errs []error
+	ids := map[string]bool{}
+	for i := range recs {
+		r := &recs[i]
+		if err := s.checkRecord(r); err != nil {
+			errs = append(errs, s.at(r, err))
+		} else if ids[r.ID] {
+			errs = append(errs, s.at(r, errors.New("the ticket ID is used twice")))
+		}
+		ids[r.ID] = true
 	}
-	return fmt.Errorf("line %d: %w", r.line, err)
+	return errs
+}
+
+// Refused is every reason an import was refused, one per ticket.
+type Refused []error
+
+// refusalsShown is how many reasons Refused lists before counting the rest.
+const refusalsShown = 20
+
+func (e Refused) Error() string {
+	if len(e) == 1 {
+		return e[0].Error()
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d problems, so nothing was imported:", len(e))
+	for i, err := range e {
+		if i == refusalsShown {
+			fmt.Fprintf(&b, "\n  and %d more", len(e)-i)
+			break
+		}
+		b.WriteString("\n  " + err.Error())
+	}
+	return b.String()
+}
+
+func (e Refused) Unwrap() []error { return e }
+
+// at names where r was read, if it was read from a file, and its ID when that
+// is safe to show.
+func (s *Store) at(r *Record, err error) error {
+	var where []string
+	if r.line > 0 {
+		where = append(where, fmt.Sprintf("line %d", r.line))
+	}
+	if id := s.shown(r.ID); id != "(not shown)" && ticket.ValidID(r.ID) {
+		where = append(where, "ticket "+id)
+	}
+	if len(where) == 0 {
+		return err
+	}
+	return fmt.Errorf("%s: %w", strings.Join(where, ", "), err)
 }
 
 func (s *Store) checkRecord(r *Record) error {
@@ -241,9 +289,19 @@ func (s *Store) checkRecord(r *Record) error {
 			return errors.New("a link is listed twice")
 		}
 	}
+	if r.Status == StatusInProgress && r.Assignee == "" {
+		return errors.New("a ticket in progress needs an assignee")
+	}
+	if (r.Status == StatusClosed) != (r.ClosedAt != "") {
+		return errors.New("closed_at must be set on a closed ticket and on no other")
+	}
+	if r.UpdatedAt < r.CreatedAt {
+		return errors.New("updated_at is before created_at")
+	}
 	if r.Revision < 1 || int64(len(r.Events)) != r.Revision {
 		return fmt.Errorf("revision %d needs exactly that many events, one per revision; it has %d", r.Revision, len(r.Events))
 	}
+	data := make([]map[string]any, len(r.Events))
 	for i, e := range r.Events {
 		if e.Revision != int64(i+1) {
 			return fmt.Errorf("event %d has revision %d; events must be revisions 1, 2, 3 and so on", i+1, e.Revision)
@@ -257,16 +315,69 @@ func (s *Store) checkRecord(r *Record) error {
 		if e.Actor == "" {
 			return fmt.Errorf("event %d has no actor", e.Revision)
 		}
-		if !isObject(e.Data) {
-			return fmt.Errorf("event %d data isn't a JSON object", e.Revision)
+		if e.Kind == "create" && i > 0 {
+			return fmt.Errorf("event %d is a second create event", e.Revision)
 		}
+		d, err := decodeData(e.Data)
+		if err != nil {
+			return fmt.Errorf("event %d data %w", e.Revision, err)
+		}
+		// Store what is scanned: a repeated key keeps only its last value.
+		if r.Events[i].Data, err = json.Marshal(d); err != nil {
+			return err
+		}
+		data[i] = d
 	}
-	return s.scanRecord(r)
+	if err := s.scanRecord(r, data); err != nil {
+		return err
+	}
+	if first := r.Events[0]; first.Kind != "create" || first.Actor != r.CreatedBy || first.At != r.CreatedAt {
+		return errors.New("event 1 must be the create event, by created_by at created_at")
+	}
+	return nil
 }
 
-func isObject(b json.RawMessage) bool {
+// maxDataDepth is how deeply SQLite's JSON functions let objects and arrays
+// nest, so the store's json_valid check accepts what import does.
+const maxDataDepth = 1000
+
+// decodeData decodes an event's data once, keeping numbers as written.
+func decodeData(b json.RawMessage) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
 	var m map[string]any
-	return json.Unmarshal(b, &m) == nil && m != nil
+	if err := dec.Decode(&m); err != nil || m == nil {
+		return nil, errors.New("isn't a JSON object")
+	}
+	return m, checkValue(m, 1)
+}
+
+// checkValue refuses nesting SQLite can't read and numbers a float64 can't
+// hold, as the store's own writes never have.
+func checkValue(v any, depth int) error {
+	var children []any
+	switch v := v.(type) {
+	case json.Number:
+		if _, err := v.Float64(); err != nil {
+			return errors.New("has a number out of range")
+		}
+		return nil
+	case []any:
+		children = v
+	case map[string]any:
+		children = slices.Collect(maps.Values(v))
+	default:
+		return nil
+	}
+	if depth > maxDataDepth {
+		return fmt.Errorf("is nested more than %d deep", maxDataDepth)
+	}
+	for _, c := range children {
+		if err := checkValue(c, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkTime accepts the store's one time layout only, so times still compare
@@ -281,9 +392,9 @@ func (s *Store) checkTime(name, v string, optional bool) error {
 	return nil
 }
 
-// scanRecord runs every piece of text in r, event data included, through
-// the secret scanner, and names the field, never the value.
-func (s *Store) scanRecord(r *Record) error {
+// scanRecord runs every piece of text in r, and in its events' decoded data,
+// through the secret scanner, and names the field, never the value.
+func (s *Store) scanRecord(r *Record, data []map[string]any) error {
 	fields := []struct{ name, text string }{
 		{"title", r.Title}, {"description", r.Description}, {"acceptance", r.Acceptance},
 		{"assignee", r.Assignee}, {"created_by", r.CreatedBy},
@@ -291,13 +402,9 @@ func (s *Store) scanRecord(r *Record) error {
 	for _, l := range r.Labels {
 		fields = append(fields, struct{ name, text string }{"a label", l})
 	}
-	for _, e := range r.Events {
+	for i, e := range r.Events {
 		fields = append(fields, struct{ name, text string }{fmt.Sprintf("event %d actor", e.Revision), e.Actor})
-		var data any
-		if err := json.Unmarshal(e.Data, &data); err != nil {
-			return err
-		}
-		for _, t := range texts(data) {
+		for _, t := range texts(data[i]) {
 			fields = append(fields, struct{ name, text string }{fmt.Sprintf("event %d (%s) data", e.Revision, e.Kind), t})
 		}
 	}
@@ -421,19 +528,15 @@ func (s *Store) Import(ctx context.Context, recs []Record) error {
 			return err
 		}
 		for _, e := range r.Events {
-			// Marshal compacts the data the way the store writes it.
-			data, err := json.Marshal(e.Data)
-			if err != nil {
-				return err
-			}
+			// check wrote the data in the store's form, from what it scanned.
 			if _, err := tx.ExecContext(ctx, `INSERT INTO ticket_events(ticket_id, revision, at, actor, kind, data)
-				VALUES(?, ?, ?, ?, ?, ?)`, r.ID, e.Revision, e.At, e.Actor, e.Kind, string(data)); err != nil {
+				VALUES(?, ?, ?, ?, ?, ?)`, r.ID, e.Revision, e.At, e.Actor, e.Kind, string(e.Data)); err != nil {
 				return err
 			}
 			var d struct {
 				Note any `json:"note"`
 			}
-			if err := json.Unmarshal(data, &d); err != nil {
+			if err := json.Unmarshal(e.Data, &d); err != nil {
 				return err
 			}
 			if note, _ := d.Note.(string); note != "" {

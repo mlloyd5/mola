@@ -341,6 +341,14 @@ func TestBeadsImport(t *testing.T) {
 	sh("bd", "update", claimed, "--status", "in_progress", "--assignee", "mola:run-7")
 	done := sh("bd", "create", "Old", "-t", "task", "--silent")
 	sh("bd", "close", done)
+	// Beads wakes a dated deferral at its date; natively it is open with
+	// that date, so it waits, and route lists it where Beads didn't.
+	later2 := sh("bd", "create", "Next week", "-t", "task", "-l", "approved", "--defer", "+7d", "--silent")
+	// conditional-blocks holds a ticket back as blocks does.
+	fallback := sh("bd", "create", "Fallback", "-t", "task", "-l", "approved", "--silent")
+	sh("bd", "dep", "add", fallback, bug, "--type", "conditional-blocks")
+	// A dependency on something bd export leaves out is dropped.
+	sh("bd", "dep", "add", draft, "external:other:cap")
 
 	proj, err := config.Load(repo)
 	check(err)
@@ -357,8 +365,8 @@ func TestBeadsImport(t *testing.T) {
 		return got
 	}
 	before := routes(proj)
-	want := map[string]string{bug: "→ fix", later: "waiting (plan)", draft: "unapproved (plan)", chore: "unrouted",
-		epic: "unrouted", child: "→ plan", found: "unrouted"}
+	want := map[string]string{bug: "→ fix", later: "waiting (plan)", draft: "waiting (plan)", chore: "unrouted",
+		epic: "unrouted", child: "→ plan", found: "unrouted", fallback: "waiting (plan)"}
 	if !maps.Equal(before, want) {
 		t.Fatalf("before: got %v\nwant %v", before, want)
 	}
@@ -381,9 +389,9 @@ func TestBeadsImport(t *testing.T) {
 	out, err := mola(t, "", "-C", repo, "ticket", "import", "-from-beads")
 	check(err)
 	out = squash(out)
-	for _, s := range []string{"imported 10 tickets", "status blocked → deferred", "link blocks → waits_for",
-		"link parent-child → parent", "link discovered-from → discovered_from", "link related ",
-		"note from comments 2", "note from notes 1"} {
+	for _, s := range []string{"imported 12 tickets", "status blocked → deferred", "status deferred → open 1", "link blocks → waits_for",
+		"link conditional-blocks → waits_for 1", "link parent-child → parent", "link discovered-from → discovered_from", "link related ",
+		"link not imported blocks external:other:cap 1", "note from comments 2", "note from notes 1", "approved and ready: 4 "} {
 		if !strings.Contains(out, s) {
 			t.Errorf("summary lacks %q:\n%s", s, out)
 		}
@@ -398,8 +406,13 @@ func TestBeadsImport(t *testing.T) {
 	check(os.WriteFile(cfg, []byte(strings.Replace(string(data), "source: beads", "source: native", 1)), 0o600))
 	native, err := config.Load(repo)
 	check(err)
-	if after := routes(native); !maps.Equal(after, before) {
-		t.Fatalf("routes changed:\nbefore %v\nafter  %v", before, after)
+	// The draft's only blocker was external, so it no longer waits.
+	want[later2], want[draft] = "waiting (plan)", "unapproved (plan)"
+	if after := routes(native); !maps.Equal(after, want) {
+		t.Fatalf("routes:\nbefore %v\nafter  %v\nwant   %v", before, after, want)
+	}
+	if tk := show(t, repo, later2); tk.Status != "open" || tk.DeferUntil == "" {
+		t.Fatalf("dated deferral: %+v", tk)
 	}
 	tk := show(t, repo, bug)
 	if tk.Revision != "4" || len(tk.Notes) != 3 || !slices.Equal(tk.Labels, []string{"approved", "ui"}) {

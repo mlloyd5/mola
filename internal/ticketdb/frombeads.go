@@ -77,15 +77,24 @@ type BeadsSummary struct {
 	Tickets, Events int
 	Mapped          []Mapped       // status, type, link and note, in that order
 	NotImported     map[string]int // a Beads field nothing reads, and on how many tickets
+	// Links to tickets bd export leaves out (external:, wisps, gates,
+	// infrastructure), by Beads kind and target, and from how many tickets.
+	LinksDropped map[[2]string]int
+	// Open or deferred tickets with an assignee, which Beads allows: they
+	// wait until mola ticket release clears it.
+	Assigned []string
 }
 
 // FromBeads turns bd export output into records: blocked becomes deferred,
-// blocks waits_for, parent-child parent, discovered-from discovered_from and
-// any other dependency related. A type the store lacks is refused unless
-// defaultType is given. Notes become one note event and each comment
-// another; design text and a close reason other than bd's default become
-// notes too. Every text field is scanned, and the error names the ticket and
-// the Beads field, never the value.
+// deferred with a date open with that date, blocks and conditional-blocks
+// waits_for, parent-child parent, discovered-from discovered_from and any
+// other dependency related. A dependency on a ticket bd export left out is
+// dropped and counted. A type the store lacks is refused unless defaultType
+// is given. Notes become one note event and each comment another; design
+// text and a close reason other than bd's default become notes too, all in
+// time order. Every text field is scanned, and an error names the ticket and
+// the Beads field, never the value. Every ticket that can't be imported is
+// reported at once.
 func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSummary, error) {
 	s, err := settings(o)
 	if err != nil {
@@ -94,34 +103,57 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 	if defaultType != "" && !slices.Contains(Types, defaultType) {
 		return nil, BeadsSummary{}, fmt.Errorf("unknown default type %s (want one of %v)", s.shown(defaultType), Types)
 	}
-	sum := BeadsSummary{NotImported: map[string]int{}}
-	counts := map[[3]string]int{}
-	var recs []Record
-	err = eachLine(bytes.NewReader(export), func(line int, b []byte) error {
+	sum := BeadsSummary{NotImported: map[string]int{}, LinksDropped: map[[2]string]int{}}
+	var issues []beadsIssue
+	var errs []error
+	// Line numbers are left out: they number a bd export the operator never
+	// saw.
+	err = eachLine(bytes.NewReader(export), func(_ int, b []byte) error {
 		var fields map[string]json.RawMessage
 		var bi beadsIssue
 		if err := json.Unmarshal(b, &fields); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("bd export printed a line that isn't a ticket: %w", err))
+			return nil
 		}
 		if err := json.Unmarshal(b, &bi); err != nil {
-			return err
+			errs = append(errs, s.atBeads(bi.ID, err))
+			return nil
 		}
 		for k := range fields {
 			if !slices.Contains(beadsKept, k) && !slices.Contains(beadsIgnored, k) {
 				sum.NotImported[s.shown(k)]++
 			}
 		}
-		r, err := s.fromBeads(bi, defaultType, counts)
-		r.line = line
-		if err != nil {
-			return s.atBeads(bi.ID, err)
-		}
-		recs = append(recs, r)
-		sum.Events += len(r.Events)
+		issues = append(issues, bi)
 		return nil
 	})
 	if err != nil {
 		return nil, BeadsSummary{}, err
+	}
+	exported := map[string]bool{}
+	for _, bi := range issues {
+		if bi.Kind == "" || bi.Kind == "issue" {
+			exported[bi.ID] = true
+		}
+	}
+	counts := map[[3]string]int{}
+	var recs []Record
+	for _, bi := range issues {
+		r, err := s.fromBeads(bi, defaultType, exported, counts, sum.LinksDropped)
+		if err != nil {
+			errs = append(errs, s.atBeads(bi.ID, err))
+			continue
+		}
+		recs = append(recs, r)
+		sum.Events += len(r.Events)
+		if r.Assignee != "" && (r.Status == StatusOpen || r.Status == StatusDeferred) {
+			sum.Assigned = append(sum.Assigned, s.shown(r.ID))
+		}
+	}
+	// Links are checked only once every ticket maps, so a refused ticket
+	// isn't also reported as missing.
+	if errs = append(errs, s.checkEach(recs)...); len(errs) > 0 {
+		return nil, BeadsSummary{}, Refused(errs)
 	}
 	if err := s.check(recs); err != nil {
 		return nil, BeadsSummary{}, err
@@ -135,10 +167,11 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 		return cmp.Or(cmp.Compare(slices.Index(order, a.What), slices.Index(order, b.What)),
 			cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
 	})
+	slices.Sort(sum.Assigned)
 	return recs, sum, nil
 }
 
-// atBeads names the ticket when that is safe; eachLine adds the line.
+// atBeads names the ticket when that is safe.
 func (s *Store) atBeads(id string, err error) error {
 	if shown := s.shown(id); shown != "(not shown)" {
 		return fmt.Errorf("ticket %s: %w", shown, err)
@@ -151,9 +184,12 @@ var beadsStatuses = map[string]string{
 	"deferred": StatusDeferred, "closed": StatusClosed,
 }
 
+// beadsLink maps a Beads dependency kind. conditional-blocks (run only if
+// the other fails) holds a ticket back until the other closes, as blocks
+// does; the other kinds don't hold anything back in Beads.
 func beadsLink(kind string) string {
 	switch kind {
-	case "blocks":
+	case "blocks", "conditional-blocks":
 		return WaitsFor
 	case "parent-child":
 		return Parent
@@ -163,7 +199,7 @@ func beadsLink(kind string) string {
 	return Related
 }
 
-func (s *Store) fromBeads(bi beadsIssue, defaultType string, counts map[[3]string]int) (Record, error) {
+func (s *Store) fromBeads(bi beadsIssue, defaultType string, exported map[string]bool, counts map[[3]string]int, dropped map[[2]string]int) (Record, error) {
 	if bi.Kind != "" && bi.Kind != "issue" {
 		return Record{}, fmt.Errorf("a %s record, not an issue; run bd export without --all", s.shown(bi.Kind))
 	}
@@ -172,7 +208,21 @@ func (s *Store) fromBeads(bi beadsIssue, defaultType string, counts map[[3]strin
 	}
 	status, ok := beadsStatuses[bi.Status]
 	if !ok {
-		return Record{}, fmt.Errorf("Beads status %s has no native equivalent (Mola maps open, in_progress, blocked, deferred and closed)", s.shown(bi.Status))
+		id := s.shown(bi.ID)
+		if id == "(not shown)" {
+			id = "<id>"
+		}
+		return Record{}, fmt.Errorf("Beads status %s has no native equivalent; change it with bd update %s --status open (or in_progress, blocked, deferred or closed, which Mola maps)", s.shown(bi.Status), id)
+	}
+	switch {
+	case bi.Status == "deferred" && bi.DeferUntil != "":
+		// Beads wakes it at the date, as an open ticket with a defer date
+		// waits natively.
+		status = StatusOpen
+	case status == StatusInProgress && bi.Assignee == "":
+		// Natively a ticket in progress always has an assignee; hold it
+		// until the operator reopens it.
+		status = StatusDeferred
 	}
 	typ := bi.Type
 	if !slices.Contains(Types, typ) {
@@ -199,6 +249,8 @@ func (s *Store) fromBeads(bi beadsIssue, defaultType string, counts map[[3]strin
 		if t.UpdatedAt, err = s.beadsTime("updated_at", bi.UpdatedAt); err != nil {
 			return Record{}, err
 		}
+		// A clock that went back mustn't stop the move.
+		t.UpdatedAt = max(t.UpdatedAt, t.CreatedAt)
 	}
 	if bi.DeferUntil != "" {
 		if t.DeferUntil, err = s.beadsTime("defer_until", bi.DeferUntil); err != nil {
@@ -223,6 +275,10 @@ func (s *Store) fromBeads(bi beadsIssue, defaultType string, counts map[[3]strin
 		if d.IssueID != bi.ID {
 			return Record{}, fmt.Errorf("a dependency belongs to %s, not to this ticket", s.shown(d.IssueID))
 		}
+		if !exported[d.DependsOn] {
+			dropped[[2]string{s.shown(d.Type), s.shown(d.DependsOn)}]++
+			continue
+		}
 		l := Link{beadsLink(d.Type), d.DependsOn}
 		if !slices.Contains(t.Links, l) {
 			t.Links = append(t.Links, l)
@@ -245,23 +301,19 @@ func (s *Store) fromBeads(bi beadsIssue, defaultType string, counts map[[3]strin
 		r.Events = append(r.Events, Entry{int64(len(r.Events) + 1), at, actor, kind, b})
 		return err
 	}
-	note := func(from, at, actor, text string) error {
+	type pending struct{ from, at, actor, text string }
+	var notes []pending
+	note := func(from, at, actor, text string) {
 		if text == "" {
-			return nil
+			return
 		}
-		counts[[3]string{"note", from, "note"}]++
 		if actor == "" {
 			actor = beadsActor
 		}
-		return add(at, actor, "note", map[string]any{"note": text})
-	}
-	if err := add(t.CreatedAt, t.CreatedBy, "create", create); err != nil {
-		return Record{}, err
+		notes = append(notes, pending{from, at, actor, text})
 	}
 	if bi.Design != "" {
-		if err := note("design", t.CreatedAt, "", "Design:\n"+bi.Design); err != nil {
-			return Record{}, err
-		}
+		note("design", t.CreatedAt, "", "Design:\n"+bi.Design)
 	}
 	for i, c := range bi.Comments {
 		at := t.UpdatedAt
@@ -270,17 +322,22 @@ func (s *Store) fromBeads(bi beadsIssue, defaultType string, counts map[[3]strin
 				return Record{}, err
 			}
 		}
-		if err := note("comments", at, c.Author, c.Text); err != nil {
-			return Record{}, err
-		}
+		note("comments", at, c.Author, c.Text)
 	}
-	if err := note("notes", t.UpdatedAt, "", bi.Notes); err != nil {
+	note("notes", t.UpdatedAt, "", bi.Notes)
+	if status == StatusClosed && bi.CloseReason != "" && bi.CloseReason != beadsDefaultCloseReason {
+		note("close_reason", t.ClosedAt, "", "Closed: "+bi.CloseReason)
+	}
+	// In time order, so show reads as it happened; times compare as text.
+	slices.SortStableFunc(notes, func(a, b pending) int { return cmp.Compare(a.at, b.at) })
+	if err := add(t.CreatedAt, t.CreatedBy, "create", create); err != nil {
 		return Record{}, err
 	}
-	if status == StatusClosed && bi.CloseReason != "" && bi.CloseReason != beadsDefaultCloseReason {
-		if err := note("close_reason", t.ClosedAt, "", "Closed: "+bi.CloseReason); err != nil {
+	for _, n := range notes {
+		if err := add(n.at, n.actor, "note", map[string]any{"note": n.text}); err != nil {
 			return Record{}, err
 		}
+		counts[[3]string{"note", n.from, "note"}]++
 	}
 	r.Revision = int64(len(r.Events))
 
