@@ -278,7 +278,9 @@ func Load(dir string) (*Project, error) {
 	p := &Project{Dir: abs, Agents: map[string]Agent{}, Harnesses: map[string]HarnessDef{}, Flows: map[string]*Flow{}}
 
 	var pf projectFile
+	hasFile := false
 	if b, err := os.ReadFile(filepath.Join(abs, "mola.yaml")); err == nil {
+		hasFile = true
 		if err := strictUnmarshal(b, &pf); err != nil {
 			return nil, fmt.Errorf("mola.yaml: %w", err)
 		}
@@ -295,7 +297,7 @@ func Load(dir string) (*Project, error) {
 	if !validPrefix.MatchString(p.Tickets.Prefix) {
 		return nil, fmt.Errorf("tickets.prefix %q must be a lowercase letter followed by lowercase letters or digits", p.Tickets.Prefix)
 	}
-	if err := p.Tickets.checkSource(abs, len(p.Routes) > 0); err != nil {
+	if err := p.Tickets.checkSource(abs, len(p.Routes) > 0, hasFile); err != nil {
 		return nil, err
 	}
 	switch p.Settings.Workspace.Backend {

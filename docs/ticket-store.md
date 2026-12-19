@@ -451,9 +451,12 @@ tickets:
 ```
 
 `source` is required when the project has `routes`, and an unknown value is
-refused. Without routes it defaults to `native`, except that a project with
-`.beads/` and no `source` setting fails validation with a message asking which
-to use, rather than silently switching. (`bd` also finds a `.beads/` in a parent directory, which
+refused; the message names `mola.yaml` and says `beads` keeps what routes did
+before the setting. Without routes it defaults to `native`, except that a
+project with a `mola.yaml`, `.beads/` and no `source` setting fails validation
+with a message asking which to use, rather than silently switching. A
+directory with `.beads/` and no `mola.yaml` is a repository using Beads
+without Mola, and isn't refused. (`bd` also finds a `.beads/` in a parent directory, which
 this check misses; see open questions.) A project has one source at a time:
 no dual writes and no sync between them.
 
@@ -690,19 +693,30 @@ Tests that show nothing changed:
   `ticket.Beads`. The native source opens `tickets.db` with `OpenExisting` on
   its first call that finds the file and keeps that handle, so a `serve` or
   `poll` started before the first ticket sees it. Until then reads are empty,
-  and `Show` and writes fail with "no tickets yet".
+  and `Show` and writes fail with "no tickets yet". Each call stats the path;
+  if the file is gone or is another file (`os.SameFile`), the handle is
+  closed and the source starts over, so a restore or `rm -rf .mola` under a
+  running `serve` is seen. After `Close` every call fails.
 - `mola ticket` in a Beads project refuses every command but `help`, which
   also works outside a project. (`import -from-beads` is phase 6.)
 - The dashboard keeps one reading per project. On each refresh (about once a
   second, one reading at a time) it reads native projects again and reuses a
-  Beads project's reading until it is 30 s old. **g** and every decision read
-  both.
+  Beads project's reading until it is 30 s old. **g** reads both. A decision
+  starts a full reading at once, even with one under way, plus a quick one
+  that reuses Beads rows so native rows don't wait for `bd`. Readings merge
+  per project, keeping the one that started later, so overlapping readings
+  can arrive in any order without dropping a decision's result. The header
+  says `refreshing…` only while a reading asks Beads, and otherwise gives the
+  time of the oldest rows shown. Work lists native `deferred` tickets, which
+  Beads would call `blocked`, as `waiting`.
 - "Close everything run X filed" is `f` on the row of a ticket whose run
   finished (Attention and Work). The board lists `FiledBy(run)` while reading
-  native tickets; the question names each ticket, and `CloseFiled` closes
-  exactly those, with the note "Operator closed what Mola run <id> filed".
-  Once the run is completed or released its row is gone; use `mola ticket
-  close -filed-by` then.
+  native tickets. `f` shows them as text, one `ID  title` line each, with the
+  question below; `y` works once the last line has been on screen, and
+  `CloseFiled` closes exactly those, with the note "Operator closed what Mola
+  run <id> filed". Once the run is completed or released its row is gone, so
+  the `c` and `r` questions say how many filed tickets will stay open; use
+  `mola ticket close -filed-by` then.
 
 ### Tests for later phases
 
@@ -742,7 +756,13 @@ Tests that show nothing changed:
   source, plus: a label change re-queues, and an approval races a label change
   and loses. `source` validation. `mola route` and the dashboard create
   nothing in a project with no state. The dashboard reads a native project on
-  each refresh and a Beads project every 30 s.
+  each refresh and a Beads project every 30 s (`bd list` runs once over
+  several refreshes while a native ticket appears without `g`). Overlapping
+  readings after two decisions keep both results. The native source keeps
+  one handle, follows a replaced `tickets.db` and fails after `Close`.
+  `close filed` with 30 tickets at 60 columns shows every ID before `y`.
+  `.beads/` without `mola.yaml` loads; `mola ticket` refuses `list`, `claim`
+  and `close` as well as `new` in a Beads project.
 - **5.** The `examples/tickets` project from approval to completion, like
   `TestBeadsRouting` but with no external program, so it runs by default.
 - **6.** Export twice gives identical bytes. Export then import into an empty
