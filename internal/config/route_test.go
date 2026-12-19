@@ -39,8 +39,8 @@ func TestRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Tickets.ApproveLabel != "approved" {
-		t.Fatal("default label", p.Tickets.ApproveLabel)
+	if p.Tickets.ApproveLabel != "approved" || p.Tickets.Prefix != "t" {
+		t.Fatal("defaults", p.Tickets)
 	}
 	m := p.Routes[0].Match
 	if got := m.String(); got != "type bug, label perf + parser, priority 0" {
@@ -82,6 +82,9 @@ func TestRouteValidation(t *testing.T) {
 		{"routes: [{match: {}, flow: f}]", unbounded, "objective_fields: [issue]"},
 		{"routes: [{match: {labels: [bug, approved]}, flow: f}]", ticketFlow, "approval label approved"},
 		{"tickets: {approve_label: go}\nroutes: [{match: {labels: go}, flow: f}]", ticketFlow, "approval label go"},
+		{"tickets: {prefix: Mo}", ticketFlow, "tickets.prefix"},
+		{"tickets: {prefix: 1a}", ticketFlow, "tickets.prefix"},
+		{"tickets: {prefix: mo-}", ticketFlow, "tickets.prefix"},
 	} {
 		_, err := Load(routeProject(t, c.yaml, map[string]string{"f": c.flow}))
 		if err == nil || !strings.Contains(err.Error(), c.want) {

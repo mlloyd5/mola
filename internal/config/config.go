@@ -289,6 +289,12 @@ func Load(dir string) (*Project, error) {
 	if p.Tickets.ApproveLabel == "" {
 		p.Tickets.ApproveLabel = "approved"
 	}
+	if p.Tickets.Prefix == "" {
+		p.Tickets.Prefix = "t"
+	}
+	if !validPrefix.MatchString(p.Tickets.Prefix) {
+		return nil, fmt.Errorf("tickets.prefix %q must be a lowercase letter followed by lowercase letters or digits", p.Tickets.Prefix)
+	}
 	switch p.Settings.Workspace.Backend {
 	case "":
 		p.Settings.Workspace.Backend = workspace.Git
