@@ -37,11 +37,25 @@ func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
 		return Ticket{}, busy(err)
 	}
 	defer tx.Rollback()
+	t, err := s.changeIn(ctx, tx, id, g, by, kind, fn)
+	if errors.Is(err, errNoop) {
+		tx.Rollback()
+		return s.Get(ctx, id)
+	}
+	if err != nil {
+		return Ticket{}, err
+	}
+	return t, tx.Commit()
+}
+
+// changeIn is change inside the caller's transaction, which must roll back
+// on any error, errNoop included: the revision has already moved.
+func (s *Store) changeIn(ctx context.Context, tx *sql.Tx, id string, g ticket.Guard, by Actor, kind string, fn update) (Ticket, error) {
 	at := now()
 	where, args := guard(g)
 	// The guard is part of the UPDATE, so two writers can't both pass it.
 	var rev int64
-	err = tx.QueryRowContext(ctx, `UPDATE tickets SET revision = revision + 1, updated_at = ? WHERE id = ?`+where+` RETURNING revision`,
+	err := tx.QueryRowContext(ctx, `UPDATE tickets SET revision = revision + 1, updated_at = ? WHERE id = ?`+where+` RETURNING revision`,
 		append([]any{at, id}, args...)...).Scan(&rev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Ticket{}, s.missing(ctx, tx, id)
@@ -56,10 +70,6 @@ func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
 	after := before
 	after.Labels, after.Links = slices.Clone(before.Labels), slices.Clone(before.Links)
 	data, err := fn(tx, &after)
-	if errors.Is(err, errNoop) {
-		tx.Rollback()
-		return s.Get(ctx, id)
-	}
 	if err != nil {
 		return Ticket{}, err
 	}
@@ -70,10 +80,7 @@ func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
 	if err := addEvent(ctx, tx, id, rev, at, by, kind, data); err != nil {
 		return Ticket{}, err
 	}
-	if err := refreshSearch(ctx, tx, before, after, data); err != nil {
-		return Ticket{}, err
-	}
-	return after, tx.Commit()
+	return after, refreshSearch(ctx, tx, before, after, data)
 }
 
 // sortTicket orders labels and links as a read returns them.
