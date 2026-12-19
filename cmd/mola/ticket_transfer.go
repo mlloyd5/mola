@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -226,9 +227,11 @@ func (c *ticketCmd) input(name string) (io.ReadCloser, error) {
 
 // handledNatively reports whether mola.db has a delivery <id>@<revision> for
 // any of recs: a native store had these tickets before, so a redone import
-// can reuse revisions that ran. Deliveries made while Mola read Beads name a
-// hash of the ticket, not a revision, so the first move from Beads finds
-// none; they stay in mola.db as history that no native event ID matches.
+// can reuse revisions that ran. Deliveries made through the Beads adapter end
+// in a 16-hex-digit hash of the ticket, which no native revision is that
+// long, so they are skipped and stay in mola.db as history. Deliveries from
+// a script trigger that used bd's own revision can match, and then the
+// warning is right: those revisions ran.
 func (c *ticketCmd) handledNatively(ctx context.Context, recs []ticketdb.Record) (bool, error) {
 	if _, err := os.Stat(c.molaDB()); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -250,7 +253,7 @@ func (c *ticketCmd) handledNatively(ctx context.Context, recs []ticketdb.Record)
 	}
 	for _, eid := range ids {
 		i := strings.LastIndexByte(eid, '@')
-		if i < 0 || !imported[eid[:i]] {
+		if i < 0 || !imported[eid[:i]] || len(eid)-i-1 >= 16 {
 			continue
 		}
 		if n, err := strconv.ParseInt(eid[i+1:], 10, 64); err == nil && n > 0 {
@@ -266,6 +269,8 @@ func (c *ticketCmd) fill(ctx context.Context, recs []ticketdb.Record) (int, erro
 	if len(recs) == 0 {
 		return 0, errors.New("nothing to import: there are no tickets in the input")
 	}
+	_, statErr := os.Stat(c.path())
+	created := errors.Is(statErr, fs.ErrNotExist)
 	s, err := ticketdb.Open(c.path(), c.options())
 	if err != nil {
 		return 0, err
@@ -274,6 +279,14 @@ func (c *ticketCmd) fill(ctx context.Context, recs []ticketdb.Record) (int, erro
 	if err := s.Import(ctx, recs); errors.Is(err, ticketdb.ErrNotEmpty) {
 		return 0, fmt.Errorf("%w. To import again, stop serve and delete %s (and any -wal and -shm file beside it) first", err, displayName(c.path()))
 	} else if err != nil {
+		// An import stopped part way (Ctrl-C, a full disk) must not leave
+		// an empty store that a first new would then fill.
+		if created {
+			s.Close()
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				os.Remove(c.path() + suffix)
+			}
+		}
 		return 0, err
 	}
 	ready, err := s.Ready(ctx)
@@ -360,7 +373,7 @@ func (c *ticketCmd) importBeads(ctx context.Context, defType string, from []stri
 		fmt.Fprintln(c.out, "\nbd export leaves out the targets of the links not imported, so a ticket that waited for one no longer does.")
 	}
 	c.printAssigned(sum.Assigned)
-	if _, err = fmt.Fprintln(c.out, "\nCompare mola route | sort with the copy saved before the import."); err != nil {
+	if _, err = fmt.Fprintln(c.out, "\nCheck mola route before starting serve."); err != nil {
 		return err
 	}
 	// The tickets are in; a mola.db that can't be read gets the warning.
@@ -376,12 +389,18 @@ func (c *ticketCmd) importBeads(ctx context.Context, defType string, from []stri
 // turns off Beads' metrics and tracing (internal/proc).
 func bdExport(ctx context.Context, dir string) ([]byte, error) {
 	r, err := proc.Run(ctx, proc.Cmd{Name: "bd", Args: []string{"export"}, Dir: dir, Timeout: 2 * time.Minute})
-	if err != nil {
+	if errors.Is(err, exec.ErrNotFound) {
 		return nil, fmt.Errorf("bd export: %w (without bd here, run bd export > file where it is installed and pass the file)", err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("bd export: %w", err)
 	}
 	if r.ExitCode != 0 {
 		msg, _, _ := strings.Cut(strings.TrimSpace(r.Stderr), "\n")
-		return nil, fmt.Errorf("bd export: %s", msg)
+		if msg == "" {
+			msg = "no error message"
+		}
+		return nil, fmt.Errorf("bd export: exit code %d: %s", r.ExitCode, msg)
 	}
 	return []byte(r.Stdout), nil
 }

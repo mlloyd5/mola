@@ -5,7 +5,7 @@ agents:
 
 # A ticket runs only after someone adds this label:
 # mola ticket label <id> approved
-tickets: {source: native, prefix: demo, approve_label: approved}
+tickets: {prefix: demo, approve_label: approved}
 
 # Tried in order; the first match wins. Check with `mola route`.
 routes:

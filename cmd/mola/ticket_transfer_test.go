@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -188,7 +189,7 @@ func TestExportRefusesStateDirInAnotherCase(t *testing.T) {
 func stubBeads(t *testing.T, export string) (calls func() string) {
 	t.Helper()
 	dir := t.TempDir()
-	script := "#!/bin/sh\necho \"$*\" >>\"$STUB/calls\"\ntest ! -e \"$STUB/fail\" || { echo 'bd broke' >&2; exit 1; }\ncat \"$STUB/out\"\n"
+	script := "#!/bin/sh\necho \"$*\" >>\"$STUB/calls\"\ntest ! -e \"$STUB/fail\" || { echo 'bd broke' >&2; exit 1; }\ntest ! -e \"$STUB/silent\" || exit 3\ncat \"$STUB/out\"\n"
 	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +247,7 @@ func TestTicketImportFromBeads(t *testing.T) {
 		"status blocked → deferred", "type decision → task", "link blocks → waits_for",
 		"link parent-child → parent", "link discovered-from → discovered_from", "link caused-by → related",
 		"note from comments 2", "not imported external_ref", "approved and ready: 1 ",
-		"Compare mola route | sort with the copy saved before the import.",
+		"Check mola route before starting serve.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q:\n%s", want, out)
@@ -291,12 +292,49 @@ func TestTicketImportFromBeads(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("STUB"), "fail"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fails(t, other, "bd export: bd broke", "import", "-from-beads")
+	err = fails(t, other, "bd export: exit code 1: bd broke", "import", "-from-beads")
+	noState(t, other)
+	// Only a missing bd gets the hint about a file.
+	if strings.Contains(err.Error(), "pass the file") {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(os.Getenv("STUB"), "fail"), filepath.Join(os.Getenv("STUB"), "silent")); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, other, "bd export: exit code 3: no error message", "import", "-from-beads")
 	noState(t, other)
 }
 
+// An import stopped part way removes the tickets.db it created, so the
+// project isn't left with an empty store that reads as moved.
+func TestTicketImportStoppedLeavesNoStore(t *testing.T) {
+	ticketEnv(t)
+	dir := ticketProject(t, "agents: {}\n")
+	if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stdout, stderr bytes.Buffer
+	err = cmdTicket(ctx, p, p.Secrets(), []string{"import", "-from-beads", "-default-type", "task", "../../internal/ticketdb/testdata/bd-export.jsonl"}, nil, &stdout, &stderr)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"tickets.db", "tickets.db-wal", "tickets.db-shm"} {
+		if _, err := os.Stat(filepath.Join(dir, ".mola", f)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(f, "left behind:", err)
+		}
+	}
+	fails(t, dir, "mola ticket import -from-beads", "list")
+}
+
 // Moving from Beads beside a mola.db that only saw Beads is quiet: its event
-// IDs end in a hash, not a revision, and stay as inert history. Doing the
+// IDs end in a 16-hex-digit hash, not a revision, even when every digit is
+// decimal, and stay as inert history. Doing the
 // import again after deliveries of native revisions warns.
 func TestTicketImportFromBeadsAgainWarns(t *testing.T) {
 	ticketEnv(t)
@@ -335,7 +373,7 @@ func TestTicketImportFromBeadsAgainWarns(t *testing.T) {
 		return stderr.String()
 	}
 	// A Beads event ID, and a native one for a ticket not imported.
-	deliver("fix", "demo-a1@0123456789abcdef", "other-1@1")
+	deliver("fix", "demo-a1@0123456789abcdef", "demo-a2@0123456789012345", "other-1@1")
 	if got := importBeads(); got != "" {
 		t.Fatalf("the first move warned: %q", got)
 	}
@@ -350,6 +388,7 @@ func TestTicketImportFromBeadsAgainWarns(t *testing.T) {
 	}
 }
 
+// A failed write leaves the old file whole and no temporary file behind.
 func TestWriteFileAtomic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "tickets.jsonl")

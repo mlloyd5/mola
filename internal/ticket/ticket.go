@@ -25,7 +25,6 @@ type Ticket struct {
 	Labels      []string
 	Status      string
 	Assignee    string
-	UpdatedAt   string
 	Revision    string
 }
 
@@ -48,7 +47,7 @@ type Source interface {
 	// EventID identifies one version of t in the inbox. It must stay the
 	// same for an unchanged ticket across releases, or every ticket already
 	// seen runs again. It is called with tickets from List and Ready as well
-	// as Show, so it may only use fields all three set.
+	// as Show. Every change to a ticket, labels included, must change it.
 	EventID(t Ticket) string
 	// Close releases anything the source holds open.
 	Close() error
@@ -138,16 +137,13 @@ const ClaimPrefix = "mola:"
 // decision; flows make their own changes.
 
 // Approve labels t to run in the flow the operator saw, provided it still
-// reads as they saw it. Labels can change the route without changing the
-// text, so the route is decided again, and the label is guarded by the
-// revision that decision read.
-func Approve(ctx context.Context, src Source, p *config.Project, t Ticket, seen Decision) error {
+// reads as they saw it. The event ID moves with every change, labels, type
+// and priority included, so an unchanged ticket still has the route the
+// operator saw, and the label is guarded by the revision read here.
+func Approve(ctx context.Context, src Source, p *config.Project, t Ticket) error {
 	now, err := unchanged(ctx, src, t)
 	if err != nil {
 		return err
-	}
-	if d := Decide(p, now, true); d.Flow != seen.Flow || d.Rule != seen.Rule {
-		return fmt.Errorf("%s is now routed by %s; check it again", t.ID, d.Why)
 	}
 	return src.AddLabel(ctx, t.ID, p.Tickets.ApproveLabel, Guard{Revision: now.Revision})
 }

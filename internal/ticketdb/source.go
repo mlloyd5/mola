@@ -68,7 +68,7 @@ func (src source) Close() error { return src.s.Close() }
 func (t Ticket) Common() ticket.Ticket {
 	return ticket.Ticket{ID: t.ID, Title: t.Title, Description: t.Description, Acceptance: t.Acceptance,
 		Type: t.Type, Priority: t.Priority, Labels: t.Labels, Status: t.Status, Assignee: t.Assignee,
-		UpdatedAt: t.UpdatedAt, Revision: strconv.FormatInt(t.Revision, 10)}
+		Revision: strconv.FormatInt(t.Revision, 10)}
 }
 
 func common(ts []Ticket) []ticket.Ticket {

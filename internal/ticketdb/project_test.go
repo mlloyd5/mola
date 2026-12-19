@@ -26,47 +26,77 @@ func loadProject(t *testing.T, yaml string) *config.Project {
 	return p
 }
 
-// A project with .beads/ and no tickets.db is refused until the import makes
-// one, or until mola.yaml says to start without the Beads tickets.
+// A project whose tickets may still be in Beads is refused until the import
+// fills tickets.db, or until mola.yaml says to start without them. bd finds a
+// .beads/ in a parent directory, so the check looks up to the top of the Git
+// checkout, and no further.
 func TestSourceForTicketsLeftInBeads(t *testing.T) {
 	for _, c := range []struct {
-		yaml         string
-		beads, store bool
-		wantRefused  bool
+		name        string
+		yaml        string // "" for no mola.yaml
+		beads, git  string // where: "svc" (the project), "repo" (its parent) or "top" (above that); "" for none
+		store       string // "", "empty" or "ticket"
+		wantRefused bool
 	}{
-		{"agents: {}\n", true, false, true},
-		{"agents: {}\n", false, false, false},
-		{"agents: {}\n", true, true, false},                 // imported
-		{"tickets: {source: native}\n", true, false, false}, // stated
+		{"beads in project", "agents: {}\n", "svc", "", "", true},
+		{"no beads", "agents: {}\n", "", "repo", "", false},
+		{"imported", "agents: {}\n", "svc", "", "ticket", false},
+		{"import that failed part way", "agents: {}\n", "svc", "", "empty", true},
+		{"stated", "tickets: {source: native}\n", "svc", "", "", false},
+		{"beads at the checkout's top", "agents: {}\n", "repo", "repo", "", true},
+		{"beads in a checkout of its own", "agents: {}\n", "svc", "repo", "", true},
+		{"beads above the checkout", "agents: {}\n", "top", "repo", "", false},
+		{"beads in a parent, no checkout", "agents: {}\n", "repo", "", "", false},
+		{"no mola.yaml", "", "svc", "", "", false},
 	} {
-		p := loadProject(t, c.yaml)
-		if c.beads {
-			if err := os.Mkdir(filepath.Join(p.Dir, ".beads"), 0o700); err != nil {
+		t.Run(c.name, func(t *testing.T) {
+			top := t.TempDir()
+			dirs := map[string]string{"top": top, "repo": filepath.Join(top, "repo"), "svc": filepath.Join(top, "repo", "svc")}
+			if err := os.MkdirAll(dirs["svc"], 0o700); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if c.store {
-			s, err := Open(Path(p), OptionsFor(p))
+			for name, at := range map[string]string{".beads": c.beads, ".git": c.git} {
+				if at != "" {
+					if err := os.Mkdir(filepath.Join(dirs[at], name), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if c.yaml != "" {
+				if err := os.WriteFile(filepath.Join(dirs["svc"], "mola.yaml"), []byte(c.yaml), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, err := config.Load(dirs["svc"])
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.Close()
-		}
-		src, err := SourceFor(p)
-		if c.wantRefused {
-			if err == nil || !strings.Contains(err.Error(), "has .beads/ but no "+Path(p)) || !strings.Contains(err.Error(), "mola ticket import -from-beads") {
-				t.Errorf("%+v: %v", c, err)
+			if c.store != "" {
+				s, err := Open(Path(p), OptionsFor(p))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if c.store == "ticket" {
+					mustCreate(t, s, Operator, New{Title: "a"})
+				}
+				s.Close()
 			}
-			if _, err := os.Stat(p.Settings.StateDir); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("%+v: refusing created state: %v", c, err)
+			src, err := SourceFor(p)
+			if !c.wantRefused {
+				if err != nil {
+					t.Fatal(err)
+				}
+				src.Close()
+				return
 			}
-			continue
-		}
-		if err != nil {
-			t.Errorf("%+v: %v", c, err)
-			continue
-		}
-		src.Close()
+			want := "found Beads tickets in " + filepath.Join(dirs[c.beads], ".beads") + " but none in " + Path(p)
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "mola ticket import -from-beads") {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(p.Settings.StateDir); c.store == "" && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("refusing created state:", err)
+			}
+		})
 	}
 }
 
@@ -148,7 +178,7 @@ func TestApprovalLosesRaceWithLabel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if err := ticket.Approve(ctx, r, p, seen, ticket.Decide(p, seen, true)); !errors.Is(err, ticket.ErrChanged) {
+	if err := ticket.Approve(ctx, r, p, seen); !errors.Is(err, ticket.ErrChanged) {
 		t.Fatal("approval won the race:", err)
 	}
 	if got, _ := s.Get(ctx, a.ID); slices.Contains(got.Labels, "approved") {

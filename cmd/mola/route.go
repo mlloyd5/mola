@@ -32,7 +32,7 @@ type routeRow struct {
 	t     ticket.Ticket     // unredacted
 	eid   string            // the ticket's event ID in the inbox
 	run   *store.Run        // the run working on it, on the dashboard only
-	filed []ticketdb.Ticket // open tickets that run created; native only
+	filed []ticketdb.Ticket // open tickets that run created, if it finished
 }
 
 // cmdRoute is a dry run: it reads tickets and prints decisions, and never

@@ -23,8 +23,8 @@ ticket. If the event has no `issue`, the run has no ticket: there is nothing
 to claim or note, but `search`, `show` and `new` work, and a ticket you file
 has no `discovered_from` link.
 
-If `mola ticket` says the project "has .beads/ but no" tickets.db, its
-tickets haven't been moved from Beads yet. Moving them is the operator's
+If `mola ticket` says it "found Beads tickets" but none in tickets.db, the
+project's tickets haven't been moved from Beads yet. Moving them is the operator's
 job: stop and say so rather than filing tickets.
 
 ## At the start of a step

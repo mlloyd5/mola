@@ -32,14 +32,13 @@ func TestSourceOperatorActions(t *testing.T) {
 	if err != nil || seen.Revision != "1" || src.EventID(seen) != a.ID+"@1" {
 		t.Fatal(seen, err)
 	}
-	d := ticket.Decide(p, seen, true)
 
 	// Approve refuses an edit since the operator looked, and writes nothing.
 	if _, err := s.Edit(ctx, Operator, a.ID, ticket.Guard{}, Edit{Title: ptr("a, edited")}); err != nil {
 		t.Fatal(err)
 	}
 	before := snapshot(t, s)
-	if err := ticket.Approve(ctx, src, p, seen, d); err == nil || !strings.Contains(err.Error(), "changed since") {
+	if err := ticket.Approve(ctx, src, p, seen); err == nil || !strings.Contains(err.Error(), "changed since") {
 		t.Fatal("approved an edited ticket:", err)
 	}
 	if snapshot(t, s) != before {
@@ -50,7 +49,7 @@ func TestSourceOperatorActions(t *testing.T) {
 		t.Fatal("stale label guard:", err)
 	}
 	seen, _ = src.Show(ctx, a.ID)
-	if err := ticket.Approve(ctx, src, p, seen, d); err != nil {
+	if err := ticket.Approve(ctx, src, p, seen); err != nil {
 		t.Fatal(err)
 	}
 	if got := stored(a.ID); !slices.Contains(got.Labels, "approved") || got.Revision != 3 {

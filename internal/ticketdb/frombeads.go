@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -92,9 +93,10 @@ type BeadsSummary struct {
 // dropped and counted. A type the store lacks is refused unless defaultType
 // is given. Notes become one note event and each comment another; design
 // text and a close reason other than bd's default become notes too, all in
-// time order. Every text field is scanned, and an error names the ticket and
-// the Beads field, never the value. Every ticket that can't be imported is
-// reported at once.
+// time order. Every text field is scanned, and an error names the line, the
+// ticket and the Beads field, never the value. Every ticket that can't be
+// imported is reported at once. A mola ticket export is refused outright,
+// since mapping it as Beads would drop its history.
 func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSummary, error) {
 	s, err := settings(o)
 	if err != nil {
@@ -105,18 +107,25 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 	}
 	sum := BeadsSummary{NotImported: map[string]int{}, LinksDropped: map[[2]string]int{}}
 	var issues []beadsIssue
+	var lines []int // of issues
 	var errs []error
-	// Line numbers are left out: they number a bd export the operator never
-	// saw.
-	err = eachLine(bytes.NewReader(export), func(_ int, b []byte) error {
+	// Line numbers help with a file the operator passed; for bd export run
+	// by the import they at least order the problems.
+	err = eachLine(bytes.NewReader(export), func(line int, b []byte) error {
 		var fields map[string]json.RawMessage
 		var bi beadsIssue
 		if err := json.Unmarshal(b, &fields); err != nil {
-			errs = append(errs, fmt.Errorf("bd export printed a line that isn't a ticket: %w", err))
+			errs = append(errs, fmt.Errorf("line %d: this isn't a bd export ticket: %w", line, err))
 			return nil
 		}
+		_, events := fields["events"]
+		_, typ := fields["type"]
+		_, issueType := fields["issue_type"]
+		if events || typ && !issueType {
+			return errors.New("this looks like mola ticket export output; use mola ticket import <file> without -from-beads")
+		}
 		if err := json.Unmarshal(b, &bi); err != nil {
-			errs = append(errs, s.atBeads(bi.ID, err))
+			errs = append(errs, s.atBeads(line, bi.ID, err))
 			return nil
 		}
 		for k := range fields {
@@ -124,7 +133,7 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 				sum.NotImported[s.shown(k)]++
 			}
 		}
-		issues = append(issues, bi)
+		issues, lines = append(issues, bi), append(lines, line)
 		return nil
 	})
 	if err != nil {
@@ -138,12 +147,13 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 	}
 	counts := map[[3]string]int{}
 	var recs []Record
-	for _, bi := range issues {
+	for i, bi := range issues {
 		r, err := s.fromBeads(bi, defaultType, exported, counts, sum.LinksDropped)
 		if err != nil {
-			errs = append(errs, s.atBeads(bi.ID, err))
+			errs = append(errs, s.atBeads(lines[i], bi.ID, err))
 			continue
 		}
+		r.line = lines[i]
 		recs = append(recs, r)
 		sum.Events += len(r.Events)
 	}
@@ -168,12 +178,12 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 	return recs, sum, nil
 }
 
-// atBeads names the ticket when that is safe.
-func (s *Store) atBeads(id string, err error) error {
+// atBeads names the line, and the ticket when that is safe.
+func (s *Store) atBeads(line int, id string, err error) error {
 	if shown := s.shown(id); shown != "(not shown)" {
-		return fmt.Errorf("ticket %s: %w", shown, err)
+		return fmt.Errorf("line %d, ticket %s: %w", line, shown, err)
 	}
-	return err
+	return fmt.Errorf("line %d: %w", line, err)
 }
 
 var beadsStatuses = map[string]string{

@@ -43,7 +43,7 @@ func (t *Tickets) checkSource() error {
 	case "beads":
 		return errors.New("mola.yaml: tickets.source: beads is no longer supported; Mola keeps tickets itself in .mola/tickets.db. " +
 			"To move this project's tickets, remove tickets.source from mola.yaml, then run mola ticket import -from-beads " +
-			"(it runs bd export, or reads a bd export file you name)")
+			"(it runs bd export, or reads a bd export file you name). If they are already in tickets.db, just remove the line")
 	}
 	return fmt.Errorf("mola.yaml: unknown tickets.source %q (the only source is native, which is also the default)", t.Source)
 }
