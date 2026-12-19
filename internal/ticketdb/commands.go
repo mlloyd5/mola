@@ -170,7 +170,8 @@ func (s *Store) exists(ctx context.Context, q querier, id string) error {
 
 // Claim assigns a ready ticket at revision rev to the run by. Someone else's
 // claim, an edit or a blocker reopening since rev returns ticket.ErrChanged.
-// A run claims at most one ticket.
+// A run claims at most one ticket, and none while it is the assignee of a
+// ticket in progress, which an import can bring without a claim event.
 func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, error) {
 	if by.Run == "" {
 		return Ticket{}, errors.New("only a run claims tickets (MOLA_RUN_ID is not set)")
@@ -180,8 +181,9 @@ func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, er
 	}
 	return s.change(ctx, id, ticket.Guard{Revision: rev}, by, "claim", nil, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
 		var claimed, ready bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ticket_events WHERE actor = ? AND kind = 'claim'),
-			EXISTS(SELECT 1 FROM ready_tickets WHERE id = ?)`, by.String(), id).Scan(&claimed, &ready)
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ticket_events WHERE actor = ? AND kind = 'claim')
+				OR EXISTS(SELECT 1 FROM tickets WHERE assignee = ? AND status = 'in_progress'),
+			EXISTS(SELECT 1 FROM ready_tickets WHERE id = ?)`, by.String(), by.String(), id).Scan(&claimed, &ready)
 		if err != nil {
 			return nil, err
 		}
@@ -197,11 +199,17 @@ func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, er
 }
 
 // Release returns a ticket in progress to the queue. A run may release only
-// its own.
+// its own. The operator may also clear the assignee of an open or deferred
+// ticket, which Beads allows and an import keeps; its status stays.
 func (s *Store) Release(ctx context.Context, by Actor, id string, g ticket.Guard) (Ticket, error) {
 	return s.change(ctx, id, g, by, "release", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 		if t.Status != StatusInProgress {
-			return nil, fmt.Errorf("%s is %s, not in progress", id, t.Status)
+			if by.Run != "" || t.Status == StatusClosed || t.Assignee == "" {
+				return nil, fmt.Errorf("%s is %s, not in progress", id, t.Status)
+			}
+			from := t.Assignee
+			t.Assignee = ""
+			return map[string]any{"from": from}, nil
 		}
 		if by.Run != "" && !holds(by, t) {
 			return nil, fmt.Errorf("run %s can only release its own ticket", by.Run)

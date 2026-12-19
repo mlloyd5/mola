@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,13 +44,38 @@ func TestTicketExportImport(t *testing.T) {
 	if err != nil || string(written) != out || strings.Count(out, "\n") != 2 {
 		t.Fatalf("%v\n%s\n%s", err, written, out)
 	}
+	// A replaced file keeps its mode.
+	if err := os.Chmod(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok(t, src, "", "export", "-o", file)
+	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatal(fi.Mode(), err)
+	}
+	// Never into the state directory, so never over the store.
+	state := filepath.Join(src, ".mola")
+	for _, bad := range []string{filepath.Join(state, "tickets.db"), filepath.Join(state, "backup.jsonl"), state + "/../.mola/mola.db"} {
+		fails(t, src, "it is in the state directory", "export", "-o", bad)
+	}
+	link := filepath.Join(t.TempDir(), "db")
+	if err := os.Symlink(filepath.Join(state, "tickets.db"), link); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, src, "it is in the state directory", "export", "-o", link)
+	if got := ok(t, src, "", "export") + "\n"; got != out {
+		t.Fatal("the store changed")
+	}
 
 	for _, from := range []string{"file", "stdin"} {
 		dst := ticketProject(t, "tickets: {prefix: cd}\n")
+		var said string
 		if from == "file" {
-			ok(t, dst, "", "import", file)
+			said = ok(t, dst, "", "import", file)
 		} else {
-			ok(t, dst, out, "import", "-")
+			said = ok(t, dst, out, "import", "-")
+		}
+		if !strings.Contains(said, "approved and ready: 1 ") {
+			t.Fatal(said)
 		}
 		if again := ok(t, dst, "", "export") + "\n"; again != out {
 			t.Fatalf("%s: export, import, export differs:\n%s\n%s", from, out, again)
@@ -58,7 +84,8 @@ func TestTicketExportImport(t *testing.T) {
 			t.Fatalf("%s: %+v", from, got)
 		}
 		// A store with tickets is refused and left as it was.
-		if _, err := mola(t, out, "-C", dst, "ticket", "import", "-"); err == nil || !strings.Contains(err.Error(), "already has tickets") {
+		if _, err := mola(t, out, "-C", dst, "ticket", "import", "-"); err == nil || !strings.Contains(err.Error(), "already has tickets") ||
+			!strings.Contains(err.Error(), "delete "+filepath.Join(dst, ".mola", "tickets.db")) {
 			t.Fatal(err)
 		}
 		if again := ok(t, dst, "", "export") + "\n"; again != out {
@@ -68,8 +95,22 @@ func TestTicketExportImport(t *testing.T) {
 
 	// A refused file creates no store.
 	dst := ticketProject(t, "")
+	// With no store, export -o writes nothing, and leaves a file as it was.
+	backup := filepath.Join(t.TempDir(), "backup.jsonl")
+	if err := os.WriteFile(backup, []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ok(t, dst, "", "export", "-o", backup); !strings.Contains(got, "was not written") {
+		t.Fatal(got)
+	}
+	if b, err := os.ReadFile(backup); err != nil || string(b) != out {
+		t.Fatal("replaced", err)
+	}
+	noState(t, dst)
 	token := "ghp_" + strings.Repeat("a1B2", 9)
-	for _, bad := range []string{"{oops\n", strings.Replace(out, "looked at it", "key "+token, 1), strings.Replace(out, `"bug"`, `"story"`, 1), ""} {
+	// Nesting SQLite would refuse inside the transaction is refused first.
+	deep := strings.Replace(out, `"data":{`, `"data":{"deep":`+strings.Repeat("[", 1000)+strings.Repeat("]", 1000)+",", 1)
+	for _, bad := range []string{"{oops\n", strings.Replace(out, "looked at it", "key "+token, 1), strings.Replace(out, `"bug"`, `"story"`, 1), "", deep} {
 		_, err := mola(t, bad, "-C", dst, "ticket", "import", "-")
 		if err == nil || strings.Contains(err.Error(), token) {
 			t.Fatalf("%q: %v", bad, err)
@@ -151,6 +192,12 @@ func TestTicketImportFromBeads(t *testing.T) {
 	fails(t, dir, "use bd", "export")
 	fails(t, dir, "use bd", "import", "-")
 	fails(t, dir, "use bd", "import", "--", "-from-beads")
+	// The first check lets these parse; the parsed flag is what counts.
+	fails(t, dir, "use bd", "import", "-from-beads", "-from-beads=false", "-")
+	fails(t, dir, "use bd", "import", "--from-beads=1", "-from-beads=0", "-")
+	if got := calls(); got != "" {
+		t.Fatalf("bd ran as %q", got)
+	}
 	fails(t, dir, "unknown ticket type decision; pass -default-type task", "import", "-from-beads")
 	if got := calls(); got != "export\n" {
 		t.Fatalf("bd ran as %q", got)
@@ -168,7 +215,8 @@ func TestTicketImportFromBeads(t *testing.T) {
 		"imported 8 tickets with 13 events from Beads into " + filepath.Join(dir, ".mola", "tickets.db"),
 		"status blocked → deferred", "type decision → task", "link blocks → waits_for",
 		"link parent-child → parent", "link discovered-from → discovered_from", "link caused-by → related",
-		"note from comments 2", "not imported external_ref", "Compare mola route",
+		"note from comments 2", "not imported external_ref", "approved and ready: 1 ",
+		"Set tickets.source: native, then compare mola route | sort with the copy saved before the import.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q:\n%s", want, out)
@@ -176,13 +224,28 @@ func TestTicketImportFromBeads(t *testing.T) {
 	}
 	// Still a Beads project until the operator switches.
 	fails(t, dir, "use bd", "list")
-	fails(t, dir, "already has tickets", "import", "-from-beads", "-default-type", "task")
+	fails(t, dir, "delete "+filepath.Join(dir, ".mola", "tickets.db"), "import", "-from-beads", "-default-type", "task")
 
 	if err := os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte("tickets: {source: native}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := show(t, dir, "demo-a4"); got.Status != "in_progress" || got.Assignee != "mola:run-7" {
 		t.Fatalf("%+v", got)
+	}
+
+	// Links bd export leaves out and assignees that make a ticket wait are
+	// listed.
+	extra := `{"_type":"issue","id":"demo-b1","title":"Bob's","status":"open","assignee":"bob","issue_type":"task","created_at":"2026-12-19T02:00:00Z",` +
+		`"dependencies":[{"issue_id":"demo-b1","depends_on_id":"external:other:cap","type":"blocks"}]}` + "\n"
+	if err := os.WriteFile(filepath.Join(os.Getenv("STUB"), "out"), append(fixture, extra...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = squash(ok(t, ticketProject(t, "tickets: {source: beads}\n"), "", "import", "-from-beads", "-default-type", "task"))
+	for _, want := range []string{"link not imported blocks external:other:cap 1", "a ticket that waited for one no longer does",
+		"mola ticket release <id> clears it: demo-b1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary lacks %q:\n%s", want, out)
+		}
 	}
 
 	// A failing bd writes nothing.
@@ -192,4 +255,56 @@ func TestTicketImportFromBeads(t *testing.T) {
 	}
 	fails(t, other, "bd export: bd broke", "import", "-from-beads")
 	noState(t, other)
+}
+
+// Every spelling flag takes as true gets past the first check, which only
+// lets the command parse its flags.
+func TestFromBeadsFlag(t *testing.T) {
+	for _, on := range []string{"-from-beads", "--from-beads", "-from-beads=true", "--from-beads=1", "-from-beads=t", "-from-beads=T", "-from-beads=TRUE", "--from-beads=True"} {
+		if !fromBeadsFlag([]string{"-default-type", "task", on}) {
+			t.Errorf("%s: off", on)
+		}
+	}
+	for _, off := range []string{"-from-beads=false", "--from-beads=0", "-from-beads=", "-from-beads=yes", "---from-beads", "from-beads", "-from-beadsx", "-from"} {
+		if fromBeadsFlag([]string{off}) {
+			t.Errorf("%s: on", off)
+		}
+	}
+	if fromBeadsFlag([]string{"--", "-from-beads"}) {
+		t.Error("after --")
+	}
+}
+
+// A failed write leaves the old file whole and no temporary file behind.
+func TestWriteFileAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tickets.jsonl")
+	if err := os.WriteFile(path, []byte("good\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	_, err := writeFileAtomic(path, func(w io.Writer) (int, error) {
+		io.WriteString(w, "half")
+		return 0, errors.New("broke")
+	})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "good\n" {
+		t.Fatalf("%q %v", b, err)
+	}
+	if n, err := writeFileAtomic(path, func(w io.Writer) (int, error) { _, err := io.WriteString(w, "new\n"); return 1, err }); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "new\n" {
+		t.Fatalf("%q %v", b, err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Fatal(fi.Mode(), err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 {
+		t.Fatal(left, err)
+	}
 }
