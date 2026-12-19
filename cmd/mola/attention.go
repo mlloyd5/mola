@@ -9,9 +9,11 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
 // action is an operator decision offered on a row. Every action asks first,
@@ -21,6 +23,9 @@ type action struct {
 	ask       string // what y will do, as a question
 	tickets   bool   // changes tickets, so the board must be read again
 	run       func(context.Context) (string, error)
+	// list is what y acts on when it is too long for the question. It opens
+	// as text, and y waits until all of it has been on screen.
+	list []string
 }
 
 const (
@@ -230,7 +235,7 @@ func (s *snapshot) work() {
 
 // ticket adds the ticket's text and the decisions its state allows.
 func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
-	dir, label, t := p.dir, eng.Project.Tickets.ApproveLabel, r.t
+	label, t := eng.Project.Tickets.ApproveLabel, r.t
 	seen := r.Decision
 	scan := eng.Store.Secrets
 	e.title = r.Ticket
@@ -249,6 +254,15 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	if r.run != nil {
 		e.run = r.run.ID
 	}
+	// Each decision opens the project's tickets only while it runs.
+	withSource := func(ctx context.Context, do func(ticket.Source) error) error {
+		src, err := ticketdb.SourceFor(eng.Project)
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		return do(src)
+	}
 	settle := func(ctx context.Context, msg string, err error) (string, error) {
 		// The operator has dealt with this run, whatever its outcome.
 		if err == nil {
@@ -257,23 +271,75 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		return msg, err
 	}
 	if state == workReview || state == workFailed {
-		e.actions = append(e.actions, action{key: "c", verb: "complete", tickets: true, ask: "Accept the work and close " + t.ID + "?", run: func(ctx context.Context) (string, error) {
-			return settle(ctx, "Closed "+t.ID, ticket.Complete(ctx, dir, t, r.run.ID))
+		e.actions = append(e.actions, action{key: "c", verb: "complete", tickets: true, ask: "Accept the work and close " + t.ID + "?" + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
+			return settle(ctx, "Closed "+t.ID, withSource(ctx, func(src ticket.Source) error {
+				return ticket.Complete(ctx, src, t, r.run.ID)
+			}))
 		}})
 		if strings.HasPrefix(t.Assignee, ticket.ClaimPrefix) {
-			e.actions = append(e.actions, action{key: "r", verb: "release", tickets: true, ask: "Release " + t.ID + "? If still approved, it will run again.", run: func(ctx context.Context) (string, error) {
-				return settle(ctx, "Released "+t.ID, ticket.Release(ctx, dir, t))
+			then := " If still approved, it will run again."
+			if eng.Project.Tickets.Source == config.SourceNative && t.Status == ticketdb.StatusDeferred {
+				// The store keeps a deferred ticket deferred; Beads opens it.
+				then = " It stays deferred until you reopen it."
+			}
+			e.actions = append(e.actions, action{key: "r", verb: "release", tickets: true, ask: "Release " + t.ID + "?" + then + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
+				return settle(ctx, "Released "+t.ID, withSource(ctx, func(src ticket.Source) error {
+					return ticket.Release(ctx, src, t)
+				}))
 			}})
 		}
 	}
+	if len(r.filed) > 0 && (state == workReview || state == workFailed) {
+		e.actions = append(e.actions, closeFiled(eng.Project, r.run.ID, r.filed))
+	}
 	if state == workUnapproved {
 		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?", run: func(ctx context.Context) (string, error) {
-			return "Approved " + t.ID, ticket.Approve(ctx, eng.Project, t, seen)
+			return "Approved " + t.ID, withSource(ctx, func(src ticket.Source) error {
+				return ticket.Approve(ctx, src, eng.Project, t, seen)
+			})
 		}})
 	}
 	if state != workRunning && slices.Contains(t.Labels, label) {
 		e.actions = append(e.actions, action{key: "h", verb: "hold", tickets: true, ask: "Remove approval from " + t.ID + "? It won't start again until approved.", run: func(ctx context.Context) (string, error) {
-			return "Holding " + t.ID, ticket.Hold(ctx, dir, label, t.ID)
+			return "Holding " + t.ID, withSource(ctx, func(src ticket.Source) error {
+				return ticket.Hold(ctx, src, label, t.ID)
+			})
 		}})
 	}
+}
+
+// filedStayOpen warns that completing or releasing a run leaves what it filed
+// open, and that f goes with the row: mola ticket close -filed-by is left.
+func filedStayOpen(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return " 1 filed ticket stays open, closable from the CLI."
+	}
+	return fmt.Sprintf(" %d filed tickets stay open, closable from the CLI.", n)
+}
+
+// closeFiled closes the tickets a run filed, exactly as the operator was
+// shown them: one filed, claimed or edited since stays open. A run may file
+// any number, so they are listed as text, not in the question.
+func closeFiled(p *config.Project, run string, filed []ticketdb.Ticket) action {
+	list := []string{fmt.Sprintf("Run %s filed %s that no one has claimed:", run, countTickets(len(filed))), ""}
+	for _, t := range filed {
+		list = append(list, t.ID+"  "+t.Title)
+	}
+	ask := fmt.Sprintf("Close the %s listed above? Any claimed or edited since stay open.", countTickets(len(filed)))
+	return action{key: "f", verb: "close filed", ask: ask, list: list, tickets: true, run: func(ctx context.Context) (string, error) {
+		s, err := ticketdb.OpenExisting(ticketdb.Path(p), ticketdb.OptionsFor(p))
+		if err != nil {
+			return "", err
+		}
+		defer s.Close()
+		closed, skipped, err := s.CloseFiled(ctx, ticketdb.Operator, filed, "Operator closed what Mola run "+run+" filed")
+		msg := fmt.Sprintf("Closed %s run %s filed", countTickets(len(closed)), run)
+		for _, sk := range skipped {
+			msg += fmt.Sprintf("; kept %s: %v", sk.ID, sk.Err)
+		}
+		return msg, err
+	}}
 }

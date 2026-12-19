@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
 // site is one project shown on the dashboard.
@@ -117,35 +119,111 @@ func (s *site) close() {
 	}
 }
 
-// board is one reading of every project's tickets. Beads is too slow to ask
-// on each redraw, so readers share the latest board. It is never modified.
+// board is one reading of every project's tickets, never modified. Native
+// tickets are a local query, read again on each refresh. Beads is too slow to
+// ask on each redraw, so a Beads project's reading is reused for boardAge.
 type board struct {
-	started, at time.Time
-	sites       map[*site]siteWork
+	at    time.Time
+	sites map[*site]siteWork
+	slow  bool // asked Beads; set by the dashboard
 }
 
 type siteWork struct {
 	rows     []routeRow
 	noRoutes bool
+	beads    bool
+	at       time.Time // taken before reading, so a later one saw more
 	err      error
 }
 
 const boardAge = 30 * time.Second
 
-func loadBoard(ctx context.Context, sites []*site) *board {
-	b := &board{started: time.Now(), sites: map[*site]siteWork{}}
+// merge is b with v's reading of each project that v read later. Readings can
+// overlap, a decision's with the refresh's, and arrive in any order; a whole
+// board kept by when it started can carry older Beads rows reused through
+// fresh, and would drop the decision's result.
+func (b *board) merge(v *board) *board {
+	if b == nil {
+		return v
+	}
+	out := &board{at: b.at, sites: maps.Clone(b.sites)}
+	if v.at.After(out.at) {
+		out.at = v.at
+	}
+	for s, w := range v.sites {
+		if old, ok := out.sites[s]; !ok || w.at.After(old.at) {
+			out.sites[s] = w
+		}
+	}
+	return out
+}
+
+// oldest is when the oldest rows shown were read: for Beads, their age.
+func (b *board) oldest() time.Time {
+	at := b.at
+	for _, w := range b.sites {
+		if !w.noRoutes && w.at.Before(at) {
+			at = w.at
+		}
+	}
+	return at
+}
+
+// slowWith reports whether reading with b as prev will ask Beads.
+func (b *board) slowWith() bool {
+	if b == nil {
+		return true
+	}
+	for s, w := range b.sites {
+		if _, ok := b.fresh(s); w.beads && !ok {
+			return true
+		}
+	}
+	return false
+}
+
+// due reports whether a refresh should read tickets again.
+func (b *board) due() bool {
+	if time.Since(b.at) > boardAge {
+		return true
+	}
+	for _, w := range b.sites {
+		if !w.beads && !w.noRoutes {
+			return true
+		}
+	}
+	return false
+}
+
+// fresh is prev's reading of a Beads project, while it is young enough.
+func (b *board) fresh(s *site) (siteWork, bool) {
+	if b == nil {
+		return siteWork{}, false
+	}
+	w, ok := b.sites[s]
+	return w, ok && w.beads && time.Since(w.at) < boardAge
+}
+
+// loadBoard reads every project's tickets, reusing what prev read from Beads
+// recently. A nil prev reads everything.
+func loadBoard(ctx context.Context, sites []*site, prev *board) *board {
+	b := &board{sites: map[*site]siteWork{}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, s := range sites {
 		wg.Go(func() {
-			s.refresh()
-			eng, err := s.engine()
-			if err != nil {
-				return // reported from the site itself
-			}
-			w := siteWork{noRoutes: len(eng.Project.Routes) == 0}
-			if !w.noRoutes {
-				w.rows, w.err = workRows(ctx, eng)
+			w, ok := prev.fresh(s)
+			if !ok {
+				s.refresh()
+				eng, err := s.engine()
+				if err != nil {
+					return // reported from the site itself
+				}
+				w = siteWork{noRoutes: len(eng.Project.Routes) == 0,
+					beads: eng.Project.Tickets.Source == config.SourceBeads, at: time.Now()}
+				if !w.noRoutes {
+					w.rows, w.err = workRows(ctx, eng)
+				}
 			}
 			mu.Lock()
 			b.sites[s] = w
@@ -159,13 +237,31 @@ func loadBoard(ctx context.Context, sites []*site) *board {
 
 // workRows is the dry run plus tickets in progress and the runs behind them.
 func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
-	rows, err := ticketRows(ctx, eng.Project, "open", "in_progress", "blocked")
+	rows, err := ticketRows(ctx, eng.Project, workStatuses(eng.Project)...)
 	if err != nil {
 		return nil, err
 	}
 	if err := addDeliveries(ctx, eng.Store, rows); err != nil {
 		return nil, err
 	}
+	addRuns(ctx, eng.Store, rows)
+	slices.SortStableFunc(rows, func(a, b routeRow) int {
+		return slices.Index(workStates, a.state()) - slices.Index(workStates, b.state())
+	})
+	return rows, addFiled(ctx, eng.Project, rows)
+}
+
+// workStatuses are the statuses the Work screen lists. Natively a ticket
+// deferred without a date has its own status, where Beads would say blocked.
+func workStatuses(p *config.Project) []string {
+	if p.Tickets.Source == config.SourceNative {
+		return []string{ticketdb.StatusOpen, ticketdb.StatusInProgress, ticketdb.StatusDeferred}
+	}
+	return []string{"open", "in_progress", "blocked"}
+}
+
+// addRuns connects each ticket to the run that claimed or was given it.
+func addRuns(ctx context.Context, st *store.Store, rows []routeRow) {
 	for i := range rows {
 		r := &rows[i]
 		id, claimed := strings.CutPrefix(r.t.Assignee, ticket.ClaimPrefix)
@@ -176,15 +272,35 @@ func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
 			continue
 		}
 		// The run may belong to another checkout's database.
-		if run, err := eng.Store.LookupRun(ctx, id); err == nil && run.ID == id {
+		if run, err := st.LookupRun(ctx, id); err == nil && run.ID == id {
 			r.run = run
 		}
 	}
-	slices.SortStableFunc(rows, func(a, b routeRow) int {
-		return slices.Index(workStates, a.state()) - slices.Index(workStates, b.state())
-	})
-	return rows, nil
 }
+
+// addFiled lists, for each finished run, the open tickets it created and no
+// one has claimed, so the operator can close them as listed. Beads tickets
+// don't record their creator.
+func addFiled(ctx context.Context, p *config.Project, rows []routeRow) error {
+	if p.Tickets.Source != config.SourceNative || !slices.ContainsFunc(rows, finished) {
+		return nil
+	}
+	s, err := ticketdb.OpenExisting(ticketdb.Path(p), ticketdb.OptionsFor(p))
+	if err != nil {
+		return err // the rows came from this file
+	}
+	defer s.Close()
+	for i := range rows {
+		if finished(rows[i]) {
+			if rows[i].filed, err = s.FiledBy(ctx, rows[i].run.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func finished(r routeRow) bool { return r.run != nil && r.run.FinishedAt != nil }
 
 // States on the Work screen, in display order.
 const (

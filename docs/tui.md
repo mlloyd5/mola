@@ -29,13 +29,13 @@ Plain text can't show color. In the terminal the open screen's tab and the selec
 |---|---|---|
 | Title | Line 1 | Time of the last refresh, in local time |
 | Tabs | Line 2 | The eight screens. Highlighting marks the open one. |
-| Project | Line 3 | `all projects` and when tickets were last read, or the project shown. A timeline adds its run ID. |
+| Project | Line 3 | `all projects` and when the oldest ticket rows were read, or the project shown. A timeline adds its run ID. |
 | Rows | Middle | The list. `›` marks the selected row. A long list scrolls to keep the selection in view, with no scroll indicator. |
 | Detail | Third from last | More about the selected row |
 | Message | Second from last | A question, the result of a decision, or an error. Normally blank. |
 | Key hints | Last line | What the selected row offers, then general keys. `j`/`k` and `1`–`8` also work but aren't listed. |
 
-Local state refreshes about once a second. Tickets are slower to read, so they refresh every 30 seconds while Attention or Work is open, after a decision about a ticket, or when you press `g`.
+Local state refreshes about once a second. While Attention or Work is open, native tickets are read again on each refresh. Beads tickets are slower to read, so they are read every 30 seconds, after a decision about a ticket, or when you press `g`; the project line says `refreshing…` while they are. A decision reads native projects at once and Beads projects when `bd` answers.
 
 The selection follows its row when a refresh reorders the list. Anything too wide is cut with `…`; there is no sideways scrolling. Control characters in names and text are shown as `?`.
 
@@ -65,6 +65,8 @@ Pressing a decision key, such as `a` to approve, never acts by itself. The quest
 ```
 
 Press `y` to go ahead. Any other key cancels, except `q` and `Ctrl-C`, which quit the dashboard.
+
+A question about a list too long for one line, such as `f` close filed, shows the list in place of the rows. `↑`/`↓` scroll it, and `y` works only once its last line has been on screen.
 
 While a decision is being carried out, the message line says `Working:` and the decision's name. You can change screens, but other decisions and `d` do nothing until it finishes, although their hints stay visible. Most decisions are checked again at that point: if the item has since changed, the decision fails with a reason and changes nothing. [Approving a ticket](#2-work) has one small gap, described there.
 
@@ -103,7 +105,7 @@ What needs you, across the current project and every project in `mola projects`.
 | `stale` | An unfinished run hasn't sent a heartbeat for more than 30 seconds | `m` mark failed |
 | `failed` | A run failed or hit a limit in the last seven days | `x` dismiss |
 | `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
-| `review` | A run finished a ticket and its result needs checking | `c` complete, `r` release |
+| `review` | A run finished a ticket and its result needs checking | `c` complete, `r` release, `f` close filed |
 | `unrouted` | An approved ticket that no route matches | `h` hold |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |
 
@@ -144,22 +146,23 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 
 | State | Meaning | Decisions |
 |---|---|---|
-| `review` | A run finished; check its result | `c` complete, `r` release, `h` hold if approved |
-| `failed` | A run failed or hit a limit | `c` complete, `r` release, `h` hold if approved |
+| `review` | A run finished; check its result | `c` complete, `r` release, `f` close filed, `h` hold if approved |
+| `failed` | A run failed or hit a limit | `c` complete, `r` release, `f` close filed, `h` hold if approved |
 | `running` | A run is in progress | None |
 | `queued` | In its flow's inbox | `h` hold |
 | `routed` | Approved; its flow picks it up at the next poll | `h` hold |
 | `unrouted` | No route matches its type, labels and priority | `h` hold if approved |
 | `unapproved` | Ready, but missing the approval label | `a` approve |
 | `in progress` | Started, but not by a run that this project knows | `h` hold if approved |
-| `waiting` | Blocked, deferred or assigned to someone | `h` hold if approved |
+| `waiting` | Blocked, deferred (with or without a date) or assigned to someone | `h` hold if approved |
 
 - **Approve** adds the approval label. It fails if the ticket was edited after it was last read, or if a label change now sends it to a different flow, so you can't approve text or a flow you haven't seen. An edit in the moment between that check and the label being added would be missed.
 - **Hold** removes the label. It doesn't stop a run that has started.
 - **Complete** closes the ticket and notes the accepted run. It fails if the ticket was edited after it was last read.
 - **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.
+- **Close filed** is offered for native tickets when the run filed open tickets no one has claimed. It lists them, one `ID  title` line each, and closes exactly those; one claimed or edited since stays open. Complete and release say how many filed tickets will stay open, since their row, and with it `f`, goes away: after that, `mola ticket close -filed-by <run>` closes them.
 
-To send a ticket to another flow, change its type, labels or priority in Beads.
+To send a ticket to another flow, change its type, labels or priority: `mola ticket edit` and `mola ticket label` for native tickets, `bd` for Beads ones.
 
 **Other keys:** `Enter` reads the [ticket](#ticket) and `t` opens the timeline of its run.
 
@@ -484,7 +487,7 @@ Press `Enter` on a ticket in Attention or Work.
  ↑↓ scroll   esc close api-opz   q quit
 ```
 
-It shows the title, type, priority, Beads status, labels, routing state, description and acceptance criteria. Long lines wrap. Likely secrets are redacted. The text is as of the last ticket refresh.
+It shows the title, type, priority, status, labels, routing state, description and acceptance criteria. Long lines wrap. Likely secrets are redacted. The text is as of the last ticket refresh.
 
 **Keys:** `↑`/`↓` scroll one line at a time. `Esc` or `Enter` closes it. Decisions are made from the list, not from here.
 

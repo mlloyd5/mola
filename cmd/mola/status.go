@@ -72,9 +72,16 @@ func printActivity(out io.Writer, rows []store.Activity, now time.Time) error {
 // Flow filenames and YAML step IDs need not be safe terminal text.
 func displayName(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r < 32 || (r >= 127 && r < 160) {
+		if unsafeRune(r) {
 			return '?'
 		}
 		return r
 	}, s)
+}
+
+// unsafeRune reports runes that change how a terminal shows what follows:
+// control characters, line and paragraph separators, and bidi controls.
+func unsafeRune(r rune) bool {
+	return r < 32 || r >= 127 && r < 160 || r == '\u2028' || r == '\u2029' ||
+		r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
 }

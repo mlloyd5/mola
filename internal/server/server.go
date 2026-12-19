@@ -11,6 +11,8 @@ import (
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 	"github.com/mlloyd5/mola/internal/trigger"
 )
 
@@ -77,25 +79,41 @@ func (s *Server) PollOnce(ctx context.Context, fl *config.Flow, p trigger.Poller
 // events sequentially; different flows run in parallel.
 func (s *Server) Serve(ctx context.Context) error {
 	proj := s.Engine.Project
-	var wg sync.WaitGroup
-	n := 0
+	// The ticket flows share one source, closed after they have all stopped.
+	var src ticket.Source
+	if trigger.NeedsTickets(proj) {
+		var err error
+		if src, err = ticketdb.SourceFor(proj); err != nil {
+			return err
+		}
+		defer src.Close()
+	}
+	// Build every poller before starting any, so that no loop outlives an
+	// early return.
+	type watch struct {
+		fl *config.Flow
+		p  trigger.Poller
+	}
+	var watches []watch
 	for _, fl := range proj.Flows {
-		p, err := trigger.For(proj, fl)
+		p, err := trigger.For(proj, fl, src)
 		if err != nil {
 			return fmt.Errorf("flow %s: %w", fl.Name, err)
 		}
-		if p == nil {
-			continue
+		if p != nil {
+			watches = append(watches, watch{fl, p})
 		}
-		n++
+	}
+	var wg sync.WaitGroup
+	for _, w := range watches {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.loop(ctx, fl, p)
+			s.loop(ctx, w.fl, w.p)
 		}()
 	}
-	s.Log.Info("serving", "flows", n)
-	if n == 0 {
+	s.Log.Info("serving", "flows", len(watches))
+	if len(watches) == 0 {
 		s.Log.Warn("no flows with triggers; nothing to do")
 	}
 	wg.Wait()

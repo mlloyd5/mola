@@ -1,7 +1,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -14,11 +18,50 @@ const TriggerTicket = "ticket"
 // TicketField is the event field that identifies a ticket across its runs.
 const TicketField = "issue"
 
-// Tickets configures how the project's Beads tickets become eligible.
+// Tickets configures the project's tickets and how they become eligible.
 type Tickets struct {
+	// Source is where tickets live: native (tickets.db, mola ticket) or
+	// beads (bd). Required with routes; otherwise native.
+	Source string `yaml:"source"`
 	// ApproveLabel must be on a ticket before any flow may run it.
 	ApproveLabel string `yaml:"approve_label"` // default "approved"
+	// Prefix starts the IDs of tickets created by mola ticket.
+	Prefix string `yaml:"prefix"` // default "t"
 }
+
+// Ticket sources. A project has one at a time; nothing syncs between them.
+const (
+	SourceNative = "native"
+	SourceBeads  = "beads"
+)
+
+// checkSource refuses a missing source wherever guessing could switch a
+// project's tickets: routing reads them, or Beads is already in use. The
+// .beads/ check needs a mola.yaml, since a repository that uses Beads
+// without Mola has no setting to fix.
+func (t *Tickets) checkSource(dir string, routed, hasFile bool) error {
+	switch t.Source {
+	case SourceNative, SourceBeads:
+		return nil
+	case "":
+	default:
+		return fmt.Errorf("unknown tickets.source %q (want native or beads)", t.Source)
+	}
+	if routed {
+		// Before tickets.source, routes always read Beads, so an upgraded
+		// project needs to hear what keeps that.
+		return errors.New("mola.yaml: tickets.source is required with routes. Routes read Beads (bd) until now: set tickets: {source: beads} to keep that, or {source: native} to use mola ticket")
+	}
+	if fi, err := os.Stat(filepath.Join(dir, ".beads")); hasFile && err == nil && fi.IsDir() {
+		return errors.New("mola.yaml: this project has .beads/ but no tickets.source; set tickets: {source: beads} to keep using bd, or {source: native} for mola ticket")
+	}
+	t.Source = SourceNative
+	return nil
+}
+
+// validPrefix is ticketdb's rule, repeated because ticketdb imports config
+// through ticket.
+var validPrefix = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 
 // Route sends matching tickets to a flow. Routes are tried in file order and
 // the first match wins, so each ticket has at most one destination.

@@ -14,6 +14,7 @@ import (
 	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
 // routeRow is one ticket in the dry run.
@@ -28,8 +29,10 @@ type routeRow struct {
 	// Delivery is set once this revision has been queued for its flow.
 	Delivery *store.Delivery `json:"delivery,omitempty"`
 
-	t   ticket.Ticket // unredacted
-	run *store.Run    // the run working on it, on the dashboard only
+	t     ticket.Ticket     // unredacted
+	eid   string            // the ticket's event ID in the inbox
+	run   *store.Run        // the run working on it, on the dashboard only
+	filed []ticketdb.Ticket // open tickets that run created; native only
 }
 
 // cmdRoute is a dry run: it reads tickets and prints decisions, and never
@@ -115,11 +118,16 @@ func routeRows(ctx context.Context, p *config.Project) ([]routeRow, error) {
 }
 
 func ticketRows(ctx context.Context, p *config.Project, statuses ...string) ([]routeRow, error) {
-	open, err := ticket.List(ctx, p.Dir, statuses...)
+	src, err := ticketdb.SourceFor(p)
 	if err != nil {
 		return nil, err
 	}
-	ready, err := ticket.Ready(ctx, p.Dir)
+	defer src.Close()
+	open, err := src.List(ctx, statuses...)
+	if err != nil {
+		return nil, err
+	}
+	ready, err := src.Ready(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -130,18 +138,18 @@ func ticketRows(ctx context.Context, p *config.Project, statuses ...string) ([]r
 	scan := p.Secrets()
 	rows := []routeRow{}
 	for _, t := range open {
-		rows = append(rows, newRouteRow(scan, t, ticket.Decide(p, t, isReady[t.ID])))
+		rows = append(rows, newRouteRow(scan, src, t, ticket.Decide(p, t, isReady[t.ID])))
 	}
 	return rows, nil
 }
 
-func newRouteRow(scan *secret.Scanner, t ticket.Ticket, d ticket.Decision) routeRow {
+func newRouteRow(scan *secret.Scanner, src ticket.Source, t ticket.Ticket, d ticket.Decision) routeRow {
 	labels := make([]string, len(t.Labels))
 	for i, l := range t.Labels {
 		labels[i] = scan.Redact(l)
 	}
 	d.Why = scan.Redact(d.Why)
-	return routeRow{Ticket: t.ID, Title: scan.Redact(t.Title), Type: t.Type, Priority: t.Priority, Labels: labels, Decision: d, t: t}
+	return routeRow{Ticket: t.ID, Title: scan.Redact(t.Title), Type: t.Type, Priority: t.Priority, Labels: labels, Decision: d, t: t, eid: src.EventID(t)}
 }
 
 // openDeliveries leaves projects that have never run without a database.
@@ -165,7 +173,7 @@ func addDeliveries(ctx context.Context, st *store.Store, rows []routeRow) error 
 	for i, r := range rows {
 		if r.Decision.State == ticket.Routed {
 			var err error
-			if rows[i].Delivery, err = st.Delivery(ctx, r.Decision.Flow, r.t.EventID()); err != nil {
+			if rows[i].Delivery, err = st.Delivery(ctx, r.Decision.Flow, r.eid); err != nil {
 				return err
 			}
 		}
@@ -219,11 +227,16 @@ type ruleCheck struct {
 
 // explainRoute shows how every rule judged one ticket.
 func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool, w io.Writer) error {
-	t, err := ticket.Show(ctx, p.Dir, id)
+	src, err := ticketdb.SourceFor(p)
 	if err != nil {
 		return err
 	}
-	ready, err := ticket.Ready(ctx, p.Dir)
+	defer src.Close()
+	t, err := src.Show(ctx, id)
+	if err != nil {
+		return err
+	}
+	ready, err := src.Ready(ctx)
 	if err != nil {
 		return err
 	}
@@ -232,7 +245,7 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 		isReady = isReady || r.ID == t.ID
 	}
 	scan := p.Secrets()
-	rows := []routeRow{newRouteRow(scan, t, ticket.Decide(p, t, isReady))}
+	rows := []routeRow{newRouteRow(scan, src, t, ticket.Decide(p, t, isReady))}
 	if err := openDeliveries(ctx, p, rows); err != nil {
 		return err
 	}

@@ -32,15 +32,16 @@ func routeProject(t *testing.T, yaml string, flows map[string]string) string {
 }
 
 func TestRoutes(t *testing.T) {
-	p, err := Load(routeProject(t, `routes:
+	p, err := Load(routeProject(t, `tickets: {source: native}
+routes:
   - {match: {type: bug, labels: [perf, parser], priority: 0}, flow: f}
   - {match: {}, flow: f}
 `, map[string]string{"f": ticketFlow}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Tickets.ApproveLabel != "approved" {
-		t.Fatal("default label", p.Tickets.ApproveLabel)
+	if p.Tickets.ApproveLabel != "approved" || p.Tickets.Prefix != "t" {
+		t.Fatal("defaults", p.Tickets)
 	}
 	m := p.Routes[0].Match
 	if got := m.String(); got != "type bug, label perf + parser, priority 0" {
@@ -81,12 +82,78 @@ func TestRouteValidation(t *testing.T) {
 		{"agents: {}", ticketFlow, "no route sends it tickets"},
 		{"routes: [{match: {}, flow: f}]", unbounded, "objective_fields: [issue]"},
 		{"routes: [{match: {labels: [bug, approved]}, flow: f}]", ticketFlow, "approval label approved"},
-		{"tickets: {approve_label: go}\nroutes: [{match: {labels: go}, flow: f}]", ticketFlow, "approval label go"},
+		{"tickets: {source: native, approve_label: go}\nroutes: [{match: {labels: go}, flow: f}]", ticketFlow, "approval label go"},
+		{"tickets: {prefix: Mo}", ticketFlow, "tickets.prefix"},
+		{"tickets: {prefix: 1a}", ticketFlow, "tickets.prefix"},
+		{"tickets: {prefix: mo-}", ticketFlow, "tickets.prefix"},
 	} {
-		_, err := Load(routeProject(t, c.yaml, map[string]string{"f": c.flow}))
+		yaml := c.yaml
+		if strings.HasPrefix(yaml, "routes:") {
+			yaml = "tickets: {source: beads}\n" + yaml
+		}
+		_, err := Load(routeProject(t, yaml, map[string]string{"f": c.flow}))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want %q, got %v", c.yaml, c.want, err)
 		}
+	}
+}
+
+func TestTicketSource(t *testing.T) {
+	routes := "routes: [{match: {}, flow: f}]\n"
+	for _, c := range []struct {
+		yaml  string
+		beads bool // the project has a .beads directory
+		want  string
+	}{
+		{routes, false, "mola.yaml: tickets.source is required with routes. Routes read Beads (bd) until now: set tickets: {source: beads} to keep that"},
+		{routes, true, "tickets.source is required with routes"},
+		{"tickets: {source: dolt}\n" + routes, false, `unknown tickets.source "dolt"`},
+		{"tickets: {source: Native}\n", false, "unknown tickets.source"},
+		{"agents: {}\n", true, "has .beads/ but no tickets.source"},
+	} {
+		dir := routeProject(t, c.yaml, map[string]string{"f": ticketFlow})
+		if c.beads {
+			if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q beads=%v: want %q, got %v", c.yaml, c.beads, c.want, err)
+		}
+	}
+	for _, c := range []struct {
+		yaml  string
+		beads bool
+		want  string
+	}{
+		{"agents: {}\n", false, SourceNative}, // new projects are native
+		{"tickets: {source: beads}\n" + routes, false, SourceBeads},
+		{"tickets: {source: native}\n" + routes, true, SourceNative}, // stated, so not ambiguous
+		{"tickets: {source: beads}\n", true, SourceBeads},
+	} {
+		flows := map[string]string{}
+		if strings.Contains(c.yaml, "routes") {
+			flows["f"] = ticketFlow
+		}
+		dir := routeProject(t, c.yaml, flows)
+		if c.beads {
+			if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, err := Load(dir)
+		if err != nil || p.Tickets.Source != c.want {
+			t.Errorf("%q beads=%v: want %s, got %v", c.yaml, c.beads, c.want, err)
+		}
+	}
+	// A repository that uses Beads without Mola has no mola.yaml to fix, and
+	// commands such as route -all load the current directory.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := Load(dir); err != nil || p.Tickets.Source != SourceNative {
+		t.Errorf(".beads/ without mola.yaml: want native, got %v", err)
 	}
 }
 

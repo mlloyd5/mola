@@ -27,7 +27,7 @@ func TestRouteAllReportsBrokenProjects(t *testing.T) {
 	}
 	write("bin/bd", "#!/bin/sh\ncat issues.json\n")
 	for _, name := range []string{"broken", "good"} {
-		write(name+"/mola.yaml", "routes: [{match: {type: bug}, flow: fix}]")
+		write(name+"/mola.yaml", "tickets: {source: beads}\nroutes: [{match: {type: bug}, flow: fix}]")
 		write(name+"/flows/fix.yaml", "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 1}\nsteps:\n  s: {shell: 'true'}\n")
 	}
 	token := "ghp_" + strings.Repeat("a1B2", 9)
