@@ -291,7 +291,7 @@ Status only changes through these commands:
 | Command | Requires | Result |
 |---|---|---|
 | `claim` | ready, and the revision given | `in_progress`, assigned to `mola:<run-id>` |
-| `release` | `in_progress` | `open`, unassigned |
+| `release` | `in_progress`; or, by the operator, `open` or `deferred` with an assignee (as Beads allows and an import keeps) | `open`, unassigned; the status of an `open` or `deferred` ticket stays |
 | `close` | not closed; no open `parent` children unless forced | `closed`, `closed_at` set, assignee kept |
 | `reopen` | `closed` or `deferred` | `open`, unassigned, `closed_at` and `defer_until` cleared |
 | `defer` | `open` | `deferred`; with `-until` it stays `open` and `defer_until` is set |
@@ -328,7 +328,9 @@ started by hand.
 A run may only:
 
 - claim one ticket, then note and release the ticket assigned to it. A run
-  claims at most once, so a second claim is refused even after a release;
+  claims at most once, so a second claim is refused even after a release,
+  and none while it is the assignee of a ticket in progress (an imported
+  claim has no `claim` event);
 - create tickets, never with the project's `approve_label`. Without `-from`,
   the new ticket gets a `discovered_from` link to the run's claimed ticket
   (the one in progress and assigned to it), if it has one;
@@ -488,7 +490,7 @@ and changes nothing another writer read, so it takes no guard.
 | `release <id>` | operator; claim owner | |
 | `close <id> [-force] [-note text]` | operator | |
 | `close -filed-by <run-id> [-note text] [-yes]` | operator | Lists every open or deferred ticket that run created and that no one has claimed, asks unless `-yes`, then closes exactly the tickets listed (`ticketdb.CloseFiled`): each close is guarded by the revision shown and an empty assignee. Tickets claimed or edited since the list, or with open children, are skipped and listed with the reason; skips don't fail the command. Tickets the run filed after the list stay open, and the command says how many. The question goes to stderr; without a terminal on stdin (`/dev/null` counts as none) it refuses and says to pass `-yes`. A run is refused before anything is listed. The run ID may be given as `mola:<run-id>`, as `show` prints it; an empty one is refused, since it would mean the operator. |
-| `export [-o file]` | operator | Every ticket with its labels, links and events, one JSON line each, sorted by ID. Without a `tickets.db` it writes nothing. `-o` replaces the file only once the export is complete. |
+| `export [-o file]` | operator | Every ticket with its labels, links and events, one JSON line each, sorted by ID. Without a `tickets.db` it writes nothing, and `-o` leaves its file as it was. `-o` replaces the file only once the export is complete, and refuses the store or any path in `state_dir`. |
 | `import <file\|->` | operator | Restores an export into a store with no tickets, in one transaction. Checks every line first, so a refused file creates nothing. |
 | `import -from-beads [-default-type T]` | operator | Runs `bd export` in the project and imports it with the mapping under Decisions. Works in a Beads project; prints what it mapped. |
 
@@ -580,23 +582,43 @@ dashboard, or `mola ticket release` and `close` from a terminal.
 which is everything import needs. The shape as checked against 1.4.0 is under
 Phase 6 as built.
 
-1. Stop `serve`. Save `mola route` for comparison.
+1. Stop `serve`. Save `mola route | sort` for comparison (Beads lists
+   tickets in its own order, the store by ID).
 2. `mola ticket import -from-beads` runs `bd export` in the project and writes
    `tickets.db` in one transaction. It refuses a store that already has
-   tickets. It keeps IDs (per-ticket run limits are keyed on `issue`), labels
-   including approval, status, assignee (so `mola:<run-id>` claims still find
-   their runs) and timestamps. A dependency becomes `(issue_id, depends_on_id,
-   kind)`. `notes` becomes one note event and each comment another, so a
-   ticket's revision is its number of events. Text is scanned like any write;
-   a finding stops the import and names the ticket and field. Statuses, types
-   and dependency kinds the schema lacks are mapped as listed under
-   Decisions. It prints how many tickets, events and links came from each
-   Beads status, type and dependency kind, and the Beads fields it had no
-   place for. It is the one `mola ticket` command a Beads project accepts,
-   and it only reads Beads.
-3. Set `tickets.source: native` and compare `mola route` with the saved copy.
-   Destinations should match, except that a ticket already handled under
-   Beads (`done (fix)`) shows as `→ fix`: its event ID changed form (step 5).
+   tickets; to do the move again, delete `.mola/tickets.db` (and any `-wal`
+   and `-shm` file beside it) first. It keeps IDs (per-ticket run limits are
+   keyed on `issue`), labels including approval, status, assignee (so
+   `mola:<run-id>` claims still find their runs) and timestamps. A dependency
+   becomes `(issue_id, depends_on_id, kind)`; one on a ticket `bd export`
+   leaves out (`external:`, wisps, gates, infrastructure beads) is dropped
+   and listed as `link not imported`. `notes` becomes one note event and each
+   comment another, so a ticket's revision is its number of events. Text is
+   scanned like any write; a finding stops the import and names the ticket
+   and field. Statuses, types and dependency kinds the schema lacks are
+   mapped as listed under Decisions. Every ticket it can't map is reported
+   at once, with what to do. It prints how many tickets, events and links
+   came from each Beads status, type and dependency kind, the Beads fields it
+   had no place for, the open or deferred tickets with an assignee (they
+   wait until `mola ticket release <id>` clears it), and how many tickets are
+   approved and ready. It is the one `mola ticket` command a Beads project
+   accepts, and it only reads Beads. Like any `bd` command, it uses the
+   `.beads/` that `bd` finds, which may be a parent directory's when the
+   project has none of its own.
+3. Set `tickets.source: native` and compare `mola route | sort` with the
+   saved copy. Destinations should match, except:
+   - a ticket already handled under Beads (`done (fix)`) shows as `→ fix`:
+     its event ID changed form (step 5);
+   - a ticket deferred to a date is listed as `waiting`, where Beads didn't
+     list it; it becomes ready at the date under both;
+   - a child (or grandchild) of a ticket that waits for an open ticket was
+     held back by Beads and isn't natively, so it may now show `→ flow`. The
+     import doesn't copy the parent's links onto its children: Beads holds
+     them only while the parent waits, follows new blockers on the parent and
+     every level below, and copied links would do none of that. Hold such a
+     child (remove the approval label, or `link <child> -blocked-by <x>`)
+     before step 5;
+   - a ticket whose only blocker was a dropped link no longer waits.
 4. Replace the flows' `bd` calls with `mola ticket claim` and `note`.
 5. Start `serve`. Event IDs change form, so deliveries queued under Beads are
    dropped as edited and queued again, and each approved, ready, unclaimed
@@ -791,15 +813,42 @@ that fails the ID check (`ticket.ValidID`: letters, digits, `.`, `_`, `-`,
 starting with a letter or digit, which Beads IDs such as `demo-c6d.1` pass)
 or is used twice, an unknown type, status, link or event kind, priority
 outside 0 to 4, a title that isn't one line, a time not in the store's
-layout, an empty label or creator, a link to itself or to a ticket not in the
-input, a `waits_for` cycle, and events that aren't exactly revisions 1 to
-`revision`. Every piece of text goes through the secret scanner: title,
-description, acceptance, assignee, creator, labels, each event's actor and
-every string and key in its `data`. A finding names the field ("event 4
-(note) data") and never the value. Blank lines are skipped. IDs, revisions,
-events, timestamps, statuses and assignees are kept, so event IDs and claims
-read as before, a run that claimed once can't claim again, and search finds
-the same notes.
+layout, an empty label or creator, a label or link listed twice, a link to
+itself or to a ticket not in the input, a `waits_for` cycle, and events that
+aren't exactly revisions 1 to `revision`. It also refuses states the store
+never writes: `closed_at` on a ticket that isn't closed or missing on one
+that is, a ticket in progress with no assignee, `updated_at` before
+`created_at`, and a first event that isn't the only `create`, by
+`created_by` at `created_at`. A line that isn't JSON stops the reading
+there; otherwise every ticket refused is reported at once (the first 20,
+then a count). Every piece of text goes
+through the secret scanner: title, description, acceptance, assignee,
+creator, labels, each event's actor and every string and key in its `data`.
+A finding names the field ("event 4 (note) data") and never the value.
+
+An event's `data` is decoded once, keeping numbers as written; nesting
+deeper than SQLite's JSON limit (1000) and numbers a float64 can't hold are
+refused. What is stored is that decoded value written again in the store's
+own form (sorted keys), which is what the scanner read: a key repeated in
+the file keeps only its last value. A native export goes through unchanged.
+Blank lines are skipped. IDs, revisions, events, timestamps, statuses and
+assignees are kept, so event IDs and claims read as before, a run that
+claimed once can't claim again, and search finds the same titles,
+descriptions and notes.
+
+Labels, actors, assignees and claims are taken as written, the approval
+label included: import is the operator's command, and a file that says a
+ticket is approved is the operator's say-so. `import` prints how many
+imported tickets are approved and ready, which `serve` may start on when it
+starts. Treat a committed export like code: review what changes in it.
+
+**Export to a file.** `-o` writes a temporary file beside the target and
+renames it over the target only once the export is complete. A file that is
+replaced keeps its mode; a new one is 0666 less the umask, like any new
+file. A symbolic link given to `-o` is replaced by the file, not followed.
+`-o` refuses the store itself (`os.SameFile`) and any path in `state_dir`,
+where it could replace `tickets.db` or `mola.db`. With no `tickets.db`
+there is nothing to export, and the file is left as it was.
 
 **Restoring an older export.** `mola.db` remembers which `<id>@<revision>`
 each flow handled. Restore an export older than the `tickets.db` it replaces
@@ -829,21 +878,43 @@ store.
 **Choices the design left open**, taken the simplest way:
 
 - A Beads status other than `open`, `in_progress`, `blocked`, `deferred` or
-  `closed` stops the import, naming it; there is no `-default-status`.
-  `deferred` keeps its `defer_until`, so it reads "deferred until".
+  `closed` stops the import, naming it and saying how to change it
+  (`bd update <id> --status open`); there is no `-default-status`.
+- `deferred` with a `defer_until` becomes `open` with that `defer_until`,
+  which is what `mola ticket defer -until` writes: Beads wakes it at the
+  date, and so does the store. `deferred` without a date stays `deferred`
+  until `mola ticket reopen`.
+- `in_progress` with no assignee, which Beads allows, becomes `deferred`: a
+  native ticket in progress always has one, and Beads doesn't offer it as
+  ready either. `reopen` sends it round.
+- `open`, `blocked` or `deferred` with an assignee, which Beads also allows,
+  keeps the assignee; such a ticket waits until the operator's `release`
+  clears it, and the import lists them.
 - `-default-type` takes any native type, not only `task`.
-- Events per ticket, in order: `create` at `created_at` by `created_by`
-  (`operator` when empty), whose data also holds `status`, `assignee`,
-  `defer_until`, `closed_at` and `"imported_from": "beads"`; `design`, as a
-  note `Design:\n…`; each comment, at its time, by its author; `notes`, at
-  `updated_at`; and a close reason other than bd's default, as `Closed: …`.
-  Design text and close reasons aren't named in the design, but dropping
-  them would lose text. Notes with no recorded author are by `beads`.
+- Events per ticket: `create` at `created_at` by `created_by` (`operator`
+  when empty; priority 2 when Beads gives none), whose data also holds
+  `status`, `assignee`, `defer_until`, `closed_at` and `"imported_from":
+  "beads"`; then, in time order, `design` at `created_at`, as a note
+  `Design:\n…`; each comment, at its time, by its author; `notes`, at
+  `updated_at`; and a close reason other than bd's default, at `closed_at`,
+  as `Closed: …`. Design text and close reasons aren't named in the design,
+  but dropping them would lose text. Notes with no recorded author are by
+  `beads`.
 - No `claim` event is invented for an imported claim. The assignee is kept,
-  so the claim's run can still note and release its ticket, but that run
-  could claim once more; it is already running, so this doesn't arise.
+  so the claim's run can still note and release its ticket, and `claim`
+  refuses a run that is the assignee of a ticket in progress, so it can't
+  claim a second one.
 - Times are converted to UTC and cut to the second. A closed ticket without
-  `closed_at` uses `updated_at`; an open one drops it.
+  `closed_at` uses `updated_at`; an open one drops it. An `updated_at`
+  before `created_at` (a clock that went back) becomes `created_at`.
+- A dependency on a ticket that isn't in `bd export` is dropped and listed
+  with its Beads kind, target and how many tickets had it, rather than
+  stopping the move: `bd dep remove` would be the only other way on, and
+  Beads is left as it was. A ticket that waited only for such a target no
+  longer waits.
+- Every ticket that can't be mapped or checked is reported at once, by ID
+  and Beads field; line numbers, which number a `bd export` the operator
+  never saw, are left out.
 - Two Beads dependencies that map to the same link (`related` and `tracks`
   to one ticket) become one link; the summary counts links stored.
 - Fields with nothing to keep them in (`external_ref`, `due_at`, …) are
@@ -927,6 +998,10 @@ Agreed with the owner on 2026-12-18:
   `waits_for`, `parent-child` becomes `parent`, `discovered-from` becomes `discovered_from`, other dependency
   types become `related`, and an unknown ticket type stops the import unless
   `-default-type task` is given.
+  - Amended in the phase 6 review: `conditional-blocks` becomes `waits_for`,
+    not `related`. Beads holds such a ticket back until the other closes, so
+    `related` would let it run where Beads didn't; it is the one other kind
+    for which the mapping changes what runs.
 - The default ID prefix is `t`.
 - The new package is `internal/ticketdb`, not `internal/tickets`.
 - No limit on how many tickets a run files. New tickets can't start work
