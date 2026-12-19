@@ -62,7 +62,7 @@ type dashboard struct {
 	eng                     *engine.Engine
 	sites                   []*site
 	board                   *board
-	boardLoading            bool
+	reads, slowReads        int // readings of tickets under way; slow ones ask Beads
 	screen                  snapshot
 	tab, pos, width, height int
 	selected, back          string // row keys: current, and to return to
@@ -89,7 +89,7 @@ func cmdUI(ctx context.Context, e *engine.Engine, temp bool, args []string) erro
 			}
 		}
 	}()
-	m := dashboard{ctx: ctx, eng: e, sites: sites, width: 90, height: 24, loading: true, boardLoading: true}
+	m := dashboard{ctx: ctx, eng: e, sites: sites, width: 90, height: 24, loading: true, reads: 1, slowReads: 1}
 	_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithoutSignalHandler()).Run()
 	if ctx.Err() != nil {
 		return nil
@@ -97,7 +97,7 @@ func cmdUI(ctx context.Context, e *engine.Engine, temp bool, args []string) erro
 	return err
 }
 
-func (m dashboard) Init() tea.Cmd { return tea.Batch(m.read(), m.readBoard(nil)) }
+func (m dashboard) Init() tea.Cmd { return tea.Batch(m.read(), m.readBoard(nil, true)) }
 
 func (m dashboard) read() tea.Cmd {
 	return func() tea.Msg {
@@ -106,8 +106,12 @@ func (m dashboard) read() tea.Cmd {
 		return s
 	}
 }
-func (m dashboard) readBoard(prev *board) tea.Cmd {
-	return func() tea.Msg { return loadBoard(m.ctx, m.sites, prev) }
+func (m dashboard) readBoard(prev *board, slow bool) tea.Cmd {
+	return func() tea.Msg {
+		b := loadBoard(m.ctx, m.sites, prev)
+		b.slow = slow
+		return b
+	}
 }
 
 // project names the project that the single-project screens show.
@@ -174,15 +178,49 @@ func (m *dashboard) show() tea.Cmd {
 	return m.load()
 }
 
-// loadTickets reads tickets again, at most once at a time. With prev, Beads
-// projects read recently keep that reading.
+// loadTickets reads tickets again unless a reading is under way. With prev,
+// Beads projects read recently keep that reading.
 func (m *dashboard) loadTickets(prev *board) tea.Cmd {
-	if m.boardLoading {
+	if m.reads > 0 {
 		return nil
 	}
-	m.boardLoading = true
-	return m.readBoard(prev)
+	return m.startReading(prev)
 }
+
+// startReading reads tickets whatever else is under way; readings merge.
+func (m *dashboard) startReading(prev *board) tea.Cmd {
+	slow := prev.slowWith()
+	m.reads++
+	if slow {
+		m.slowReads++
+	}
+	return m.readBoard(prev, slow)
+}
+
+// wrap fits lines to the screen for the text view.
+func (m dashboard) wrap(lines []string) []string {
+	return strings.Split(ansi.Wrap(displayLines(lines), max(20, m.width-2), ""), "\n")
+}
+
+// page is how many rows or lines of text fit on screen.
+func (m dashboard) page() int { return max(1, m.height-7) }
+
+// textEnd reports whether the last line of the text is on screen.
+func (m dashboard) textEnd() bool { return m.offset+m.page() >= len(m.text) }
+
+// scroll moves the text view for an arrow key and reports whether it was one.
+func (m *dashboard) scroll(key string) bool {
+	switch key {
+	case "j", "down":
+		m.offset = min(len(m.text)-1, m.offset+1)
+	case "k", "up":
+		m.offset = max(0, m.offset-1)
+	default:
+		return false
+	}
+	return true
+}
+
 func (m *dashboard) selectRow(pos int) {
 	m.pos = max(0, min(len(m.screen.rows)-1, pos))
 	if len(m.screen.rows) > 0 {
@@ -203,11 +241,11 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.Batch(cmd, m.loadTickets(m.board))
 		}
 	case *board:
-		m.boardLoading = false
-		// After a change, an older reading can arrive last.
-		if m.board == nil || v.started.After(m.board.started) {
-			m.board = v
+		m.reads = max(0, m.reads-1)
+		if v.slow {
+			m.slowReads = max(0, m.slowReads-1)
 		}
+		m.board = m.board.merge(v)
 		if m.follow() {
 			cmd = m.load()
 		}
@@ -230,9 +268,12 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		m.message = v.message
 		if v.tickets {
-			// A read already under way may predate the change.
-			m.boardLoading = false
-			cmd = m.loadTickets(nil)
+			// Read now: a reading under way may predate the change. Native
+			// projects come back at once, without waiting for bd.
+			cmd = m.startReading(nil)
+			if m.board != nil && !m.board.slowWith() {
+				cmd = tea.Batch(m.startReading(m.board), cmd)
+			}
 		}
 	case tea.KeyPressMsg:
 		key := v.String()
@@ -241,7 +282,13 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.confirm != nil {
 			a := *m.confirm
+			if a.list != nil && (m.scroll(key) || key == "y" && !m.textEnd()) {
+				break // y waits until every listed line has been on screen
+			}
 			m.confirm = nil
+			if a.list != nil {
+				m.text = nil
+			}
 			if key == "y" {
 				m.busy = true
 				m.message = "Working: " + a.verb
@@ -256,13 +303,8 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if m.text != nil {
-			switch key {
-			case "esc", "d", "enter":
+			if !m.scroll(key) && (key == "esc" || key == "d" || key == "enter") {
 				m.text = nil
-			case "j", "down":
-				m.offset = min(len(m.text)-1, m.offset+1)
-			case "k", "up":
-				m.offset = max(0, m.offset-1)
 			}
 			break
 		}
@@ -273,6 +315,10 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.busy {
 			if i := slices.IndexFunc(row.actions, func(a action) bool { return a.key == key }); i >= 0 {
 				m.confirm = &row.actions[i]
+				if l := m.confirm.list; l != nil {
+					m.title, m.offset = m.confirm.verb, 0
+					m.text = m.wrap(l)
+				}
 				break
 			}
 		}
@@ -308,7 +354,7 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch {
 			case key == "enter" && row.text != nil:
 				m.title, m.offset = row.title, 0
-				m.text = strings.Split(ansi.Wrap(displayLines(row.text), max(20, m.width-2), ""), "\n")
+				m.text = m.wrap(row.text)
 			case key == "enter" && row.tab != 0:
 				m.tab = row.tab
 				cmd = m.show()
@@ -372,17 +418,18 @@ func (m dashboard) View() tea.View {
 		where = " " + displayName(name)
 	} else if m.tab <= tabWork && m.run == "" {
 		where = " all projects · tickets "
-		if m.boardLoading {
+		// Native projects are read on each tick; only Beads is worth waiting for.
+		if m.slowReads > 0 {
 			where += "refreshing…"
 		} else if m.board != nil {
-			where += "read " + m.board.at.Local().Format(time.TimeOnly)
+			where += "read " + m.board.oldest().Local().Format(time.TimeOnly)
 		}
 	}
 	if m.run != "" {
 		where += "  " + displayName(m.run)
 	}
 	add(muted.Render(where))
-	page := max(1, m.height-7)
+	page := m.page()
 	detail := ""
 	footer := " ↑↓ select   ←→ tabs   q quit"
 	if m.run != "" {
@@ -437,6 +484,11 @@ func (m dashboard) View() tea.View {
 			detail, hint = ask[0], strings.Join(ask[1:], " ")
 		}
 		footer = " y yes   any other key cancels"
+		if m.confirm.list != nil && !m.textEnd() {
+			footer = " ↓ read the rest, then y   esc cancels"
+		} else if m.confirm.list != nil {
+			footer = " ↑↓ scroll   y yes   esc cancels"
+		}
 	}
 	add(muted.Render(" " + detail))
 	add(accent.Render(" " + displayName(hint)))

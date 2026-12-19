@@ -36,7 +36,7 @@ func newConsole(t *testing.T) *console {
 	// The stub logs writes and serves reads from issues.json.
 	c.write("bin/bd", `#!/bin/sh
 case "$1" in
-  list|ready) cat issues.json;;
+  list|ready) echo "$1" >> reads; cat issues.json;;
   show) jq --arg id "$3" 'map(select(.id==$id))' issues.json;;
   *) printf '%s|' "$@" >> writes; echo >> writes;;
 esac
@@ -82,8 +82,11 @@ func (c *console) write(name, body string) {
 	c.check(os.WriteFile(path, []byte(body), 0o700))
 }
 
-func (c *console) writes(project string) string {
-	b, err := os.ReadFile(filepath.Join(c.root, project, "writes"))
+func (c *console) writes(project string) string { return c.read(project + "/writes") }
+
+// read is a file the stub wrote, or "" before it has.
+func (c *console) read(name string) string {
+	b, err := os.ReadFile(filepath.Join(c.root, name))
 	if !os.IsNotExist(err) {
 		c.check(err)
 	}
@@ -347,5 +350,13 @@ func TestConfirmationFitsNarrowTerminal(t *testing.T) {
 	}
 	if n := len(strings.Split(c.text(), "\n")); n != 14 {
 		t.Fatal("height", n)
+	}
+	// The longest ticket question, with a run's filed tickets left open.
+	c.press("esc")
+	long = "Release mo-abcd? If still approved, it will run again." + filedStayOpen(12)
+	c.m.screen.rows[0].actions[0].ask = long
+	c.press("r")
+	if got := strings.Join(strings.Fields(c.text()), " "); !strings.Contains(got, long) {
+		t.Fatal(got)
 	}
 }

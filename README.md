@@ -57,7 +57,7 @@ The footer lists the decisions available for the selected row. **Each one asks f
 |---|---|
 | `a` approve, `h` hold | Add or remove a ticket's approval label. Approving fails if the ticket was edited after you read it |
 | `c` complete, `r` release | Close a ticket after checking its finished run, or give it back to run again |
-| `f` close filed | Close the open tickets that run created, as listed in the question. Native tickets only |
+| `f` close filed | List the open tickets that run created, one per line with its title, and close exactly those. `y` works once the whole list has been on screen. Native tickets only |
 | `r` retry, `a` ack | Same as `mola inbox retry` and `ack` |
 | `m` mark failed | Same as `mola reconcile`, for stale manual runs |
 | `p` promote | Same verification and promotion as `mola promote`. Verification runs trusted project commands |
@@ -272,7 +272,7 @@ Claims expire after 60 s without renewal. Polling automatically retries unstarte
 
 ### Routing tickets
 
-Plan work as [Beads](https://github.com/steveyegge/beads) tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Requires `bd` 1.4.0 or newer. A project with routes must name its ticket source: `beads`, or `native` for tickets kept by `mola ticket` (see [docs/ticket-store.md](docs/ticket-store.md)).
+Plan work as [Beads](https://github.com/steveyegge/beads) tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Requires `bd` 1.4.0 or newer. A project with routes must name its ticket source: `beads`, or `native` for tickets kept by `mola ticket` (see [docs/ticket-store.md](docs/ticket-store.md)). Routes read Beads before this setting existed, so a project upgrading from then sets `tickets: {source: beads}` to keep working as it did.
 
 ```yaml
 tickets: {source: beads, approve_label: approved}   # source is required with routes

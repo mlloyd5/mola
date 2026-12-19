@@ -119,3 +119,105 @@ func TestApprovalLosesRaceWithLabel(t *testing.T) {
 		t.Fatal("approved anyway:", got.Labels)
 	}
 }
+
+// titles reads the open tickets' titles through src.
+func titles(t *testing.T, src ticket.Source) []string {
+	t.Helper()
+	ts, err := src.List(t.Context(), StatusOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, tk := range ts {
+		out = append(out, tk.Title)
+	}
+	return out
+}
+
+// The native source keeps one handle across reads, and Close closes it: serve
+// holds the source for its lifetime, so a handle per call would leak.
+func TestSourceForNativeKeepsOneHandle(t *testing.T) {
+	p := loadProject(t, "tickets: {source: native}\n")
+	s, err := Open(Path(p), OptionsFor(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustCreate(t, s, Operator, New{Title: "a"})
+	s.Close()
+	src, err := SourceFor(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := src.(*lazy)
+	titles(t, src)
+	kept := l.src
+	titles(t, src)
+	if kept == nil || l.src != kept {
+		t.Fatal("the second read opened another handle")
+	}
+	if err := src.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kept.List(t.Context(), StatusOpen); err == nil {
+		t.Fatal("Close left the handle open")
+	}
+	if _, err := src.List(t.Context(), StatusOpen); !errors.Is(err, errClosed) {
+		t.Fatal("read after Close:", err)
+	}
+}
+
+// A tickets.db deleted or replaced under a running serve is noticed: the
+// source reads the new file, not the unlinked one it had open.
+func TestSourceForNativeFollowsReplacedFile(t *testing.T) {
+	ctx := t.Context()
+	p := loadProject(t, "tickets: {source: native}\n")
+	create := func(title string) Ticket {
+		s, err := Open(Path(p), OptionsFor(p))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		return mustCreate(t, s, Operator, New{Title: title})
+	}
+	remove := func() {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			if err := os.Remove(Path(p) + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+	}
+	create("old")
+	src, err := SourceFor(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if got := titles(t, src); !slices.Equal(got, []string{"old"}) {
+		t.Fatal("before:", got)
+	}
+	remove()
+	if got := titles(t, src); got != nil {
+		t.Fatal("deleted file still read:", got)
+	}
+	create("new")
+	if got := titles(t, src); !slices.Equal(got, []string{"new"}) {
+		t.Fatal("replaced file not read:", got)
+	}
+	// Replaced while open, with no read in between.
+	remove()
+	n := create("newer")
+	if got := titles(t, src); !slices.Equal(got, []string{"newer"}) {
+		t.Fatal("replaced file not read:", got)
+	}
+	if err := src.AddLabel(ctx, n.ID, "approved", ticket.Guard{Revision: "1"}); err != nil {
+		t.Fatal("write into the current file:", err)
+	}
+	s, err := Open(Path(p), OptionsFor(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got, _ := s.Get(ctx, n.ID); !slices.Contains(got.Labels, "approved") {
+		t.Fatal("the label went to the old file:", got)
+	}
+}
