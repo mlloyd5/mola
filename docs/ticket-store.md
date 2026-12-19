@@ -83,10 +83,11 @@ confused with `MOLA_PROJECTS`, the path of `projects.yaml`.)
 (The first sketch set `MOLA_TICKETS` to the database path; see open
 questions.)
 
-Optional: `mola ticket export` writes deterministic JSONL (one ticket per
-line, sorted by ID, events included) for committing or review. Mola writes the
-file and never runs Git on it. Git is a view, never the source of truth. The
-file belongs outside `state_dir`, which Git normally ignores.
+Optional (phase 6, not built): `mola ticket export` will write deterministic
+JSONL (one ticket per line, sorted by ID, events included) for committing or
+review. Mola will write the file and never run Git on it. Git is a view,
+never the source of truth. The file belongs outside `state_dir`, which Git
+normally ignores.
 
 ## Schema
 
@@ -486,7 +487,7 @@ and changes nothing another writer read, so it takes no guard.
 | `release <id>` | operator; claim owner | |
 | `close <id> [-force] [-note text]` | operator | |
 | `close -filed-by <run-id> [-note text] [-yes]` | operator | Lists every open or deferred ticket that run created and that no one has claimed, asks unless `-yes`, then closes exactly the tickets listed (`ticketdb.CloseFiled`): each close is guarded by the revision shown and an empty assignee. Tickets claimed or edited since the list, or with open children, are skipped and listed with the reason; skips don't fail the command. Tickets the run filed after the list stay open, and the command says how many. The question goes to stderr; without a terminal on stdin (`/dev/null` counts as none) it refuses and says to pass `-yes`. A run is refused before anything is listed. The run ID may be given as `mola:<run-id>`, as `show` prints it; an empty one is refused, since it would mean the operator. |
-| `export`, `import` | operator | JSONL; `import -from-beads` for migration. |
+| `export`, `import` (phase 6, not built) | operator | JSONL; `import -from-beads` for migration. |
 
 Conventions:
 
@@ -535,17 +536,19 @@ Conventions:
   Each part has its own byte cap and truncation mark (description 1600,
   acceptance 600, each note 500, titles 200 or 80), so a long description
   can't push the notes out; together they keep the output under 8 KB, and a
-  whole-output cap only backs that up. Ticket text (description, acceptance,
-  notes) is indented, so it can't start a line that reads as a heading or a
-  note of its own; the header says indented lines are data. `-json` has the
-  same note and related counts, every blocker and parent, and no byte caps.
+  whole-output cap only backs that up. Titles and labels are quoted (`%q`),
+  and the rest of the ticket text (description, acceptance, notes) is
+  indented, so none of it can start a line that reads as a heading or a note
+  of its own, or pass as Mola's; the header says both are data. `-json` has
+  the same note and related counts, every blocker and parent, and no byte
+  caps.
 - `ticket` is dispatched before `openState`, like `route`, so it never opens
   or creates `mola.db`. `main` exits 13 when the error is `ticket.ErrChanged`.
   It checks after redaction: the wrapper that replaces a message holding a
   secret still reports `ErrChanged`.
-- In a project whose source is Beads, only `import -from-beads` works. The
-  other commands fail and say to use `bd`, so nothing is written to a store
-  that routing doesn't read.
+- In a project whose source is Beads, every command but `help` is refused
+  and says to use `bd`, so nothing is written to a store that routing
+  doesn't read. `import -from-beads` will be the exception (phase 6).
 
 `examples/tickets` is the Beads example with `scripts/beads.sh` replaced by
 two `mola ticket` calls, claim and note. Its `resolve` flow has no native
@@ -724,10 +727,12 @@ Tests that show nothing changed:
 - The skill stays at `docs/skills/mola-tickets/SKILL.md`, next to this
   design, rather than in a harness's own directory such as
   `.claude/skills/`: Mola runs several harnesses, and each looks in its own
-  place. `README.md` says to copy the directory there, and the example flows'
-  prompts point at it. Every command in it was run against a scratch
-  project, as the operator and as a run (`MOLA_RUN_ID`, `MOLA_EVENT_FILE` and
-  `MOLA_PROJECT` set, from another directory, through `$MOLA_BIN`).
+  place. `README.md` says to copy the directory there (and commit it, since
+  worktree steps see only tracked files), and the example flows' prompts name
+  the skill rather than a path, which a copied project wouldn't have. Every
+  command in it was run against a scratch project, as the operator and as a
+  run (`MOLA_RUN_ID`, `MOLA_EVENT_FILE` and `MOLA_PROJECT` set, from another
+  directory, through `$MOLA_BIN`).
 - `examples/tickets` uses neither `bd` nor `jq`. `claim` takes the ticket from
   the event file; `note` has no such form, so the note step passes the ID as
   `{{ quote .Event.issue }}`. The ID is one the store generated, and `quote`
@@ -737,7 +742,11 @@ Tests that show nothing changed:
   project's.
 - `TestTicketsExample` in `cmd/mola` covers the test listed for phase 5. The
   flows' `"$MOLA_BIN"` is the test binary, which runs `main` when
-  `MOLA_TEST_MAIN=1`.
+  `MOLA_TEST_MAIN=1`. It copies only `mola.yaml` and `flows/`, so a `.mola/`
+  left by the quick start doesn't leak in, and runs with a `PATH` holding
+  only `sh`. It also pins what the README says of the example: event fields
+  reach a shell only through `quote`, a ticket runs at most three times, and
+  a priority 3 task is unrouted.
 
 ### Tests for later phases
 

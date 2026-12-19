@@ -233,7 +233,7 @@ Claims expire after 60 s without renewal. Polling automatically retries unstarte
 
 ### Routing tickets
 
-Plan work as tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Tickets live in the state directory (`.mola/tickets.db`), kept by `mola ticket` with no other program. A project with routes must name its ticket source: `native`, or `beads` for the [Beads adapter](#beads-adapter). Routes read Beads before this setting existed, so a project upgrading from then sets `tickets: {source: beads}` to keep working as it did. The design is in [docs/ticket-store.md](docs/ticket-store.md).
+Plan work as tickets, approve the ones you want done, and let rules in `mola.yaml` pick the flow. Tickets live in the state directory (`.mola/tickets.db`), kept by `mola ticket` with no other program. A project with routes or a `.beads/` directory must name its ticket source: `native`, or `beads` for the [Beads adapter](#beads-adapter). Routes read Beads before this setting existed, so a project upgrading from then sets `tickets: {source: beads}` to keep working as it did. The design is in [docs/ticket-store.md](docs/ticket-store.md).
 
 ```yaml
 tickets: {source: native, approve_label: approved}   # source is required with routes
@@ -298,7 +298,7 @@ bug=$(../../mola ticket new "Crash on empty input" -type bug -p 1)
 
 From a terminal, `mola ticket release <id>` gives a ticket back to run again, up to three runs per ticket and flow, and `mola ticket close <id>` closes it. Remove the label to hold it. `mola ticket help` lists every command; `-json` works on every read. A run can't close a ticket or release another run's, so there is no `resolve` flow.
 
-Agents that work on tickets should load the skill in [docs/skills/mola-tickets/SKILL.md](docs/skills/mola-tickets/SKILL.md): copy the `mola-tickets` directory into your harness's skills directory (for Claude Code, `.claude/skills/`). It covers reading `mola ticket context`, noting what was learned, filing work found along the way and what a run may not do.
+Agents that work on tickets should load the skill in [docs/skills/mola-tickets/SKILL.md](docs/skills/mola-tickets/SKILL.md): copy the `mola-tickets` directory into your harness's skills directory (for Claude Code, `.claude/skills/`) and commit it, since steps that run in a workspace get a `git worktree` checkout with only tracked files; or install it per user (`~/.claude/skills/`). It covers reading `mola ticket context`, noting what was learned, filing work found along the way and what a run may not do.
 
 ### Beads adapter
 
