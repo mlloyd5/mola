@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sync"
 
@@ -35,21 +36,48 @@ func SourceFor(p *config.Project) (ticket.Source, error) {
 }
 
 // lazy opens the store on first use once the file exists, so a long-running
-// serve sees the first ticket created after it started.
+// serve sees the first ticket created after it started. It keeps one handle
+// but checks the path on each use, so a tickets.db that was deleted or
+// replaced (a restore, rm -rf .mola) is read afresh rather than through the
+// unlinked file.
 type lazy struct {
 	path string
 	o    Options
 
-	mu  sync.Mutex
-	src ticket.Source // nil until the file exists
+	mu     sync.Mutex
+	src    ticket.Source // nil until the file exists
+	file   os.FileInfo   // what path was when src was opened
+	closed bool
 }
+
+// errClosed is what a call after Close finds.
+var errClosed = errors.New("ticket source is closed")
 
 // open returns the store's source, or nil while there is no file.
 func (l *lazy) open() (ticket.Source, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.closed {
+		return nil, errClosed
+	}
+	// Stat before opening: if the file is replaced in between, the next call
+	// sees a different file and opens again, rather than keeping the new
+	// identity with the old handle. The open handle keeps the old inode from
+	// being reused, so SameFile can't mistake a new file for it. A call still
+	// using the old handle when it closes fails once, as any read can.
+	fi, err := os.Stat(l.path)
 	if l.src != nil {
-		return l.src, nil
+		if err == nil && os.SameFile(fi, l.file) {
+			return l.src, nil
+		}
+		l.src.Close()
+		l.src, l.file = nil, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	s, err := OpenExisting(l.path, l.o)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -58,7 +86,7 @@ func (l *lazy) open() (ticket.Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.src = s.Source()
+	l.src, l.file = s.Source(), fi
 	return l.src, nil
 }
 
@@ -130,8 +158,11 @@ func (*lazy) GuardsLabels() bool { return true }
 func (l *lazy) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.closed = true
 	if l.src == nil {
 		return nil
 	}
-	return l.src.Close()
+	src := l.src
+	l.src = nil
+	return src.Close()
 }

@@ -105,7 +105,7 @@ func TestTicketSource(t *testing.T) {
 		beads bool // the project has a .beads directory
 		want  string
 	}{
-		{routes, false, "tickets.source is required with routes"},
+		{routes, false, "mola.yaml: tickets.source is required with routes. Routes read Beads (bd) until now: set tickets: {source: beads} to keep that"},
 		{routes, true, "tickets.source is required with routes"},
 		{"tickets: {source: dolt}\n" + routes, false, `unknown tickets.source "dolt"`},
 		{"tickets: {source: Native}\n", false, "unknown tickets.source"},
@@ -145,6 +145,15 @@ func TestTicketSource(t *testing.T) {
 		if err != nil || p.Tickets.Source != c.want {
 			t.Errorf("%q beads=%v: want %s, got %v", c.yaml, c.beads, c.want, err)
 		}
+	}
+	// A repository that uses Beads without Mola has no mola.yaml to fix, and
+	// commands such as route -all load the current directory.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := Load(dir); err != nil || p.Tickets.Source != SourceNative {
+		t.Errorf(".beads/ without mola.yaml: want native, got %v", err)
 	}
 }
 

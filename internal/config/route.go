@@ -36,8 +36,10 @@ const (
 )
 
 // checkSource refuses a missing source wherever guessing could switch a
-// project's tickets: routing reads them, or Beads is already in use.
-func (t *Tickets) checkSource(dir string, routed bool) error {
+// project's tickets: routing reads them, or Beads is already in use. The
+// .beads/ check needs a mola.yaml, since a repository that uses Beads
+// without Mola has no setting to fix.
+func (t *Tickets) checkSource(dir string, routed, hasFile bool) error {
 	switch t.Source {
 	case SourceNative, SourceBeads:
 		return nil
@@ -46,10 +48,12 @@ func (t *Tickets) checkSource(dir string, routed bool) error {
 		return fmt.Errorf("unknown tickets.source %q (want native or beads)", t.Source)
 	}
 	if routed {
-		return errors.New("tickets.source is required with routes: native (mola ticket) or beads (bd)")
+		// Before tickets.source, routes always read Beads, so an upgraded
+		// project needs to hear what keeps that.
+		return errors.New("mola.yaml: tickets.source is required with routes. Routes read Beads (bd) until now: set tickets: {source: beads} to keep that, or {source: native} to use mola ticket")
 	}
-	if fi, err := os.Stat(filepath.Join(dir, ".beads")); err == nil && fi.IsDir() {
-		return errors.New("this project has .beads/ but no tickets.source; set tickets.source: beads to keep using bd, or native for mola ticket")
+	if fi, err := os.Stat(filepath.Join(dir, ".beads")); hasFile && err == nil && fi.IsDir() {
+		return errors.New("mola.yaml: this project has .beads/ but no tickets.source; set tickets: {source: beads} to keep using bd, or {source: native} for mola ticket")
 	}
 	t.Source = SourceNative
 	return nil
