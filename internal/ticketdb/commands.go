@@ -1,0 +1,434 @@
+package ticketdb
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/ticket"
+)
+
+// A run may claim one ticket, note and release the ticket assigned to it,
+// create tickets, and link from its claimed ticket or tickets it created.
+// Everything else is the operator's. These rules prevent accidents; they are
+// not a security boundary.
+
+func operatorOnly(by Actor, what string) error {
+	if by.Run != "" {
+		return fmt.Errorf("a run can't %s tickets; the operator does that", what)
+	}
+	return nil
+}
+
+// holds reports whether t is the ticket claimed by the run by.
+func holds(by Actor, t *Ticket) bool {
+	return t.Status == StatusInProgress && t.Assignee == by.String()
+}
+
+var types = []string{"bug", "feature", "task", "chore", "epic"}
+
+func checkFields(t Ticket) error {
+	if t.Title == "" {
+		return errors.New("a ticket needs a title")
+	}
+	if !slices.Contains(types, t.Type) {
+		return fmt.Errorf("unknown ticket type %q (want one of %v)", t.Type, types)
+	}
+	if t.Priority < 0 || t.Priority > 4 {
+		return fmt.Errorf("priority %d is outside 0 to 4", t.Priority)
+	}
+	return nil
+}
+
+// New is a ticket to create.
+type New struct {
+	Title, Description, Acceptance string
+	Type                           string // default "task"
+	Priority                       *int   // default 2
+	Labels                         []string
+	Links                          []Link // the new ticket's own links
+}
+
+// Create stores a new ticket. A run's ticket can't carry the approval label,
+// and without a discovered_from link it gets one to the run's claimed ticket.
+func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
+	t := Ticket{Title: n.Title, Description: n.Description, Acceptance: n.Acceptance, Type: n.Type, Priority: 2}
+	if t.Type == "" {
+		t.Type = "task"
+	}
+	if n.Priority != nil {
+		t.Priority = *n.Priority
+	}
+	if err := checkFields(t); err != nil {
+		return Ticket{}, err
+	}
+	t.Labels, t.Links = []string{}, []Link{}
+	for _, l := range n.Labels {
+		if l == "" {
+			return Ticket{}, errors.New("a label can't be empty")
+		}
+		if by.Run != "" && l == s.approveLabel {
+			return Ticket{}, fmt.Errorf("a run can't approve tickets; the operator adds %q", l)
+		}
+		if !slices.Contains(t.Labels, l) {
+			t.Labels = append(t.Labels, l)
+		}
+	}
+	for _, l := range n.Links {
+		if err := s.checkLinkKind(by, l.Kind); err != nil {
+			return Ticket{}, err
+		}
+		if !slices.Contains(t.Links, l) {
+			t.Links = append(t.Links, l)
+		}
+	}
+	if err := s.scan(append([]string{t.Title, t.Description, t.Acceptance}, t.Labels...)...); err != nil {
+		return Ticket{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Ticket{}, busy(err)
+	}
+	defer tx.Rollback()
+	if by.Run != "" && !slices.ContainsFunc(t.Links, func(l Link) bool { return l.Kind == DiscoveredFrom }) {
+		var from string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM tickets WHERE status = 'in_progress' AND assignee = ? ORDER BY id LIMIT 1`, by.String()).Scan(&from)
+		if err == nil {
+			t.Links = append(t.Links, Link{DiscoveredFrom, from})
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return Ticket{}, err
+		}
+	}
+	for _, l := range t.Links {
+		if err := exists(ctx, tx, l.Other); err != nil {
+			return Ticket{}, err
+		}
+	}
+	if t, err = s.insert(ctx, tx, t, by); err != nil {
+		return Ticket{}, err
+	}
+	return t, tx.Commit()
+}
+
+func exists(ctx context.Context, q querier, id string) error {
+	var ok bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?)`, id).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("no ticket %s", id)
+	}
+	return nil
+}
+
+// Claim assigns a ready ticket at revision rev to the run by. Someone else's
+// claim, an edit or a blocker reopening since rev returns ticket.ErrChanged.
+// A run claims at most one ticket.
+func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, error) {
+	if by.Run == "" {
+		return Ticket{}, errors.New("only a run claims tickets (MOLA_RUN_ID is not set)")
+	}
+	if rev == "" {
+		return Ticket{}, errors.New("a claim needs the revision the run was started for")
+	}
+	return s.change(ctx, id, ticket.Guard{Revision: rev}, by, "claim", []string{by.String()}, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
+		var claimed, ready bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ticket_events WHERE actor = ? AND kind = 'claim'),
+			EXISTS(SELECT 1 FROM ready_tickets WHERE id = ?)`, by.String(), id).Scan(&claimed, &ready)
+		if err != nil {
+			return nil, err
+		}
+		if claimed {
+			return nil, fmt.Errorf("run %s has already claimed a ticket", by.Run)
+		}
+		if !ready {
+			return nil, ticket.ErrChanged
+		}
+		t.Status, t.Assignee = StatusInProgress, by.String()
+		return map[string]any{"owner": t.Assignee}, nil
+	})
+}
+
+// Release returns a ticket in progress to the queue. A run may release only
+// its own.
+func (s *Store) Release(ctx context.Context, by Actor, id string, g ticket.Guard) (Ticket, error) {
+	return s.change(ctx, id, g, by, "release", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+		if t.Status != StatusInProgress {
+			return nil, fmt.Errorf("%s is %s, not in progress", id, t.Status)
+		}
+		if by.Run != "" && !holds(by, t) {
+			return nil, fmt.Errorf("run %s can only release its own ticket", by.Run)
+		}
+		from := t.Assignee
+		t.Status, t.Assignee = StatusOpen, ""
+		return map[string]any{"from": from}, nil
+	})
+}
+
+// Note appends text to the ticket's memory. A run may note only its own
+// ticket.
+func (s *Store) Note(ctx context.Context, by Actor, id, text string) (Ticket, error) {
+	if text == "" {
+		return Ticket{}, errors.New("a note can't be empty")
+	}
+	return s.change(ctx, id, ticket.Guard{}, by, "note", []string{text}, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+		if by.Run != "" && !holds(by, t) {
+			return nil, fmt.Errorf("run %s can only note the ticket it claimed", by.Run)
+		}
+		return map[string]any{"note": text}, nil
+	})
+}
+
+// CloseTicket closes a ticket, keeping its assignee. A ticket with open parent
+// children stays open unless forced.
+func (s *Store) CloseTicket(ctx context.Context, by Actor, id string, g ticket.Guard, force bool, note string) (Ticket, error) {
+	if err := operatorOnly(by, "close"); err != nil {
+		return Ticket{}, err
+	}
+	return s.change(ctx, id, g, by, "close", []string{note}, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
+		if t.Status == StatusClosed {
+			return nil, fmt.Errorf("%s is already closed", id)
+		}
+		if !force {
+			var open int
+			err := tx.QueryRowContext(ctx, `SELECT count(*) FROM ticket_links l JOIN tickets c ON c.id = l.ticket_id
+				WHERE l.other_id = ? AND l.kind = 'parent' AND c.status <> 'closed'`, id).Scan(&open)
+			if err != nil {
+				return nil, err
+			}
+			if open > 0 {
+				return nil, fmt.Errorf("%s has %d open child tickets; close them first or force it", id, open)
+			}
+		}
+		t.Status, t.ClosedAt = StatusClosed, t.UpdatedAt
+		return withNote(map[string]any{}, note), nil
+	})
+}
+
+func withNote(data map[string]any, note string) map[string]any {
+	if note != "" {
+		data["note"] = note
+	}
+	return data
+}
+
+// Reopen returns a closed or deferred ticket to the queue, unassigned.
+func (s *Store) Reopen(ctx context.Context, by Actor, id string, g ticket.Guard) (Ticket, error) {
+	if err := operatorOnly(by, "reopen"); err != nil {
+		return Ticket{}, err
+	}
+	return s.change(ctx, id, g, by, "reopen", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+		if t.Status != StatusClosed && t.Status != StatusDeferred {
+			return nil, fmt.Errorf("%s is %s, not closed or deferred", id, t.Status)
+		}
+		t.Status, t.Assignee, t.ClosedAt = StatusOpen, "", ""
+		return nil, nil
+	})
+}
+
+// Defer sets an open ticket aside. With until (RFC 3339) it stays open and
+// isn't ready before then; without, it is deferred until reopened.
+func (s *Store) Defer(ctx context.Context, by Actor, id string, g ticket.Guard, until string) (Ticket, error) {
+	if err := operatorOnly(by, "defer"); err != nil {
+		return Ticket{}, err
+	}
+	if until != "" {
+		at, err := time.Parse(time.RFC3339, until)
+		if err != nil {
+			return Ticket{}, fmt.Errorf("defer until: %w", err)
+		}
+		until = at.UTC().Format(layout)
+	}
+	return s.change(ctx, id, g, by, "defer", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+		if t.Status != StatusOpen {
+			return nil, fmt.Errorf("%s is %s, not open", id, t.Status)
+		}
+		if until == "" {
+			t.Status = StatusDeferred
+			return nil, nil
+		}
+		t.DeferUntil = until
+		return map[string]any{"until": until}, nil
+	})
+}
+
+// Edit is a change to a ticket's fields; nil leaves a field as it is.
+type Edit struct {
+	Title, Description, Acceptance, Type *string
+	Priority                             *int
+}
+
+// Edit changes the ticket's fields. An edit that changes nothing writes
+// nothing.
+func (s *Store) Edit(ctx context.Context, by Actor, id string, g ticket.Guard, e Edit) (Ticket, error) {
+	if err := operatorOnly(by, "edit"); err != nil {
+		return Ticket{}, err
+	}
+	var text []string
+	for _, p := range []*string{e.Title, e.Description, e.Acceptance} {
+		if p != nil {
+			text = append(text, *p)
+		}
+	}
+	return s.change(ctx, id, g, by, "edit", text, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+		data := map[string]any{}
+		set := func(name string, field *string, v *string) {
+			if v != nil && *v != *field {
+				*field, data[name] = *v, *v
+			}
+		}
+		set("title", &t.Title, e.Title)
+		set("description", &t.Description, e.Description)
+		set("acceptance", &t.Acceptance, e.Acceptance)
+		set("type", &t.Type, e.Type)
+		if e.Priority != nil && *e.Priority != t.Priority {
+			t.Priority, data["priority"] = *e.Priority, *e.Priority
+		}
+		if len(data) == 0 {
+			return nil, errNoop
+		}
+		return data, checkFields(*t)
+	})
+}
+
+// AddLabel labels a ticket. Labeling it again writes nothing.
+func (s *Store) AddLabel(ctx context.Context, by Actor, id, label string, g ticket.Guard) (Ticket, error) {
+	if err := operatorOnly(by, "label"); err != nil {
+		return Ticket{}, err
+	}
+	if label == "" {
+		return Ticket{}, errors.New("a label can't be empty")
+	}
+	return s.change(ctx, id, g, by, "label", []string{label}, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+		if slices.Contains(t.Labels, label) {
+			return nil, errNoop
+		}
+		t.Labels = append(t.Labels, label)
+		return map[string]any{"label": label}, nil
+	})
+}
+
+// RemoveLabel removes a label. Removing one that isn't there writes nothing.
+func (s *Store) RemoveLabel(ctx context.Context, by Actor, id, label string, g ticket.Guard) (Ticket, error) {
+	if err := operatorOnly(by, "unlabel"); err != nil {
+		return Ticket{}, err
+	}
+	return s.change(ctx, id, g, by, "unlabel", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+		i := slices.Index(t.Labels, label)
+		if i < 0 {
+			return nil, errNoop
+		}
+		t.Labels = slices.Delete(t.Labels, i, i+1)
+		return map[string]any{"label": label}, nil
+	})
+}
+
+var kinds = []string{WaitsFor, Parent, DiscoveredFrom, Related}
+
+func (s *Store) checkLinkKind(by Actor, kind string) error {
+	if !slices.Contains(kinds, kind) {
+		return fmt.Errorf("unknown link kind %q (want one of %v)", kind, kinds)
+	}
+	if by.Run != "" && kind == Parent {
+		return errors.New("a run can't add parent links")
+	}
+	return nil
+}
+
+// Link adds (id, other, kind). The link belongs to id: only id's revision
+// moves. A run may link only from its claimed ticket or one it created. A
+// waits_for link that would close a cycle is refused.
+func (s *Store) Link(ctx context.Context, by Actor, id, kind, other string, g ticket.Guard) (Ticket, error) {
+	if err := s.checkLinkKind(by, kind); err != nil {
+		return Ticket{}, err
+	}
+	if id == other {
+		return Ticket{}, errors.New("a ticket can't link to itself")
+	}
+	l := Link{kind, other}
+	return s.change(ctx, id, g, by, "link", nil, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
+		if by.Run != "" && !holds(by, t) && t.CreatedBy != by.String() {
+			return nil, fmt.Errorf("run %s can only link from its claimed ticket or tickets it created", by.Run)
+		}
+		if err := exists(ctx, tx, other); err != nil {
+			return nil, err
+		}
+		if slices.Contains(t.Links, l) {
+			return nil, errNoop
+		}
+		if kind == WaitsFor {
+			if err := noCycle(ctx, tx, id, other); err != nil {
+				return nil, err
+			}
+		}
+		t.Links = append(t.Links, l)
+		return map[string]any{"kind": kind, "other": other}, nil
+	})
+}
+
+// noCycle refuses "id waits for other" when id is already reachable from
+// other through waits_for links.
+func noCycle(ctx context.Context, tx *sql.Tx, id, other string) error {
+	var cycle bool
+	err := tx.QueryRowContext(ctx, `WITH RECURSIVE up(id) AS (
+		SELECT ?
+		UNION
+		SELECT l.other_id FROM ticket_links l JOIN up ON l.ticket_id = up.id
+		WHERE l.kind = 'waits_for')
+		SELECT EXISTS(SELECT 1 FROM up WHERE id = ?)`, other, id).Scan(&cycle)
+	if err != nil {
+		return err
+	}
+	if cycle {
+		return fmt.Errorf("%s already waits for %s, so %s can't wait for it", other, id, id)
+	}
+	return nil
+}
+
+// Unlink removes (id, other, kind). Removing a link that isn't there writes
+// nothing.
+func (s *Store) Unlink(ctx context.Context, by Actor, id, kind, other string, g ticket.Guard) (Ticket, error) {
+	if err := operatorOnly(by, "unlink"); err != nil {
+		return Ticket{}, err
+	}
+	l := Link{kind, other}
+	return s.change(ctx, id, g, by, "unlink", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+		i := slices.Index(t.Links, l)
+		if i < 0 {
+			return nil, errNoop
+		}
+		t.Links = slices.Delete(t.Links, i, i+1)
+		return map[string]any{"kind": kind, "other": other}, nil
+	})
+}
+
+// CloseFiledBy closes every ticket the run created that is still open or
+// deferred and unclaimed, each as its own change guarded by what FiledBy
+// read. A ticket claimed or edited in the meantime is left alone. It returns
+// the IDs it closed.
+func (s *Store) CloseFiledBy(ctx context.Context, by Actor, runID, note string) ([]string, error) {
+	if err := operatorOnly(by, "close"); err != nil {
+		return nil, err
+	}
+	filed, err := s.FiledBy(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	var closed []string
+	none := ""
+	for _, t := range filed {
+		g := ticket.Guard{Revision: fmt.Sprint(t.Revision), Assignee: &none}
+		_, err := s.CloseTicket(ctx, by, t.ID, g, false, note)
+		if errors.Is(err, ticket.ErrChanged) {
+			continue
+		}
+		if err != nil {
+			return closed, err
+		}
+		closed = append(closed, t.ID)
+	}
+	return closed, nil
+}
