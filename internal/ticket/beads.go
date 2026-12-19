@@ -96,9 +96,19 @@ func (Beads) GuardsLabels() bool { return false }
 
 func (Beads) Close() error { return nil }
 
+// Export returns bd export's output: one JSON object per ticket, with its
+// labels, dependencies and comments. It only reads Beads.
+func (b Beads) Export(ctx context.Context) (string, error) {
+	return b.runFor(ctx, 2*time.Minute, "export")
+}
+
 // Two calls must fit inside an inbox claim (see trigger.Tickets.Current).
 func (b Beads) run(ctx context.Context, args ...string) (string, error) {
-	r, err := proc.Run(ctx, proc.Cmd{Name: "bd", Args: args, Dir: b.Dir, Timeout: 20 * time.Second})
+	return b.runFor(ctx, 20*time.Second, args...)
+}
+
+func (b Beads) runFor(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
+	r, err := proc.Run(ctx, proc.Cmd{Name: "bd", Args: args, Dir: b.Dir, Timeout: timeout})
 	if err != nil {
 		return "", fmt.Errorf("bd %s: %w", args[0], err)
 	}

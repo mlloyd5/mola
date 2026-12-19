@@ -363,12 +363,13 @@ const columns = `t.id, t.title, t.description, t.acceptance, t.type, t.priority,
 	(SELECT json_group_array(json_object('kind', kind, 'other', other_id)) FROM
 		(SELECT kind, other_id FROM ticket_links WHERE ticket_id = t.id ORDER BY kind, other_id))`
 
-func scanTicket(row interface{ Scan(...any) error }) (Ticket, error) {
+// scanTicket reads the columns, then any extra ones the query added.
+func scanTicket(row interface{ Scan(...any) error }, extra ...any) (Ticket, error) {
 	var t Ticket
 	var labels, links string
-	err := row.Scan(&t.ID, &t.Title, &t.Description, &t.Acceptance, &t.Type, &t.Priority, &t.Status,
+	err := row.Scan(append([]any{&t.ID, &t.Title, &t.Description, &t.Acceptance, &t.Type, &t.Priority, &t.Status,
 		&t.Assignee, &t.DeferUntil, &t.Revision, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt, &t.ClosedAt,
-		&labels, &links)
+		&labels, &links}, extra...)...)
 	if err != nil {
 		return Ticket{}, err
 	}
