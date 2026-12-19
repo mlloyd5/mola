@@ -11,7 +11,6 @@ import (
 // fake is an in-memory Source that records writes.
 type fake struct {
 	tickets map[string]Ticket
-	guards  bool
 	writes  []string
 	guarded []Guard
 }
@@ -46,7 +45,6 @@ func (f *fake) Update(_ context.Context, id string, g Guard, c Change) error {
 	return nil
 }
 func (f *fake) EventID(t Ticket) string { return t.ID + "@" + t.Title }
-func (f *fake) GuardsLabels() bool      { return f.guards }
 func (f *fake) Close() error            { return nil }
 
 func project() *config.Project {
@@ -83,15 +81,8 @@ func TestApprove(t *testing.T) {
 	if err := Approve(ctx, f, p, seen, d); err != nil {
 		t.Fatal(err)
 	}
-	if f.writes[0] != "add w-1 approved" || f.guarded[0] != (Guard{}) {
-		t.Fatal("unguarded source:", f.writes, f.guarded)
-	}
-	f = &fake{tickets: map[string]Ticket{"w-1": seen}, guards: true}
-	if err := Approve(ctx, f, p, seen, d); err != nil {
-		t.Fatal(err)
-	}
-	if f.guarded[0] != (Guard{Revision: "7"}) {
-		t.Fatal("guarded source:", f.guarded)
+	if f.writes[0] != "add w-1 approved" || f.guarded[0] != (Guard{Revision: "7"}) {
+		t.Fatal("approval not guarded by the revision read:", f.writes, f.guarded)
 	}
 }
 

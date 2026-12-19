@@ -14,32 +14,31 @@ import (
 	"github.com/mlloyd5/mola/internal/event"
 )
 
+// Ticket is what routing, the trigger and the dashboard read of a ticket.
 type Ticket struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
-	Acceptance  string   `json:"acceptance_criteria"`
-	Type        string   `json:"issue_type"`
-	Priority    int      `json:"priority"`
-	Labels      []string `json:"labels"`
-	Status      string   `json:"status"`
-	Assignee    string   `json:"assignee"`
-	UpdatedAt   string   `json:"updated_at"`
-	Revision    string   `json:"revision"` // only set by Show
+	ID          string
+	Title       string
+	Description string
+	Acceptance  string
+	Type        string
+	Priority    int
+	Labels      []string
+	Status      string
+	Assignee    string
+	UpdatedAt   string
+	Revision    string
 }
 
 // Source is where a project's tickets live. It carries only what routing, the
 // ticket trigger and the dashboard need. The server shares one source between
 // its ticket flows, so it must be safe for concurrent use.
 type Source interface {
-	// List returns tickets in any of the given statuses. A status the source
-	// doesn't have matches nothing. With no statuses the native store returns
-	// every ticket; Beads is passed an empty --status and may not.
+	// List returns tickets in any of the given statuses, or every ticket
+	// with none. A status the source doesn't have matches nothing.
 	List(ctx context.Context, statuses ...string) ([]Ticket, error)
 	// Ready lists unassigned tickets with no open blockers.
 	Ready(ctx context.Context) ([]Ticket, error)
-	// Show returns one ticket and always sets its Revision. List and Ready
-	// may leave it empty only if EventID doesn't use it.
+	// Show returns one ticket. List, Ready and Show all set its Revision.
 	Show(ctx context.Context, id string) (Ticket, error)
 
 	AddLabel(ctx context.Context, id, label string, g Guard) error
@@ -51,10 +50,6 @@ type Source interface {
 	// seen runs again. It is called with tickets from List and Ready as well
 	// as Show, so it may only use fields all three set.
 	EventID(t Ticket) string
-	// GuardsLabels reports whether a label change moves the revision. When
-	// false, Approve rechecks the ticket and a short race remains, and
-	// AddLabel and RemoveLabel refuse a guard that isn't empty.
-	GuardsLabels() bool
 	// Close releases anything the source holds open.
 	Close() error
 }
@@ -66,8 +61,6 @@ type Guard struct {
 	Status   *string // nil: any
 	Assignee *string // nil: any; a pointer to "" means unassigned
 }
-
-func (g Guard) empty() bool { return g.Revision == "" && g.Status == nil && g.Assignee == nil }
 
 // Change is what the operator's decisions need, not a general edit: Release
 // sets Status open and Assignee "", and Complete sets Status closed with a
@@ -146,8 +139,8 @@ const ClaimPrefix = "mola:"
 
 // Approve labels t to run in the flow the operator saw, provided it still
 // reads as they saw it. Labels can change the route without changing the
-// text, so the route is decided again. A source that can't guard a label by
-// revision misses an edit between this check and the write.
+// text, so the route is decided again, and the label is guarded by the
+// revision that decision read.
 func Approve(ctx context.Context, src Source, p *config.Project, t Ticket, seen Decision) error {
 	now, err := unchanged(ctx, src, t)
 	if err != nil {
@@ -156,11 +149,7 @@ func Approve(ctx context.Context, src Source, p *config.Project, t Ticket, seen 
 	if d := Decide(p, now, true); d.Flow != seen.Flow || d.Rule != seen.Rule {
 		return fmt.Errorf("%s is now routed by %s; check it again", t.ID, d.Why)
 	}
-	var g Guard
-	if src.GuardsLabels() {
-		g.Revision = now.Revision
-	}
-	return src.AddLabel(ctx, t.ID, p.Tickets.ApproveLabel, g)
+	return src.AddLabel(ctx, t.ID, p.Tickets.ApproveLabel, Guard{Revision: now.Revision})
 }
 
 // Hold removes the approval label.
@@ -200,7 +189,7 @@ func unchanged(ctx context.Context, src Source, t Ticket) (Ticket, error) {
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-// ValidID reports whether id is a ticket ID Mola accepts from Beads and from
-// an import: letters, digits, '.', '_' and '-', starting with a letter or
-// digit, so it is one shell word that can't be read as a flag.
+// ValidID reports whether id is a ticket ID Mola accepts from an import,
+// native or from Beads: letters, digits, '.', '_' and '-', starting with a
+// letter or digit, so it is one shell word that can't be read as a flag.
 func ValidID(id string) bool { return validID.MatchString(id) }

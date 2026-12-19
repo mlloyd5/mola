@@ -21,18 +21,38 @@ func OptionsFor(p *config.Project) Options {
 	return Options{Prefix: p.Tickets.Prefix, ApproveLabel: p.Tickets.ApproveLabel, Secrets: p.Secrets()}
 }
 
-// SourceFor returns the source tickets.source names for p. It lives here
-// rather than in internal/ticket because this package imports that one. The
-// native source never creates tickets.db: until mola ticket new does, it
-// reads as no tickets. The caller closes it after its last use.
+// SourceFor returns p's ticket source. It lives here rather than in
+// internal/ticket because this package imports that one. It never creates
+// tickets.db: until mola ticket new or import does, it reads as no tickets.
+// It refuses a project whose tickets may still be in Beads (CheckMoved). The
+// caller closes it after its last use.
 func SourceFor(p *config.Project) (ticket.Source, error) {
-	switch p.Tickets.Source {
-	case config.SourceBeads:
-		return ticket.Beads{Dir: p.Dir}, nil
-	case config.SourceNative:
-		return &lazy{path: Path(p), o: OptionsFor(p)}, nil
+	if err := CheckMoved(p); err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("unknown tickets.source %q", p.Tickets.Source)
+	return &lazy{path: Path(p), o: OptionsFor(p)}, nil
+}
+
+// CheckMoved refuses to read a project that has a .beads directory but no
+// tickets.db and no tickets.source setting. Until Mola dropped its Beads
+// adapter, such a project's tickets were read with bd; reading it now would
+// show an empty board and start nothing, as if the backlog were gone. Running
+// mola ticket import -from-beads creates tickets.db, and setting
+// tickets.source: native says to start without them. Like the old
+// tickets.source check it looks only in the project directory, not in the
+// parents where bd also looks.
+func CheckMoved(p *config.Project) error {
+	if p.Tickets.Source != "" {
+		return nil
+	}
+	if fi, err := os.Stat(filepath.Join(p.Dir, ".beads")); err != nil || !fi.IsDir() {
+		return nil
+	}
+	if _, err := os.Stat(Path(p)); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return fmt.Errorf("this project has .beads/ but no %s: Mola no longer reads Beads. "+
+		"Run mola ticket import -from-beads to move its tickets, or set tickets: {source: native} in mola.yaml to start without them", Path(p))
 }
 
 // lazy opens the store on first use once the file exists, so a long-running
@@ -152,8 +172,6 @@ func (l *lazy) must() (ticket.Source, error) {
 }
 
 func (*lazy) EventID(t ticket.Ticket) string { return source{}.EventID(t) }
-
-func (*lazy) GuardsLabels() bool { return true }
 
 func (l *lazy) Close() error {
 	l.mu.Lock()

@@ -26,11 +26,47 @@ func loadProject(t *testing.T, yaml string) *config.Project {
 	return p
 }
 
-func TestSourceForBeads(t *testing.T) {
-	p := loadProject(t, "tickets: {source: beads}\n")
-	src, err := SourceFor(p)
-	if err != nil || src != (ticket.Beads{Dir: p.Dir}) {
-		t.Fatal(src, err)
+// A project with .beads/ and no tickets.db is refused until the import makes
+// one, or until mola.yaml says to start without the Beads tickets.
+func TestSourceForTicketsLeftInBeads(t *testing.T) {
+	for _, c := range []struct {
+		yaml         string
+		beads, store bool
+		wantRefused  bool
+	}{
+		{"agents: {}\n", true, false, true},
+		{"agents: {}\n", false, false, false},
+		{"agents: {}\n", true, true, false},                 // imported
+		{"tickets: {source: native}\n", true, false, false}, // stated
+	} {
+		p := loadProject(t, c.yaml)
+		if c.beads {
+			if err := os.Mkdir(filepath.Join(p.Dir, ".beads"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.store {
+			s, err := Open(Path(p), OptionsFor(p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Close()
+		}
+		src, err := SourceFor(p)
+		if c.wantRefused {
+			if err == nil || !strings.Contains(err.Error(), "has .beads/ but no "+Path(p)) || !strings.Contains(err.Error(), "mola ticket import -from-beads") {
+				t.Errorf("%+v: %v", c, err)
+			}
+			if _, err := os.Stat(p.Settings.StateDir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%+v: refusing created state: %v", c, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%+v: %v", c, err)
+			continue
+		}
+		src.Close()
 	}
 }
 
@@ -86,8 +122,8 @@ func (r racing) AddLabel(ctx context.Context, id, label string, g ticket.Guard) 
 	return r.Source.AddLabel(ctx, id, label, g)
 }
 
-// A label change while the operator approves wins: unlike Beads, the
-// approval is guarded by the revision the operator saw.
+// A label change while the operator approves wins: the approval is guarded
+// by the revision the operator saw.
 func TestApprovalLosesRaceWithLabel(t *testing.T) {
 	ctx := t.Context()
 	p := loadProject(t, "tickets: {source: native}\n")

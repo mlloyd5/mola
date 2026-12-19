@@ -98,8 +98,8 @@ func TestNativeLookingCreatesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := loadBoard(t.Context(), sites, nil)
-	if w, ok := b.sites[sites[0]]; !ok || w.err != nil || len(w.rows) != 0 || w.beads {
+	b := loadBoard(t.Context(), sites)
+	if w, ok := b.sites[sites[0]]; !ok || w.err != nil || len(w.rows) != 0 {
 		t.Fatalf("%+v", w)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".mola")); !errors.Is(err, os.ErrNotExist) {
@@ -278,32 +278,23 @@ func TestCloseFiledListsEveryTicket(t *testing.T) {
 	}
 }
 
-// Native tickets are read on every refresh; Beads keeps one reading for
-// boardAge.
-func TestBoardReadsNativeOnEachRefresh(t *testing.T) {
-	native, beads := &site{}, &site{}
+// Tickets are read on every refresh while a project has routes; a board
+// with none is kept for boardAge, in case mola.yaml gains some.
+func TestBoardReadsOnEachRefresh(t *testing.T) {
+	routed, unrouted := &site{}, &site{}
 	now := time.Now()
-	b := &board{at: now, sites: map[*site]siteWork{beads: {beads: true, at: now}}}
+	b := &board{at: now, sites: map[*site]siteWork{unrouted: {noRoutes: true, at: now}}}
 	if b.due() {
-		t.Fatal("Beads read again before boardAge")
+		t.Fatal("a board with no routes read again before boardAge")
 	}
-	if _, ok := b.fresh(beads); !ok {
-		t.Fatal("a young Beads reading was not reused")
-	}
-	b.sites[native] = siteWork{at: now}
+	b.sites[routed] = siteWork{at: now}
 	if !b.due() {
-		t.Fatal("native not read on refresh")
-	}
-	if _, ok := b.fresh(native); ok {
-		t.Fatal("a native reading was reused")
+		t.Fatal("tickets not read on refresh")
 	}
 	old := now.Add(-boardAge - time.Second)
-	b = &board{at: old, sites: map[*site]siteWork{beads: {beads: true, at: old}}}
+	b = &board{at: old, sites: map[*site]siteWork{unrouted: {noRoutes: true, at: old}}}
 	if !b.due() {
-		t.Fatal("Beads not read after boardAge")
-	}
-	if _, ok := b.fresh(beads); ok {
-		t.Fatal("an old Beads reading was reused")
+		t.Fatal("a board with no routes not read after boardAge")
 	}
 }
 
@@ -315,32 +306,50 @@ func TestTicketHelpOutsideProject(t *testing.T) {
 	}
 }
 
-// One source at a time: in a Beads project, mola ticket writes nothing.
-func TestTicketRefusedInBeadsProject(t *testing.T) {
+// A project with .beads/ and no tickets.db may still have its tickets in
+// Beads: every mola ticket command but import refuses it, and says how to
+// move, so a first new can't start a second backlog. tickets.source: beads
+// no longer loads.
+func TestTicketRefusedWithTicketsLeftInBeads(t *testing.T) {
 	ticketEnv(t)
-	dir := ticketProject(t, "tickets: {source: beads}\n")
-	for _, args := range [][]string{{"new", "x"}, {"list"}, {"claim"}, {"close", "t-1"}} {
-		if _, err := mola(t, "", append([]string{"-C", dir, "ticket"}, args...)...); err == nil || !strings.Contains(err.Error(), "use bd") {
+	dir := ticketProject(t, "routes: [{match: {}, flow: fix}]\n")
+	if err := os.Mkdir(filepath.Join(dir, "flows"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "flows", "fix.yaml"), []byte(nativeFlow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"ticket", "new", "x"}, {"ticket", "list"}, {"ticket", "claim"}, {"ticket", "close", "t-1"}, {"ticket", "export"}, {"route"}} {
+		if _, err := mola(t, "", append([]string{"-C", dir}, args...)...); err == nil || !strings.Contains(err.Error(), "has .beads/ but no") || !strings.Contains(err.Error(), "mola ticket import -from-beads") {
 			t.Fatal(args, err)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".mola")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
+	// Saying native starts without them.
+	if err := os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte("tickets: {source: native}\nroutes: [{match: {}, flow: fix}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok(t, dir, "", "list")
+
+	beads := ticketProject(t, "tickets: {source: beads}\n")
+	for _, args := range [][]string{{"ticket", "list"}, {"ticket", "import", "-from-beads"}, {"route"}} {
+		if _, err := mola(t, "", append([]string{"-C", beads}, args...)...); err == nil || !strings.Contains(err.Error(), "tickets.source: beads is no longer supported") {
+			t.Fatal(args, err)
+		}
+	}
 }
 
-// mixedConsole is the stub console with web switched to native tickets.
-func mixedConsole(t *testing.T) (*console, *ticketdb.Store) {
+// workConsole is the console on its Work screen, with web's store.
+func workConsole(t *testing.T) (*console, *ticketdb.Store) {
 	t.Helper()
 	c := newConsole(t)
-	c.write("web/mola.yaml", "tickets: {source: native, prefix: w}\nroutes: [{match: {type: [bug, task]}, flow: fix}]")
-	p, err := config.Load(filepath.Join(c.root, "web"))
-	c.check(err)
-	s, err := ticketdb.Open(ticketdb.Path(p), ticketdb.OptionsFor(p))
-	c.check(err)
-	t.Cleanup(func() { s.Close() })
 	c.m.tab = tabWork
-	return c, s
+	return c, c.store("web")
 }
 
 // runCmd executes cmd and returns its messages, a batch's in order.
@@ -370,103 +379,75 @@ func boards(msgs []tea.Msg) []*board {
 	return out
 }
 
-// The dashboard itself reads native projects on each tick and Beads once per
-// boardAge: bd list runs once across several refreshes, while a native ticket
-// created between them appears without g.
-func TestDashboardRefreshReadsNativeOnly(t *testing.T) {
-	c, s := mixedConsole(t)
+// The dashboard reads tickets on each tick: a ticket created between ticks
+// appears without g, and the header gives when the rows were read.
+func TestDashboardRefreshReadsTickets(t *testing.T) {
+	c, s := workConsole(t)
 	c.refresh()
 	w, err := s.Create(t.Context(), ticketdb.Operator, ticketdb.New{Title: "Made between ticks", Type: "bug"})
 	c.check(err)
-	for range 3 {
-		cmd := c.update(refresh{})
-		// A tick's reading asks no one slow, so it isn't announced.
-		if got := c.text(); cmd == nil || strings.Contains(got, "refreshing") {
-			t.Fatal("tick:", got)
-		}
-		for _, b := range boards(runCmd(cmd)) {
-			c.update(b)
-		}
+	cmd := c.update(refresh{})
+	if cmd == nil {
+		t.Fatal("a tick did not read tickets")
 	}
-	// The header gives the age of the oldest rows: the Beads reading.
-	if beads := c.m.board.sites[c.m.sites[0]]; !beads.beads || !c.m.board.oldest().Equal(beads.at) {
-		t.Fatal("header time is not the Beads reading's")
+	for _, b := range boards(runCmd(cmd)) {
+		c.update(b)
 	}
-	if got := c.read("api/reads"); strings.Count(got, "list") != 1 {
-		t.Fatalf("bd list ran %d times", strings.Count(got, "list"))
+	if got := c.text(); !strings.Contains(got, "tickets read "+c.m.board.oldest().Local().Format(time.TimeOnly)) {
+		t.Fatal("header:", got)
 	}
 	c.m.loading = false
 	c.update(c.m.read()())
 	if got := c.text(); !strings.Contains(got, w.ID) {
-		t.Fatal("the native ticket did not appear:", got)
+		t.Fatal("the new ticket did not appear:", got)
 	}
 }
 
 // Readings that overlap merge per project by when each was read, so a
-// decision's result is never replaced by a reading that reused older Beads
-// rows. The order is the reviewer's: two approvals in a row, the first
-// decision's readings still under way when the second's are made, and the
-// newest Beads reading delivered before the quick ones that reused B0.
+// decision's result is never replaced by an older reading that arrives
+// later: two approvals in a row, the second's reading delivered first.
 func TestDecisionReadingSurvivesOverlap(t *testing.T) {
-	c, s := mixedConsole(t)
-	bug := func(id string, approved bool) map[string]any {
-		tk := map[string]any{"id": id, "title": id, "issue_type": "bug", "status": "open", "revision": "1"}
-		if approved {
-			tk["labels"] = []string{"approved"}
-		}
-		return tk
+	c, s := workConsole(t)
+	var ids []string
+	for _, title := range []string{"one", "two"} {
+		w, err := s.Create(t.Context(), ticketdb.Operator, ticketdb.New{Title: title, Type: "bug"})
+		c.check(err)
+		ids = append(ids, w.ID)
 	}
-	c.write("api/issues.json", tickets(t, bug("a-1", false), bug("a-2", false)))
 	c.refresh()
-
-	approve := func(id string, after ...map[string]any) []tea.Cmd {
+	approve := func(id string) []*board {
 		c.choose(id)
 		if c.press("a") != nil || c.m.confirm == nil {
 			t.Fatal("no approve for", id, c.text())
 		}
 		msgs := runCmd(c.press("y"))
-		c.write("api/issues.json", tickets(t, after...)) // bd applies it
-		cmd := c.update(msgs[0])
-		if b, ok := cmd().(tea.BatchMsg); ok {
-			return b
-		}
-		return []tea.Cmd{cmd}
+		return boards(runCmd(c.update(msgs[0])))
 	}
-	first := approve("a-1", bug("a-1", true), bug("a-2", false))
-	f1 := boards(runCmd(first[len(first)-1])) // the first decision's full reading
-	second := approve("a-2", bug("a-1", true), bug("a-2", true))
-	f2 := boards(runCmd(second[len(second)-1]))
-	// A native ticket made now, so the quick readings are the last to see web.
-	w, err := s.Create(t.Context(), ticketdb.Operator, ticketdb.New{Title: "Native", Type: "bug"})
-	c.check(err)
-	var quick []*board
-	for _, cmd := range append(first[:len(first)-1], second[:len(second)-1]...) {
-		quick = append(quick, boards(runCmd(cmd))...)
+	first := approve(ids[0])
+	second := approve(ids[1])
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatal("a decision did not read tickets at once:", len(first), len(second))
 	}
-	if len(quick) == 0 {
-		t.Fatal("a decision did not read native projects at once")
-	}
-	for _, b := range append(append(f1, f2...), quick...) {
-		c.update(b)
-	}
+	c.update(second[0])
+	c.update(first[0])
 	c.m.loading = false
 	c.update(c.m.read()())
 	got := c.text()
-	for _, id := range []string{"a-1", "a-2"} {
+	for _, id := range ids {
 		i := slices.IndexFunc(c.m.screen.rows, func(e entry) bool { return strings.Contains(e.label, id) })
-		if !strings.Contains(c.writes("api"), "label|add|"+id+"|approved") || i < 0 || !strings.HasPrefix(strings.TrimSpace(c.m.screen.rows[i].label), "routed") {
+		if i < 0 || !strings.HasPrefix(strings.TrimSpace(c.m.screen.rows[i].label), "routed") {
 			t.Fatalf("the reading after approving %s was dropped:\n%s", id, got)
 		}
 	}
-	if !strings.Contains(got, w.ID) || c.m.reads != 0 || c.m.slowReads != 0 {
-		t.Fatal("native row or reading count:", c.m.reads, c.m.slowReads, got)
+	if c.m.reads != 0 {
+		t.Fatal("readings under way:", c.m.reads)
 	}
 }
 
-// Natively, deferring without a date sets the status deferred; the Work
-// screen lists it as waiting, as Beads lists blocked.
-func TestWorkListsDeferredNative(t *testing.T) {
-	c, s := mixedConsole(t)
+// Deferring without a date sets the status deferred; the Work screen lists
+// it as waiting.
+func TestWorkListsDeferred(t *testing.T) {
+	c, s := workConsole(t)
 	w, err := s.Create(t.Context(), ticketdb.Operator, ticketdb.New{Title: "Later", Type: "bug"})
 	c.check(err)
 	if _, err := s.Defer(t.Context(), ticketdb.Operator, w.ID, ticket.Guard{}, ""); err != nil {

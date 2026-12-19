@@ -83,7 +83,7 @@ func main() {
 	}
 }
 
-// exitCode is 13 for a failed ticket guard, as bd uses, so a flow step can
+// exitCode is 13 for a failed ticket guard, so a flow step can
 // tell "read again" from a failure.
 func exitCode(err error) int {
 	if errors.Is(err, ticket.ErrChanged) {
@@ -417,8 +417,8 @@ func redactLog(s *secret.Scanner) func([]string, slog.Attr) slog.Attr {
 	}
 }
 
-// cmdScan lets scripts check text before handing it to Beads or another
-// versioned store.
+// cmdScan lets scripts check text before handing it to a versioned store,
+// such as Git or an external tracker.
 func cmdScan(s *secret.Scanner, r io.Reader) error {
 	b, err := io.ReadAll(r)
 	if err != nil {

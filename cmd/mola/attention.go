@@ -278,8 +278,8 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		}})
 		if strings.HasPrefix(t.Assignee, ticket.ClaimPrefix) {
 			then := " If still approved, it will run again."
-			if eng.Project.Tickets.Source == config.SourceNative && t.Status == ticketdb.StatusDeferred {
-				// The store keeps a deferred ticket deferred; Beads opens it.
+			if t.Status == ticketdb.StatusDeferred {
+				// Release clears the assignee and keeps the status.
 				then = " It stays deferred until you reopen it."
 			}
 			e.actions = append(e.actions, action{key: "r", verb: "release", tickets: true, ask: "Release " + t.ID + "?" + then + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {

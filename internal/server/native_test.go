@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mlloyd5/mola/internal/config"
@@ -17,15 +19,54 @@ import (
 	"github.com/mlloyd5/mola/internal/trigger"
 )
 
-// The cases of ticket_test.go against the native store, plus what is new
-// natively: every change, labels included, is a new event.
+// Tickets reach flows through the native store: each change, labels
+// included, is a new event, and a queued revision is checked again before it
+// runs.
+
+// board is a project with two ticket flows, polled and run by hand.
+type board struct {
+	t    *testing.T
+	dir  string
+	srv  *Server
+	poll map[string]trigger.Poller
+}
+
+func (b *board) check(err error) {
+	b.t.Helper()
+	if err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// queue polls and saves events without running them.
+func (b *board) queue(flow string) int {
+	b.t.Helper()
+	ctx := b.t.Context()
+	evs, next, err := b.poll[flow].Poll(ctx, "")
+	b.check(err)
+	b.check(b.srv.Engine.Store.Enqueue(ctx, flow, "", next, evs))
+	return len(evs)
+}
+
+func (b *board) run(flow string) int {
+	b.t.Helper()
+	runs, err := b.srv.PollOnce(b.t.Context(), b.srv.Engine.Project.Flows[flow], b.poll[flow])
+	b.check(err)
+	return len(runs)
+}
 
 func newNative(t *testing.T) (*board, *ticketdb.Store) {
+	t.Helper()
+	return newNativeWith(t, func(src ticket.Source) ticket.Source { return src })
+}
+
+// newNativeWith polls through wrap's source.
+func newNativeWith(t *testing.T, wrap func(ticket.Source) ticket.Source) (*board, *ticketdb.Store) {
 	t.Helper()
 	b := &board{t: t, dir: t.TempDir(), poll: map[string]trigger.Poller{}}
 	flow := "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 2}\nsteps:\n  s: {shell: 'true'}\n"
 	for name, body := range map[string]string{
-		"mola.yaml":      "tickets: {source: native}\nroutes:\n  - {match: {type: bug}, flow: fix}\n  - {match: {type: task}, flow: plan}\n",
+		"mola.yaml":      "routes:\n  - {match: {type: bug}, flow: fix}\n  - {match: {type: task}, flow: plan}\n",
 		"flows/fix.yaml": flow, "flows/plan.yaml": flow,
 	} {
 		path := filepath.Join(b.dir, name)
@@ -42,6 +83,7 @@ func newNative(t *testing.T) (*board, *ticketdb.Store) {
 	src, err := ticketdb.SourceFor(p)
 	b.check(err)
 	t.Cleanup(func() { src.Close() })
+	src = wrap(src)
 	for name, fl := range p.Flows {
 		b.poll[name], err = trigger.For(p, fl, src)
 		b.check(err)
@@ -244,5 +286,53 @@ func TestNativeReapprovalIsNewWork(t *testing.T) {
 	}
 	if ok != 2 {
 		t.Fatal("the run limit did not hold:", ok)
+	}
+}
+
+// outage fails every read while down is set.
+type outage struct {
+	ticket.Source
+	down *atomic.Bool
+}
+
+func (o outage) Ready(ctx context.Context) ([]ticket.Ticket, error) {
+	if o.down.Load() {
+		return nil, errors.New("database is down")
+	}
+	return o.Source.Ready(ctx)
+}
+
+func (o outage) Show(ctx context.Context, id string) (ticket.Ticket, error) {
+	if o.down.Load() {
+		return ticket.Ticket{}, errors.New("database is down")
+	}
+	return o.Source.Show(ctx, id)
+}
+
+// A source that can't be read keeps a queued ticket queued, however long it
+// lasts, rather than using up the delivery's claims.
+func TestOutageKeepsTicketQueued(t *testing.T) {
+	ctx := t.Context()
+	down := &atomic.Bool{}
+	b, s := newNativeWith(t, func(src ticket.Source) ticket.Source { return outage{src, down} })
+	_, err := s.Create(ctx, op, ticketdb.New{Title: "T", Type: "bug", Labels: []string{"approved"}})
+	b.check(err)
+	b.queue("fix")
+	down.Store(true)
+	// More failures than the three claims a delivery is normally allowed.
+	for range 5 {
+		_, err := b.srv.PollOnce(ctx, b.srv.Engine.Project.Flows["fix"], b.poll["fix"])
+		if err == nil || !strings.Contains(err.Error(), "database is down") {
+			t.Fatal(err)
+		}
+	}
+	items, err := b.srv.Engine.Store.Inbox(ctx)
+	b.check(err)
+	if len(items) != 1 || items[0].State != "queued" || items[0].Attempts != 0 {
+		t.Fatal(items)
+	}
+	down.Store(false)
+	if b.run("fix") != 1 {
+		t.Fatal("did not recover")
 	}
 }

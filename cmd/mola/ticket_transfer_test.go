@@ -216,15 +216,15 @@ func TestTicketImportFromBeads(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := stubBeads(t, string(fixture))
-	dir := ticketProject(t, "tickets: {source: beads}\n")
+	dir := ticketProject(t, "agents: {}\n")
+	if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 
-	// The one command a Beads project takes, and only with the flag.
-	fails(t, dir, "use bd", "export")
-	fails(t, dir, "use bd", "import", "-")
-	fails(t, dir, "use bd", "import", "--", "-from-beads")
-	// The first check lets these parse; the parsed flag is what counts.
-	fails(t, dir, "use bd", "import", "-from-beads", "-from-beads=false", "-")
-	fails(t, dir, "use bd", "import", "--from-beads=1", "-from-beads=0", "-")
+	// Until the import, the tickets may be in Beads; import is the command
+	// that goes on.
+	fails(t, dir, "mola ticket import -from-beads", "list")
+	fails(t, dir, "usage", "import", "-from-beads", "a.jsonl", "b.jsonl")
 	if got := calls(); got != "" {
 		t.Fatalf("bd ran as %q", got)
 	}
@@ -246,40 +246,48 @@ func TestTicketImportFromBeads(t *testing.T) {
 		"status blocked → deferred", "type decision → task", "link blocks → waits_for",
 		"link parent-child → parent", "link discovered-from → discovered_from", "link caused-by → related",
 		"note from comments 2", "not imported external_ref", "approved and ready: 1 ",
-		"Set tickets.source: native, then compare mola route | sort with the copy saved before the import.",
+		"Compare mola route | sort with the copy saved before the import.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q:\n%s", want, out)
 		}
 	}
-	// Still a Beads project until the operator switches.
-	fails(t, dir, "use bd", "list")
 	fails(t, dir, "delete "+filepath.Join(dir, ".mola", "tickets.db"), "import", "-from-beads", "-default-type", "task")
-
-	if err := os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte("tickets: {source: native}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	calls()
 	if got := show(t, dir, "demo-a4"); got.Status != "in_progress" || got.Assignee != "mola:run-7" {
 		t.Fatalf("%+v", got)
 	}
 
-	// Links bd export leaves out and assignees that make a ticket wait are
-	// listed.
+	// A bd export file, or stdin, needs no bd. Links bd export leaves out and
+	// assignees that make a ticket wait are listed.
 	extra := `{"_type":"issue","id":"demo-b1","title":"Bob's","status":"open","assignee":"bob","issue_type":"task","created_at":"2026-12-19T02:00:00Z",` +
 		`"dependencies":[{"issue_id":"demo-b1","depends_on_id":"external:other:cap","type":"blocks"}]}` + "\n"
-	if err := os.WriteFile(filepath.Join(os.Getenv("STUB"), "out"), append(fixture, extra...), 0o600); err != nil {
+	file := filepath.Join(t.TempDir(), "bd-export.jsonl")
+	if err := os.WriteFile(file, append(fixture, extra...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out = squash(ok(t, ticketProject(t, "tickets: {source: beads}\n"), "", "import", "-from-beads", "-default-type", "task"))
-	for _, want := range []string{"link not imported blocks external:other:cap 1", "a ticket that waited for one no longer does",
-		"mola ticket reopen <id> from a deferred one: demo-b1"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("summary lacks %q:\n%s", want, out)
+	t.Setenv("PATH", t.TempDir())
+	fromFile := squash(ok(t, ticketProject(t, "agents: {}\n"), "", "import", "-from-beads", file, "-default-type", "task"))
+	fromStdin := squash(ok(t, ticketProject(t, "agents: {}\n"), string(append(fixture, extra...)), "import", "-from-beads", "-default-type", "task", "-"))
+	for _, out := range []string{fromFile, fromStdin} {
+		for _, want := range []string{"imported 9 tickets", "link not imported blocks external:other:cap 1", "a ticket that waited for one no longer does",
+			"mola ticket reopen <id> from a deferred one: demo-b1"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("summary lacks %q:\n%s", want, out)
+			}
 		}
 	}
+	if got := calls(); got != "" {
+		t.Fatalf("bd ran as %q", got)
+	}
+	// Without bd and without a file, the error says what to do.
+	other := ticketProject(t, "agents: {}\n")
+	fails(t, other, "pass the file", "import", "-from-beads")
+	fails(t, other, "no such file", "import", "-from-beads", filepath.Join(t.TempDir(), "missing.jsonl"))
+	noState(t, other)
 
 	// A failing bd writes nothing.
-	other := ticketProject(t, "tickets: {source: beads}\n")
+	t.Setenv("PATH", filepath.Join(os.Getenv("STUB"), "bin"))
 	if err := os.WriteFile(filepath.Join(os.Getenv("STUB"), "fail"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +295,8 @@ func TestTicketImportFromBeads(t *testing.T) {
 	noState(t, other)
 }
 
-// Moving from Beads beside a mola.db that only saw Beads is quiet; doing the
+// Moving from Beads beside a mola.db that only saw Beads is quiet: its event
+// IDs end in a hash, not a revision, and stay as inert history. Doing the
 // import again after deliveries of native revisions warns.
 func TestTicketImportFromBeadsAgainWarns(t *testing.T) {
 	ticketEnv(t)
@@ -296,7 +305,7 @@ func TestTicketImportFromBeadsAgainWarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	stubBeads(t, string(fixture))
-	dir := ticketProject(t, "tickets: {source: beads}\n")
+	dir := ticketProject(t, "agents: {}\n")
 	state := filepath.Join(dir, ".mola")
 	deliver := func(flow string, ids ...string) {
 		t.Helper()
@@ -341,25 +350,6 @@ func TestTicketImportFromBeadsAgainWarns(t *testing.T) {
 	}
 }
 
-// Every spelling flag takes as true gets past the first check, which only
-// lets the command parse its flags.
-func TestFromBeadsFlag(t *testing.T) {
-	for _, on := range []string{"-from-beads", "--from-beads", "-from-beads=true", "--from-beads=1", "-from-beads=t", "-from-beads=T", "-from-beads=TRUE", "--from-beads=True"} {
-		if !fromBeadsFlag([]string{"-default-type", "task", on}) {
-			t.Errorf("%s: off", on)
-		}
-	}
-	for _, off := range []string{"-from-beads=false", "--from-beads=0", "-from-beads=", "-from-beads=yes", "---from-beads", "from-beads", "-from-beadsx", "-from"} {
-		if fromBeadsFlag([]string{off}) {
-			t.Errorf("%s: on", off)
-		}
-	}
-	if fromBeadsFlag([]string{"--", "-from-beads"}) {
-		t.Error("after --")
-	}
-}
-
-// A failed write leaves the old file whole and no temporary file behind.
 func TestWriteFileAtomic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "tickets.jsonl")

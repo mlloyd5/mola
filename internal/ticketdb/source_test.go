@@ -29,7 +29,7 @@ func TestSourceOperatorActions(t *testing.T) {
 
 	a := mustCreate(t, s, Operator, New{Title: "a"})
 	seen, err := src.Show(ctx, a.ID)
-	if err != nil || seen.Revision != "1" || src.EventID(seen) != a.ID+"@1" || !src.GuardsLabels() {
+	if err != nil || seen.Revision != "1" || src.EventID(seen) != a.ID+"@1" {
 		t.Fatal(seen, err)
 	}
 	d := ticket.Decide(p, seen, true)

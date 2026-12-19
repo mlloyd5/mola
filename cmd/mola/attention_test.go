@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,35 +16,25 @@ import (
 	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
-// console drives a dashboard over stub projects, one key at a time.
+// console drives a dashboard over two native projects, api and web, one key
+// at a time.
 type console struct {
-	t    *testing.T
-	root string
-	m    dashboard
+	t      *testing.T
+	root   string
+	m      dashboard
+	stores map[string]*ticketdb.Store
 }
 
 func newConsole(t *testing.T) *console {
 	t.Helper()
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skip("jq not installed")
-	}
-	c := &console{t: t, root: t.TempDir()}
-	// The stub logs writes and serves reads from issues.json.
-	c.write("bin/bd", `#!/bin/sh
-case "$1" in
-  list|ready) echo "$1" >> reads; cat issues.json;;
-  show) jq --arg id "$3" 'map(select(.id==$id))' issues.json;;
-  *) printf '%s|' "$@" >> writes; echo >> writes;;
-esac
-`)
+	c := &console{t: t, root: t.TempDir(), stores: map[string]*ticketdb.Store{}}
 	for _, name := range []string{"api", "web"} {
-		c.write(name+"/mola.yaml", "tickets: {source: beads}\nroutes: [{match: {type: [bug, task]}, flow: fix}]")
+		c.write(name+"/mola.yaml", "tickets: {prefix: "+name[:1]+"}\nroutes: [{match: {type: [bug, task]}, flow: fix}]")
 		c.write(name+"/flows/fix.yaml", "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 5}\nsteps:\n  s: {shell: 'true'}\n")
-		c.write(name+"/issues.json", "[]")
 	}
-	t.Setenv("PATH", filepath.Join(c.root, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("MOLA_PROJECTS", filepath.Join(c.root, "projects.yaml"))
 	for _, name := range []string{"api", "web"} {
 		_, err := config.AddProject("", filepath.Join(c.root, name))
@@ -63,9 +51,42 @@ esac
 		for _, s := range sites {
 			s.close()
 		}
+		for _, s := range c.stores {
+			s.Close()
+		}
 	})
 	c.m = dashboard{ctx: t.Context(), eng: eng, sites: sites, width: 110, height: 24}
 	return c
+}
+
+// store is the project's tickets, created on first use.
+func (c *console) store(project string) *ticketdb.Store {
+	c.t.Helper()
+	if s := c.stores[project]; s != nil {
+		return s
+	}
+	p, err := config.Load(filepath.Join(c.root, project))
+	c.check(err)
+	s, err := ticketdb.Open(ticketdb.Path(p), ticketdb.OptionsFor(p))
+	c.check(err)
+	c.stores[project] = s
+	return s
+}
+
+// create makes a ticket in project as the operator.
+func (c *console) create(project string, n ticketdb.New) ticketdb.Ticket {
+	c.t.Helper()
+	t, err := c.store(project).Create(c.t.Context(), ticketdb.Operator, n)
+	c.check(err)
+	return t
+}
+
+// get reads a ticket back from project.
+func (c *console) get(project, id string) ticketdb.Ticket {
+	c.t.Helper()
+	t, err := c.store(project).Get(c.t.Context(), id)
+	c.check(err)
+	return t
 }
 
 func (c *console) check(err error) {
@@ -82,17 +103,6 @@ func (c *console) write(name, body string) {
 	c.check(os.WriteFile(path, []byte(body), 0o700))
 }
 
-func (c *console) writes(project string) string { return c.read(project + "/writes") }
-
-// read is a file the stub wrote, or "" before it has.
-func (c *console) read(name string) string {
-	b, err := os.ReadFile(filepath.Join(c.root, name))
-	if !os.IsNotExist(err) {
-		c.check(err)
-	}
-	return string(b)
-}
-
 func (c *console) update(msg tea.Msg) tea.Cmd {
 	next, cmd := c.m.Update(msg)
 	c.m = next.(dashboard)
@@ -101,7 +111,7 @@ func (c *console) update(msg tea.Msg) tea.Cmd {
 
 func (c *console) refresh() string {
 	c.t.Helper()
-	c.update(loadBoard(c.t.Context(), c.m.sites, nil))
+	c.update(loadBoard(c.t.Context(), c.m.sites))
 	c.m.loading = false
 	c.update(c.m.read()())
 	return c.text()
@@ -150,15 +160,6 @@ func (c *console) finish(db *store.Store, id, eventID, data, status, msg string)
 	c.check(db.FinishRun(c.t.Context(), r))
 }
 
-func tickets(t *testing.T, v ...map[string]any) string {
-	t.Helper()
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
 func TestAttention(t *testing.T) {
 	c := newConsole(t)
 	ctx := t.Context()
@@ -170,9 +171,17 @@ func TestAttention(t *testing.T) {
 		t.Fatal("looking at a project created state in it", err)
 	}
 
+	// Two tickets claimed by runs: one finished, one failed.
+	claimed := func(title, run string) ticketdb.Ticket {
+		tk := c.create("api", ticketdb.New{Title: title, Type: "bug"})
+		tk, err := c.store("api").Claim(ctx, ticketdb.Actor{Run: run}, tk.ID, "1")
+		c.check(err)
+		return tk
+	}
+	a1, a2 := claimed("Done one", "ticket-run"), claimed("Failed one", "lost-run")
 	c.finish(db, "bad-run", "manual:1", "{}", store.StatusFailed, "tests broke")
-	c.finish(db, "ticket-run", "a-1@1", `{"issue":"a-1"}`, store.StatusSucceeded, "")
-	c.finish(db, "lost-run", "a-2@1", `{"issue":"a-2"}`, store.StatusFailed, "boom")
+	c.finish(db, "ticket-run", a1.ID+"@1", `{"issue":"`+a1.ID+`"}`, store.StatusSucceeded, "")
+	c.finish(db, "lost-run", a2.ID+"@1", `{"issue":"`+a2.ID+`"}`, store.StatusFailed, "boom")
 	// A worker that stopped without reporting back.
 	c.check(db.Enqueue(ctx, "fix", "", "", []event.Event{{ID: "stuck"}}))
 	claim, err := db.Claim(ctx, "fix")
@@ -183,21 +192,17 @@ func TestAttention(t *testing.T) {
 	run.Status, run.Error, run.FinishedAt = store.StatusFailed, "timed out", &fin
 	c.check(db.Finalize(ctx, run, nil, true))
 
-	c.write("api/issues.json", tickets(t,
-		map[string]any{"id": "a-1", "title": "Done one", "issue_type": "bug", "status": "in_progress", "assignee": "mola:ticket-run", "revision": "7"},
-		map[string]any{"id": "a-2", "title": "Failed one", "issue_type": "bug", "status": "in_progress", "assignee": "mola:lost-run"},
-	))
-	c.write("web/issues.json", tickets(t,
-		map[string]any{"id": "w-1", "title": "Odd type", "issue_type": "chore", "status": "open", "labels": []string{"approved"}},
-		map[string]any{"id": "w-2", "title": "Draft", "issue_type": "task", "status": "open"},
-		map[string]any{"id": "w-3", "title": "Unapproved and unrouted", "issue_type": "chore", "status": "open"},
-	))
+	c.create("web", ticketdb.New{Title: "Odd type", Type: "chore", Labels: []string{"approved"}})
+	c.create("web", ticketdb.New{Title: "Draft", Type: "task"})
+	c.create("web", ticketdb.New{Title: "Unapproved and unrouted", Type: "chore"})
+	webBefore, err := c.store("web").List(ctx)
+	c.check(err)
 	c.refresh()
 	var kinds []string
 	for _, r := range c.m.screen.rows {
 		kinds = append(kinds, strings.Fields(r.label)[0])
 	}
-	// The run behind a-2 appears once, as the ticket.
+	// The run behind a2 appears once, as the ticket.
 	if want := []string{"interrupted", "failed", "failed", "review", "unrouted", "approval"}; !slices.Equal(kinds, want) {
 		t.Fatalf("got %v, want %v\n%s", kinds, want, c.text())
 	}
@@ -217,27 +222,9 @@ func TestAttention(t *testing.T) {
 	if d, err := db.Delivery(ctx, "fix", "stuck"); err != nil || d.State != "queued" {
 		t.Fatal(d, err)
 	}
-	c.refresh()
-	c.choose("a-1")
-	c.decide("c")
-	c.choose("a-2")
-	c.decide("r")
-	writes := c.writes("api")
-	for _, want := range []string{
-		"update|a-1|--if-revision|7|--if-assignee|mola:ticket-run|--if-status|in_progress|--status|closed|",
-		"update|a-2|--if-assignee|mola:lost-run|--if-status|in_progress|--status|open|--assignee||",
-	} {
-		if !strings.Contains(writes, want) {
-			t.Fatalf("missing %q in %q", want, writes)
-		}
-	}
-	if c.writes("web") != "" {
-		t.Fatal("changed another project")
-	}
-
 	// A run opens in its own project, and esc returns to the same row.
 	c.refresh()
-	c.choose("a-1")
+	c.choose(a1.ID)
 	c.press("t")
 	if c.m.run != "ticket-run" {
 		t.Fatal("timeline not opened", c.m.run)
@@ -248,6 +235,20 @@ func TestAttention(t *testing.T) {
 	if c.m.run != "" || c.m.selected != key {
 		t.Fatal("did not return to the row", c.m.selected)
 	}
+	c.choose(a1.ID)
+	c.decide("c")
+	c.choose(a2.ID)
+	c.decide("r")
+	if got := c.get("api", a1.ID); got.Status != ticketdb.StatusClosed || got.Revision != 3 {
+		t.Fatalf("complete: %+v %s", got, c.m.message)
+	}
+	if got := c.get("api", a2.ID); got.Status != ticketdb.StatusOpen || got.Assignee != "" || got.Revision != 3 {
+		t.Fatalf("release: %+v %s", got, c.m.message)
+	}
+	if webAfter, err := c.store("web").List(ctx); err != nil || !slices.EqualFunc(webBefore, webAfter, func(a, b ticketdb.Ticket) bool { return a.Revision == b.Revision }) {
+		t.Fatal("changed another project", err)
+	}
+
 	c.choose("to approve")
 	c.press("enter")
 	if c.m.tab != tabWork {
@@ -257,14 +258,13 @@ func TestAttention(t *testing.T) {
 
 func TestWorkApprovesWhatWasRead(t *testing.T) {
 	c := newConsole(t)
-	draft := map[string]any{"id": "w-1", "title": "Draft", "issue_type": "task", "status": "open", "revision": "1", "updated_at": "day 1",
-		"description": "line one\nhostile \x1b[2J line", "acceptance_criteria": "it works"}
-	c.write("web/issues.json", tickets(t, draft))
+	ctx := t.Context()
+	draft := c.create("web", ticketdb.New{Title: "Draft", Type: "task", Description: "line one\nhostile \x1b[2J line", Acceptance: "it works"})
 	c.m.tab = tabWork
 	if got := c.refresh(); !strings.Contains(got, "unapproved  → fix") {
 		t.Fatal(got)
 	}
-	c.choose("w-1")
+	c.choose(draft.ID)
 	c.press("enter")
 	if got := c.m.View().Content; !strings.Contains(got, "line one") || !strings.Contains(got, "it works") || strings.Contains(got, "\x1b[2J") {
 		t.Fatal(got)
@@ -272,40 +272,37 @@ func TestWorkApprovesWhatWasRead(t *testing.T) {
 	c.press("esc")
 
 	// Edited after the operator read it.
-	draft["description"], draft["updated_at"] = "delete everything", "day 2"
-	c.write("web/issues.json", tickets(t, draft))
+	text := "delete everything"
+	_, err := c.store("web").Edit(ctx, ticketdb.Operator, draft.ID, ticket.Guard{}, ticketdb.Edit{Description: &text})
+	c.check(err)
 	c.decide("a")
-	if !strings.Contains(c.m.message, "changed since you read it") || c.writes("web") != "" {
-		t.Fatal(c.m.message, c.writes("web"))
+	if got := c.get("web", draft.ID); !strings.Contains(c.m.message, "changed since you read it") || slices.Contains(got.Labels, "approved") {
+		t.Fatal(c.m.message, got.Labels)
 	}
 	c.refresh()
 	c.decide("a")
-	if got := c.writes("web"); got != "label|add|w-1|approved|\n" {
-		t.Fatal(got, c.m.message)
+	if got := c.get("web", draft.ID); !slices.Equal(got.Labels, []string{"approved"}) {
+		t.Fatal(got.Labels, c.m.message)
 	}
-	draft["labels"] = []string{"approved"}
-	c.write("web/issues.json", tickets(t, draft))
 	if got := c.refresh(); !strings.Contains(got, "routed      → fix") {
 		t.Fatal(got)
 	}
 	c.decide("h")
-	if got := c.writes("web"); !strings.HasSuffix(got, "label|remove|w-1|approved|\n") {
-		t.Fatal(got)
+	if got := c.get("web", draft.ID); len(got.Labels) != 0 {
+		t.Fatal(got.Labels, c.m.message)
 	}
 }
 
 // A ticket already in the inbox is found by its event ID.
 func TestWorkFindsQueuedTicket(t *testing.T) {
 	c := newConsole(t)
-	tk := ticket.Ticket{ID: "a-1", Title: "Queued", Description: "d", Type: "bug", Status: "open", Labels: []string{"approved"}, UpdatedAt: "day 1"}
-	b, err := json.Marshal([]ticket.Ticket{tk})
-	c.check(err)
-	c.write("api/issues.json", string(b))
+	tk := c.create("api", ticketdb.New{Title: "Queued", Description: "d", Type: "bug", Labels: []string{"approved"}})
 	c.m.tab = tabWork
 	if got := c.refresh(); !strings.Contains(got, "routed      → fix") {
 		t.Fatal(got)
 	}
-	ev := tk.Event(ticket.Beads{}.EventID(tk), ticket.Decision{})
+	src := c.store("api").Source()
+	ev := tk.Common().Event(src.EventID(tk.Common()), ticket.Decision{})
 	c.check(c.m.eng.Store.Enqueue(t.Context(), "fix", "", "", []event.Event{ev}))
 	if got := c.refresh(); !strings.Contains(got, "queued") || strings.Contains(got, "routed      → fix") {
 		t.Fatal(got)

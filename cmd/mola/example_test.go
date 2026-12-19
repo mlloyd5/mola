@@ -17,8 +17,8 @@ import (
 	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
-// Drive examples/tickets from approval to completion, as TestBeadsRouting
-// drives examples/beads, with no program outside this test binary but sh:
+// Drive examples/tickets from approval to completion, with no program
+// outside this test binary but sh:
 // the flows' "$MOLA_BIN" ticket steps run it as mola (see TestMain).
 func TestTicketsExample(t *testing.T) {
 	ticketEnv(t)

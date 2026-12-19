@@ -15,31 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
-	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/proc"
 	"github.com/mlloyd5/mola/internal/store"
-	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
 )
-
-var errUseBD = errors.New("this project's tickets are in Beads (tickets.source: beads); use bd")
-
-// fromBeadsFlag reports whether args, before any --, ask for -from-beads in
-// any spelling flag accepts. It only lets the command parse its flags: the
-// parsed value is checked again.
-func fromBeadsFlag(args []string) bool {
-	if i := slices.Index(args, "--"); i >= 0 {
-		args = args[:i]
-	}
-	return slices.ContainsFunc(args, func(a string) bool {
-		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"), "=")
-		if !strings.HasPrefix(a, "-") || name != "from-beads" {
-			return false
-		}
-		on, err := strconv.ParseBool(value)
-		return !hasValue || (err == nil && on)
-	})
-}
 
 // operatorOnly refuses a run: export and import move the whole backlog.
 func (c *ticketCmd) operatorOnly(what string) error {
@@ -183,9 +164,9 @@ func createTemp(dir, prefix string) (*os.File, error) {
 // file creates nothing.
 func (c *ticketCmd) importTickets(ctx context.Context, args []string) error {
 	fs := newFlags("ticket import")
-	beads := fs.Bool("from-beads", false, "run bd export in the project and import its tickets")
+	beads := fs.Bool("from-beads", false, "import bd export output: from the file named, or by running bd export in the project")
 	defType := fs.String("default-type", "", "with -from-beads, the type for tickets whose Beads type Mola lacks")
-	const usage = "usage: mola ticket import <file|-> | import -from-beads [-default-type T]"
+	const usage = "usage: mola ticket import <file|-> | import -from-beads [-default-type T] [file|-]"
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -194,26 +175,19 @@ func (c *ticketCmd) importTickets(ctx context.Context, args []string) error {
 		return err
 	}
 	if *beads {
-		if len(pos) > 0 {
+		if len(pos) > 1 {
 			return errors.New(usage)
 		}
-		return c.importBeads(ctx, *defType)
-	}
-	if c.p.Tickets.Source == config.SourceBeads {
-		return errUseBD
+		return c.importBeads(ctx, *defType, pos)
 	}
 	if len(pos) != 1 || flagSet(fs, "default-type") {
 		return errors.New(usage)
 	}
-	var in io.Reader = c.in
-	if pos[0] != "-" {
-		f, err := os.Open(pos[0])
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		in = f
+	in, err := c.input(pos[0])
+	if err != nil {
+		return err
 	}
+	defer in.Close()
 	recs, err := ticketdb.ReadExport(c.options(), in)
 	if err != nil {
 		return err
@@ -242,10 +216,19 @@ const revisionsWarning = "mola.db remembers which ticket revisions were handled.
 
 func (c *ticketCmd) molaDB() string { return filepath.Join(c.p.Settings.StateDir, "mola.db") }
 
+// input opens the file to import, or stdin for "-".
+func (c *ticketCmd) input(name string) (io.ReadCloser, error) {
+	if name == "-" {
+		return io.NopCloser(c.in), nil
+	}
+	return os.Open(name)
+}
+
 // handledNatively reports whether mola.db has a delivery <id>@<revision> for
 // any of recs: a native store had these tickets before, so a redone import
-// can reuse revisions that ran. Deliveries made under Beads name a hash, not
-// a revision, so the first move from Beads finds none.
+// can reuse revisions that ran. Deliveries made while Mola read Beads name a
+// hash of the ticket, not a revision, so the first move from Beads finds
+// none; they stay in mola.db as history that no native event ID matches.
 func (c *ticketCmd) handledNatively(ctx context.Context, recs []ticketdb.Record) (bool, error) {
 	if _, err := os.Stat(c.molaDB()); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -310,7 +293,7 @@ func (c *ticketCmd) fill(ctx context.Context, recs []ticketdb.Record) (int, erro
 // printReady says how many imported tickets serve may start on: labels,
 // assignees and actors are imported as written, approval included.
 func (c *ticketCmd) printReady(n int) {
-	fmt.Fprintf(c.out, "approved and ready: %d (mola route shows which of them serve starts on once tickets.source is native)\n", n)
+	fmt.Fprintf(c.out, "approved and ready: %d (mola route shows which of them serve starts on)\n", n)
 }
 
 // printAssigned names the imported open or deferred tickets that have an
@@ -322,14 +305,26 @@ func (c *ticketCmd) printAssigned(ids []string) {
 	}
 }
 
-// importBeads copies bd export's tickets into tickets.db. Beads is only read,
-// so setting tickets.source back to beads undoes the move.
-func (c *ticketCmd) importBeads(ctx context.Context, defType string) error {
-	out, err := ticket.Beads{Dir: c.p.Dir}.Export(ctx)
+// importBeads copies a bd export's tickets into tickets.db: from the file
+// named in from, or stdin for "-", or else by running bd export in the
+// project. Beads is only read.
+func (c *ticketCmd) importBeads(ctx context.Context, defType string, from []string) error {
+	var data []byte
+	var err error
+	if len(from) == 1 {
+		var in io.ReadCloser
+		if in, err = c.input(from[0]); err != nil {
+			return err
+		}
+		data, err = io.ReadAll(in)
+		in.Close()
+	} else {
+		data, err = bdExport(ctx, c.p.Dir)
+	}
 	if err != nil {
 		return err
 	}
-	recs, sum, err := ticketdb.FromBeads(c.options(), []byte(out), defType)
+	recs, sum, err := ticketdb.FromBeads(c.options(), data, defType)
 	if err != nil {
 		return err
 	}
@@ -365,7 +360,7 @@ func (c *ticketCmd) importBeads(ctx context.Context, defType string) error {
 		fmt.Fprintln(c.out, "\nbd export leaves out the targets of the links not imported, so a ticket that waited for one no longer does.")
 	}
 	c.printAssigned(sum.Assigned)
-	if _, err = fmt.Fprintln(c.out, "\nSet tickets.source: native, then compare mola route | sort with the copy saved before the import."); err != nil {
+	if _, err = fmt.Fprintln(c.out, "\nCompare mola route | sort with the copy saved before the import."); err != nil {
 		return err
 	}
 	// The tickets are in; a mola.db that can't be read gets the warning.
@@ -373,4 +368,20 @@ func (c *ticketCmd) importBeads(ctx context.Context, defType string) error {
 		fmt.Fprintln(c.errOut, revisionsWarning)
 	}
 	return nil
+}
+
+// bdExport runs bd export in dir, which is how a project moves from Beads
+// when bd is installed. bd finds the .beads/ in dir or in a parent, as it
+// always does. Like any program Mola runs, it gets the environment that
+// turns off Beads' metrics and tracing (internal/proc).
+func bdExport(ctx context.Context, dir string) ([]byte, error) {
+	r, err := proc.Run(ctx, proc.Cmd{Name: "bd", Args: []string{"export"}, Dir: dir, Timeout: 2 * time.Minute})
+	if err != nil {
+		return nil, fmt.Errorf("bd export: %w (without bd here, run bd export > file where it is installed and pass the file)", err)
+	}
+	if r.ExitCode != 0 {
+		msg, _, _ := strings.Cut(strings.TrimSpace(r.Stderr), "\n")
+		return nil, fmt.Errorf("bd export: %s", msg)
+	}
+	return []byte(r.Stdout), nil
 }

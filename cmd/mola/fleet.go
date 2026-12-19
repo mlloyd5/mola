@@ -119,29 +119,27 @@ func (s *site) close() {
 	}
 }
 
-// board is one reading of every project's tickets, never modified. Native
-// tickets are a local query, read again on each refresh. Beads is too slow to
-// ask on each redraw, so a Beads project's reading is reused for boardAge.
+// board is one reading of every project's tickets, never modified. Tickets
+// are a local query, read again on each refresh.
 type board struct {
 	at    time.Time
 	sites map[*site]siteWork
-	slow  bool // asked Beads; set by the dashboard
 }
 
 type siteWork struct {
 	rows     []routeRow
 	noRoutes bool
-	beads    bool
 	at       time.Time // taken before reading, so a later one saw more
 	err      error
 }
 
+// boardAge is how long a board in which no project has routes is kept: there
+// are no tickets to read, but mola.yaml may gain routes.
 const boardAge = 30 * time.Second
 
 // merge is b with v's reading of each project that v read later. Readings can
-// overlap, a decision's with the refresh's, and arrive in any order; a whole
-// board kept by when it started can carry older Beads rows reused through
-// fresh, and would drop the decision's result.
+// overlap, a decision's with the refresh's, and arrive in any order; keeping
+// whichever arrived last could drop the decision's result.
 func (b *board) merge(v *board) *board {
 	if b == nil {
 		return v
@@ -158,7 +156,7 @@ func (b *board) merge(v *board) *board {
 	return out
 }
 
-// oldest is when the oldest rows shown were read: for Beads, their age.
+// oldest is when the oldest rows shown were read.
 func (b *board) oldest() time.Time {
 	at := b.at
 	for _, w := range b.sites {
@@ -169,61 +167,34 @@ func (b *board) oldest() time.Time {
 	return at
 }
 
-// slowWith reports whether reading with b as prev will ask Beads.
-func (b *board) slowWith() bool {
-	if b == nil {
-		return true
-	}
-	for s, w := range b.sites {
-		if _, ok := b.fresh(s); w.beads && !ok {
-			return true
-		}
-	}
-	return false
-}
-
 // due reports whether a refresh should read tickets again.
 func (b *board) due() bool {
 	if time.Since(b.at) > boardAge {
 		return true
 	}
 	for _, w := range b.sites {
-		if !w.beads && !w.noRoutes {
+		if !w.noRoutes {
 			return true
 		}
 	}
 	return false
 }
 
-// fresh is prev's reading of a Beads project, while it is young enough.
-func (b *board) fresh(s *site) (siteWork, bool) {
-	if b == nil {
-		return siteWork{}, false
-	}
-	w, ok := b.sites[s]
-	return w, ok && w.beads && time.Since(w.at) < boardAge
-}
-
-// loadBoard reads every project's tickets, reusing what prev read from Beads
-// recently. A nil prev reads everything.
-func loadBoard(ctx context.Context, sites []*site, prev *board) *board {
+// loadBoard reads every project's tickets.
+func loadBoard(ctx context.Context, sites []*site) *board {
 	b := &board{sites: map[*site]siteWork{}}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, s := range sites {
 		wg.Go(func() {
-			w, ok := prev.fresh(s)
-			if !ok {
-				s.refresh()
-				eng, err := s.engine()
-				if err != nil {
-					return // reported from the site itself
-				}
-				w = siteWork{noRoutes: len(eng.Project.Routes) == 0,
-					beads: eng.Project.Tickets.Source == config.SourceBeads, at: time.Now()}
-				if !w.noRoutes {
-					w.rows, w.err = workRows(ctx, eng)
-				}
+			s.refresh()
+			eng, err := s.engine()
+			if err != nil {
+				return // reported from the site itself
+			}
+			w := siteWork{noRoutes: len(eng.Project.Routes) == 0, at: time.Now()}
+			if !w.noRoutes {
+				w.rows, w.err = workRows(ctx, eng)
 			}
 			mu.Lock()
 			b.sites[s] = w
@@ -237,7 +208,7 @@ func loadBoard(ctx context.Context, sites []*site, prev *board) *board {
 
 // workRows is the dry run plus tickets in progress and the runs behind them.
 func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
-	rows, err := ticketRows(ctx, eng.Project, workStatuses(eng.Project)...)
+	rows, err := ticketRows(ctx, eng.Project, workStatuses...)
 	if err != nil {
 		return nil, err
 	}
@@ -251,14 +222,9 @@ func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
 	return rows, addFiled(ctx, eng.Project, rows)
 }
 
-// workStatuses are the statuses the Work screen lists. Natively a ticket
-// deferred without a date has its own status, where Beads would say blocked.
-func workStatuses(p *config.Project) []string {
-	if p.Tickets.Source == config.SourceNative {
-		return []string{ticketdb.StatusOpen, ticketdb.StatusInProgress, ticketdb.StatusDeferred}
-	}
-	return []string{"open", "in_progress", "blocked"}
-}
+// workStatuses are the statuses the Work screen lists: all but closed. A
+// deferred ticket is listed as waiting.
+var workStatuses = []string{ticketdb.StatusOpen, ticketdb.StatusInProgress, ticketdb.StatusDeferred}
 
 // addRuns connects each ticket to the run that claimed or was given it.
 func addRuns(ctx context.Context, st *store.Store, rows []routeRow) {
@@ -279,10 +245,9 @@ func addRuns(ctx context.Context, st *store.Store, rows []routeRow) {
 }
 
 // addFiled lists, for each finished run, the open tickets it created and no
-// one has claimed, so the operator can close them as listed. Beads tickets
-// don't record their creator.
+// one has claimed, so the operator can close them as listed.
 func addFiled(ctx context.Context, p *config.Project, rows []routeRow) error {
-	if p.Tickets.Source != config.SourceNative || !slices.ContainsFunc(rows, finished) {
+	if !slices.ContainsFunc(rows, finished) {
 		return nil
 	}
 	s, err := ticketdb.OpenExisting(ticketdb.Path(p), ticketdb.OptionsFor(p))

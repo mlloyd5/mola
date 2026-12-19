@@ -200,7 +200,7 @@ func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, er
 
 // Release returns a ticket in progress to the queue. A run may release only
 // its own. The operator may also clear the assignee of an open or deferred
-// ticket, which Beads allows and an import keeps; its status stays.
+// ticket, which an import (from Beads, say) can bring; its status stays.
 func (s *Store) Release(ctx context.Context, by Actor, id string, g ticket.Guard) (Ticket, error) {
 	return s.change(ctx, id, g, by, "release", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 		if t.Status != StatusInProgress {
