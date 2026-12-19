@@ -1,6 +1,7 @@
 # Native ticket store (design sketch)
 
-Status: proposal. Nothing here is implemented yet. Statements about today's
+Status: phases 1 and 2 are implemented (`internal/ticket`,
+`internal/ticketdb`); the rest is a proposal. Statements about today's
 behavior were checked against the code at `a77073b` and against `bd` 1.4.0.
 
 Mola reads and changes Beads tickets by running `bd` (`internal/ticket`). This
@@ -211,7 +212,7 @@ All writes go through one function in a new package `internal/ticketdb`:
 // writes nothing. Text is checked by the secret scanner before anything is
 // written.
 func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
-	kind string, text []string, fn func(tx *sql.Tx, t *Ticket) (data any, err error)) (Ticket, error)
+	kind string, text []string, fn func(tx *sql.Tx, t *Ticket) (data map[string]any, err error)) (Ticket, error)
 
 // Actor is who writes. Run is MOLA_RUN_ID, or "" for the operator.
 type Actor struct{ Run string }
@@ -223,7 +224,11 @@ revision + 1, updated_at = ? WHERE id = ? AND <guard> RETURNING ...`; run
 `fn`; insert the event; refresh search; commit. The guard is part of the
 `UPDATE` itself, so two processes can't both pass it. No row back means
 `ticket.ErrChanged` if the ID exists and "no ticket <id>" otherwise. Creating
-a ticket is the same steps around an `INSERT`.
+a ticket is the same steps around an `INSERT`. `fn` changes the ticket in
+memory and may query `tx` to check a rule; `change` writes the fields, labels
+and links that differ. A write that would change nothing (a label already
+there, an edit to the same text, a link that exists or doesn't) writes
+nothing and keeps the revision, so it isn't new work.
 
 `Guard` is defined once, in `internal/ticket` (see Go interface). Its
 revision is a string; one that isn't a number can't match a native ticket.
@@ -248,7 +253,9 @@ WHERE id = :id AND revision = :rev
 
 Zero rows changed means someone else claimed it, it was edited, or a blocker
 reopened. Approval needs no separate check: removing the label would have
-changed the revision.
+changed the revision. (The code checks readiness with a query inside the same
+`BEGIN IMMEDIATE` transaction as the guarded `UPDATE`, which holds the write
+lock, so the effect is the same as one statement.)
 
 Status only changes through these commands:
 
@@ -291,9 +298,11 @@ started by hand.
 
 A run may only:
 
-- claim one ticket, then note and release the ticket assigned to it;
+- claim one ticket, then note and release the ticket assigned to it. A run
+  claims at most once, so a second claim is refused even after a release;
 - create tickets, never with the project's `approve_label`. Without `-from`,
-  the new ticket gets a `discovered_from` link to the run's claimed ticket;
+  the new ticket gets a `discovered_from` link to the run's claimed ticket
+  (the one in progress and assigned to it), if it has one;
 - add `waits_for`, `related` or `discovered_from` links whose `ticket_id` is its
   claimed ticket or a ticket it created.
 
