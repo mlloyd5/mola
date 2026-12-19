@@ -26,10 +26,10 @@ var errNoop = errors.New("nothing to change")
 // change applies fn to ticket id inside BEGIN IMMEDIATE, provided the guard
 // holds. It increases the revision, sets updated_at, writes one event, and
 // refreshes the search rows. A failed guard returns ticket.ErrChanged and
-// writes nothing. Text is checked by the secret scanner before anything is
-// written.
+// writes nothing. Text and the actor are checked by the secret scanner before
+// anything is written.
 func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor, kind string, text []string, fn update) (Ticket, error) {
-	if err := s.scan(text...); err != nil {
+	if err := s.scan(append(text, by.Run)...); err != nil {
 		return Ticket{}, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -44,12 +44,12 @@ func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
 	err = tx.QueryRowContext(ctx, `UPDATE tickets SET revision = revision + 1, updated_at = ? WHERE id = ?`+where+` RETURNING revision`,
 		append([]any{at, id}, args...)...).Scan(&rev)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Ticket{}, missing(ctx, tx, id)
+		return Ticket{}, s.missing(ctx, tx, id)
 	}
 	if err != nil {
 		return Ticket{}, err
 	}
-	before, err := get(ctx, tx, id)
+	before, err := s.get(ctx, tx, id)
 	if err != nil {
 		return Ticket{}, err
 	}
@@ -105,7 +105,7 @@ func guard(g ticket.Guard) (string, []any) {
 	return where, args
 }
 
-func missing(ctx context.Context, q querier, id string) error {
+func (s *Store) missing(ctx context.Context, q querier, id string) error {
 	var exists bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?)`, id).Scan(&exists); err != nil {
 		return err
@@ -113,7 +113,7 @@ func missing(ctx context.Context, q querier, id string) error {
 	if exists {
 		return ticket.ErrChanged
 	}
-	return fmt.Errorf("no ticket %s", id)
+	return s.noTicket(id)
 }
 
 func (s *Store) scan(text ...string) error {
