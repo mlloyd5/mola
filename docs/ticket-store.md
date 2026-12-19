@@ -1,9 +1,10 @@
 # Native ticket store (design sketch)
 
-Status: phases 1 to 5 are implemented (`internal/ticket`,
-`internal/ticketdb`, `mola ticket`, `tickets.source`, `examples/tickets` and
-the agent skill); export and import (phase 6) and phase 7 are proposals. Statements about today's
-behavior were checked against the code at `a77073b` and against `bd` 1.4.0.
+Status: phases 1 to 6 are implemented (`internal/ticket`,
+`internal/ticketdb`, `mola ticket`, `tickets.source`, `examples/tickets`, the
+agent skill, and export and import including from Beads); phase 7 is the
+owner's decision. Statements about today's behavior were checked against the
+code at `a77073b` and against `bd` 1.4.0.
 
 Mola reads and changes Beads tickets by running `bd` (`internal/ticket`). This
 sketch replaces that with tickets in SQLite, read and written by Mola itself,
@@ -83,11 +84,11 @@ confused with `MOLA_PROJECTS`, the path of `projects.yaml`.)
 (The first sketch set `MOLA_TICKETS` to the database path; see open
 questions.)
 
-Optional (phase 6, not built): `mola ticket export` will write deterministic
-JSONL (one ticket per line, sorted by ID, events included) for committing or
-review. Mola will write the file and never run Git on it. Git is a view,
-never the source of truth. The file belongs outside `state_dir`, which Git
-normally ignores.
+Optional: `mola ticket export` writes deterministic JSONL (one ticket per
+line, sorted by ID, events included) for committing or review, and `mola
+ticket import` restores it into an empty store (see Phase 6 as built). Mola
+writes the file and never runs Git on it. Git is a view, never the source of
+truth. The file belongs outside `state_dir`, which Git normally ignores.
 
 ## Schema
 
@@ -370,9 +371,9 @@ the flow. The inbox runs each `(flow, event ID)` once (`store.Enqueue`). With
   while queued. A dropped delivery is forgotten (`store.Release` with `drop`),
   so it is offered again later. Nothing changes here.
 - **A revision must never repeat for an ID**, or the new version is skipped
-  as already seen. There is no delete, and import refuses IDs that exist.
-  Restoring an older `tickets.db` beside a newer `mola.db` breaks this (see
-  open questions).
+  as already seen. There is no delete, and import refuses a store that has
+  any tickets. Restoring an older `tickets.db` or export beside a newer
+  `mola.db` breaks this (see Decisions and Phase 6 as built).
 
 `Current` still copies the revision into the event (`.revision`, a decimal
 string as today), and the flow's claim passes it back as `-rev`.
@@ -487,7 +488,9 @@ and changes nothing another writer read, so it takes no guard.
 | `release <id>` | operator; claim owner | |
 | `close <id> [-force] [-note text]` | operator | |
 | `close -filed-by <run-id> [-note text] [-yes]` | operator | Lists every open or deferred ticket that run created and that no one has claimed, asks unless `-yes`, then closes exactly the tickets listed (`ticketdb.CloseFiled`): each close is guarded by the revision shown and an empty assignee. Tickets claimed or edited since the list, or with open children, are skipped and listed with the reason; skips don't fail the command. Tickets the run filed after the list stay open, and the command says how many. The question goes to stderr; without a terminal on stdin (`/dev/null` counts as none) it refuses and says to pass `-yes`. A run is refused before anything is listed. The run ID may be given as `mola:<run-id>`, as `show` prints it; an empty one is refused, since it would mean the operator. |
-| `export`, `import` (phase 6, not built) | operator | JSONL; `import -from-beads` for migration. |
+| `export [-o file]` | operator | Every ticket with its labels, links and events, one JSON line each, sorted by ID. Without a `tickets.db` it writes nothing. `-o` replaces the file only once the export is complete. |
+| `import <file\|->` | operator | Restores an export into a store with no tickets, in one transaction. Checks every line first, so a refused file creates nothing. |
+| `import -from-beads [-default-type T]` | operator | Runs `bd export` in the project and imports it with the mapping under Decisions. Works in a Beads project; prints what it mapped. |
 
 Conventions:
 
@@ -546,9 +549,9 @@ Conventions:
   or creates `mola.db`. `main` exits 13 when the error is `ticket.ErrChanged`.
   It checks after redaction: the wrapper that replaces a message holding a
   secret still reports `ErrChanged`.
-- In a project whose source is Beads, every command but `help` is refused
-  and says to use `bd`, so nothing is written to a store that routing
-  doesn't read. `import -from-beads` will be the exception (phase 6).
+- In a project whose source is Beads, every command but `help` and `import
+  -from-beads` is refused and says to use `bd`, so nothing is written to a
+  store that routing doesn't read. The import is how such a project moves.
 
 `examples/tickets` is the Beads example with `scripts/beads.sh` replaced by
 two `mola ticket` calls, claim and note. Its `resolve` flow has no native
@@ -574,9 +577,10 @@ dashboard, or `mola ticket release` and `close` from a terminal.
 
 `bd export` (1.4.0) writes one JSON object per ticket with `labels`,
 `dependencies` (`issue_id`, `depends_on_id`, `type`), `comments` and `notes`,
-which is everything import needs.
+which is everything import needs. The shape as checked against 1.4.0 is under
+Phase 6 as built.
 
-1. Stop `serve`. Save `mola route -json` for comparison.
+1. Stop `serve`. Save `mola route` for comparison.
 2. `mola ticket import -from-beads` runs `bd export` in the project and writes
    `tickets.db` in one transaction. It refuses a store that already has
    tickets. It keeps IDs (per-ticket run limits are keyed on `issue`), labels
@@ -586,9 +590,13 @@ which is everything import needs.
    ticket's revision is its number of events. Text is scanned like any write;
    a finding stops the import and names the ticket and field. Statuses, types
    and dependency kinds the schema lacks are mapped as listed under
-   Decisions.
+   Decisions. It prints how many tickets, events and links came from each
+   Beads status, type and dependency kind, and the Beads fields it had no
+   place for. It is the one `mola ticket` command a Beads project accepts,
+   and it only reads Beads.
 3. Set `tickets.source: native` and compare `mola route` with the saved copy.
-   Destinations should match.
+   Destinations should match, except that a ticket already handled under
+   Beads (`done (fix)`) shows as `→ fix`: its event ID changed form (step 5).
 4. Replace the flows' `bd` calls with `mola ticket claim` and `note`.
 5. Start `serve`. Event IDs change form, so deliveries queued under Beads are
    dropped as edited and queued again, and each approved, ready, unclaimed
@@ -702,7 +710,7 @@ Tests that show nothing changed:
   closed and the source starts over, so a restore or `rm -rf .mola` under a
   running `serve` is seen. After `Close` every call fails.
 - `mola ticket` in a Beads project refuses every command but `help`, which
-  also works outside a project. (`import -from-beads` is phase 6.)
+  also works outside a project. (`import -from-beads` came in phase 6.)
 - The dashboard keeps one reading per project. On each refresh (about once a
   second, one reading at a time) it reads native projects again and reuses a
   Beads project's reading until it is 30 s old. **g** reads both. A decision
@@ -747,6 +755,103 @@ Tests that show nothing changed:
   only `sh`. It also pins what the README says of the example: event fields
   reach a shell only through `quote`, a ticket runs at most three times, and
   a priority 3 task is unrouted.
+
+### Phase 6 as built
+
+`internal/ticketdb/transfer.go` (export, import), `frombeads.go` (the Beads
+mapping) and `cmd/mola/ticket_transfer.go`.
+
+**Export shape.** One line per ticket, sorted by ID (byte order), ending in a
+newline; an empty store gives an empty output. Each line is the ticket as
+`show -json` gives it, without `notes`, followed by its events, in this
+order:
+
+```json
+{"id":"t-3f9k","title":"…","description":"…","acceptance":"…","type":"bug","priority":1,
+ "status":"in_progress","assignee":"mola:<run-id>","defer_until":"…","revision":"3",
+ "created_by":"operator","created_at":"…","updated_at":"…","closed_at":"…",
+ "labels":["approved"],"links":[{"kind":"waits_for","other":"t-8k2p"}],
+ "events":[{"revision":"1","at":"…","actor":"operator","kind":"create","data":{…}}, …]}
+```
+
+(Shown wrapped; it is one line.) `defer_until` and `closed_at` are left out
+when unset, labels and links are sorted as a read returns them, and events
+are in revision order with `data` exactly as stored. The store's `seq` isn't
+exported: import numbers events again in ID and revision order. The same
+store always exports the same bytes, and export, import, export gives the
+same bytes again. Export reads in one statement, so it sees one version of
+the store while others write.
+
+**Import** reads the whole input and checks it before opening the store, so
+a refused file creates no `tickets.db`, and then writes in one transaction
+that first refuses a store with any ticket. It refuses, naming the line and,
+when it is a plain word, the ticket: malformed JSON, more than one value on a
+line, unknown fields (a `bd export` line is pointed at `-from-beads`), an ID
+that fails the ID check (`ticket.ValidID`: letters, digits, `.`, `_`, `-`,
+starting with a letter or digit, which Beads IDs such as `demo-c6d.1` pass)
+or is used twice, an unknown type, status, link or event kind, priority
+outside 0 to 4, a title that isn't one line, a time not in the store's
+layout, an empty label or creator, a link to itself or to a ticket not in the
+input, a `waits_for` cycle, and events that aren't exactly revisions 1 to
+`revision`. Every piece of text goes through the secret scanner: title,
+description, acceptance, assignee, creator, labels, each event's actor and
+every string and key in its `data`. A finding names the field ("event 4
+(note) data") and never the value. Blank lines are skipped. IDs, revisions,
+events, timestamps, statuses and assignees are kept, so event IDs and claims
+read as before, a run that claimed once can't claim again, and search finds
+the same notes.
+
+**Restoring an older export.** `mola.db` remembers which `<id>@<revision>`
+each flow handled. Restore an export older than the `tickets.db` it replaces
+and the next edits reuse revisions that already ran: such a version is skipped
+as `done (flow)` until the ticket changes past the old revision. This is the
+caveat agreed under Decisions; it is documented, not fixed. `import` prints a
+warning on stderr when the project has a `mola.db`. Deleting `mola.db` avoids
+it at the cost described under "Where tickets live".
+
+**`bd export` as checked against 1.4.0.** One object per line with `_type`
+(`"issue"`; memories and infrastructure beads are left out unless asked
+for), `id`, `title`, `description`, `design`, `acceptance_criteria`,
+`notes` (one string, appended notes joined by newlines), `status`,
+`priority` (present even when 0), `issue_type`, `assignee`, `owner` (an
+email), `created_at`, `created_by`, `updated_at`, `started_at`, `closed_at`,
+`close_reason` (`"Closed"` unless given), `defer_until`, `external_ref`,
+`labels`, `dependencies` (each `issue_id`, `depends_on_id`, `type`,
+`created_at`, `created_by`, `metadata`), `comments` (each `id`, `issue_id`,
+`author`, `text`, `created_at`) and counts. Empty fields are left out. A
+dependency belongs to `issue_id`: `bd dep add A B` (A depends on B) is
+`{"issue_id":"A","depends_on_id":"B","type":"blocks"}`, so it becomes
+`(A, B, waits_for)`, and `--parent` and `parent-child` put the child in
+`issue_id`. Beads has more statuses (`pinned`, `hooked`) and types
+(`decision`, `spike`, `story`, `milestone`, and system types) than the
+store.
+
+**Choices the design left open**, taken the simplest way:
+
+- A Beads status other than `open`, `in_progress`, `blocked`, `deferred` or
+  `closed` stops the import, naming it; there is no `-default-status`.
+  `deferred` keeps its `defer_until`, so it reads "deferred until".
+- `-default-type` takes any native type, not only `task`.
+- Events per ticket, in order: `create` at `created_at` by `created_by`
+  (`operator` when empty), whose data also holds `status`, `assignee`,
+  `defer_until`, `closed_at` and `"imported_from": "beads"`; `design`, as a
+  note `Design:\n…`; each comment, at its time, by its author; `notes`, at
+  `updated_at`; and a close reason other than bd's default, as `Closed: …`.
+  Design text and close reasons aren't named in the design, but dropping
+  them would lose text. Notes with no recorded author are by `beads`.
+- No `claim` event is invented for an imported claim. The assignee is kept,
+  so the claim's run can still note and release its ticket, but that run
+  could claim once more; it is already running, so this doesn't arise.
+- Times are converted to UTC and cut to the second. A closed ticket without
+  `closed_at` uses `updated_at`; an open one drops it.
+- Two Beads dependencies that map to the same link (`related` and `tracks`
+  to one ticket) become one link; the summary counts links stored.
+- Fields with nothing to keep them in (`external_ref`, `due_at`, …) are
+  listed as "not imported" with how many tickets had them; `owner`,
+  `started_at` and the counts are dropped silently.
+- `import` without `-from-beads` is still refused in a Beads project, after
+  the flag is parsed, so `import -- -from-beads` can't get through.
+- An input with no tickets is refused rather than creating an empty store.
 
 ### Tests for later phases
 
@@ -796,7 +901,7 @@ Tests that show nothing changed:
 - **5.** The `examples/tickets` project from approval to completion, like
   `TestBeadsRouting` but with no external program, so it runs by default.
 - **6.** Export twice gives identical bytes. Export then import into an empty
-  store gives an equal store. Import refuses an ID that exists. From Beads,
+  store gives an equal store. Import refuses a store with any ticket. From Beads,
   behind `MOLA_TEST_BEADS=1`: statuses, dependencies, notes and comments
   arrive, and a secret in Beads text stops the import.
 
@@ -812,9 +917,10 @@ Agreed with the owner on 2026-12-18:
 - A label change, including holding then re-approving, counts as new work.
   It follows from "every change increases the revision"; a second counter for
   text only would bring the label race back.
-- Restoring an older `tickets.db` beside a newer `mola.db` reuses revisions,
-  so a later edit can be skipped as already seen (`mola route` shows it as
-  `done (flow)`). Documented, not fixed.
+- Restoring an older `tickets.db` or export beside a newer `mola.db` reuses
+  revisions, so a later edit can be skipped as already seen (`mola route`
+  shows it as `done (flow)`). Documented, not fixed; `import` warns when a
+  `mola.db` is present (Phase 6 as built).
 - Tickets are per `state_dir`. No shared `tickets.path` yet.
 - `tickets.source` is required whenever a project has `routes`.
 - Import from Beads: `blocked` becomes `deferred`, `blocks` becomes

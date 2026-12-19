@@ -108,7 +108,7 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 - [x] Optional Beads script project: dependency-aware ready work, revision-guarded claims, status/owner-guarded notes, release and completion. Test competing workers with installed Beads 1.4.0. No follow-up creation.
 - [x] Native ticket store in SQLite (`internal/ticketdb`) behind a `Source` interface, with `mola ticket`, `tickets.source` routing, rules for what a run may write, and follow-up tickets filed by runs that wait for approval. See [docs/ticket-store.md](docs/ticket-store.md).
 - [x] `examples/tickets` (offline, claimed and noted with `mola ticket`) and the `mola-tickets` agent skill.
-- [ ] Ticket export and import, including `import -from-beads`.
+- [x] Ticket export and import (`mola ticket export`, `import`), including `import -from-beads` with the agreed mapping. Verified against `bd` 1.4.0.
 - [ ] Decide whether to keep the Beads adapter, based on use.
 - [x] Ordered routes from approved tickets to flows, with a read-only dry run per ticket, project or list of projects. Recheck approval, revision and destination before starting queued work.
 - [x] Attention and Work screens across listed projects, with confirmed operator decisions that act on the item as it was shown.
