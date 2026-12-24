@@ -45,6 +45,8 @@ type Verdict struct {
 	Note string
 	// Stuck means that Mola won't run the council again by itself.
 	Stuck bool
+	// Tries is how many runs have given no verdict.
+	Tries int
 }
 
 // Verdicts looks up a verdict by CouncilKey.

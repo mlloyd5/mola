@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -315,16 +316,17 @@ func TestCouncilStopsTrying(t *testing.T) {
 	c := newCouncil(t, nil)
 	c.votes("down", "down", "down")
 	id := c.create("a")
-	c.create("b") // spared while the first one shows an outage
-	c.fail(store.CouncilDue, "rate limited")
-	if n := len(c.runs("triage")); n != 1 {
-		t.Fatal("went on with the next ticket in an outage:", n)
+	c.create("b")
+	c.create("c") // spared while the others show an outage
+	c.fail(store.CouncilDue, "no agent answered on two tickets in a row, so the council stopped with 1 more waiting")
+	if n := len(c.runs("triage")); n != 2 {
+		t.Fatal("went on in an outage:", n)
 	}
-	for range 5 {
+	for range 4 {
 		c.fail(store.CouncilDue, "rate limited")
 	}
 	c.triage(0)
-	if n := len(c.runs("triage")); n != 6 {
+	if n := len(c.runs("triage")); n != 9 {
 		t.Fatal("want three runs for each ticket, got", n)
 	}
 	d := c.want(id, ticket.Triaging, "")
@@ -332,8 +334,38 @@ func TestCouncilStopsTrying(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	c.votes("easy", "easy", "easy")
-	if n, err := c.srv.Triage(t.Context(), c.src, store.CouncilNow); n != 2 || err != nil {
+	if n, err := c.srv.Triage(t.Context(), c.src, store.CouncilNow); n != 3 || err != nil {
 		t.Fatal(n, err)
+	}
+}
+
+// Tickets whose own text makes every agent fail don't keep the council from
+// the others, wherever they are in the list.
+func TestCouncilGetsPastTicketsNoAgentAnswers(t *testing.T) {
+	for _, bad := range []int{1, 2} {
+		c := newCouncil(t, map[string]string{"vote.sh": "if grep -q refuse; then echo 'policy refusal' >&2; exit 1; fi\ncat \"$1\"\n"})
+		var ids []string
+		for range 4 {
+			ids = append(ids, c.create("a"))
+		}
+		slices.Sort(ids) // as a sweep lists them
+		for _, id := range ids[:bad] {
+			c.edit(id, "refuse")
+		}
+		judged := 0
+		for range bad { // two refusals look like an outage, once
+			n, err := c.srv.Triage(t.Context(), c.src, store.CouncilNow)
+			if err == nil || !strings.Contains(err.Error(), "policy refusal") {
+				t.Fatal(n, err)
+			}
+			judged += n
+		}
+		if judged != 4-bad {
+			t.Fatalf("judged %d tickets with %d bad", judged, bad)
+		}
+		for _, id := range ids[bad:] {
+			c.want(id, ticket.Unapproved, "fix")
+		}
 	}
 }
 

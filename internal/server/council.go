@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -30,7 +31,7 @@ func Verdicts(st *store.Store) ticket.Verdicts {
 		if err != nil || !ok {
 			return ticket.Verdict{}, err
 		}
-		v := ticket.Verdict{Fields: r.Verdict}
+		v := ticket.Verdict{Fields: r.Verdict, Tries: r.Attempts}
 		switch {
 		case r.Verdict != nil:
 		case r.Judging:
@@ -66,8 +67,8 @@ type NoVerdict struct {
 	Ticket string
 	Run    *store.Run // nil if it never started
 	Reason string
-	// Down means that no agent answered, so the next ticket is likely to
-	// fail the same way.
+	// Down means that no agent answered: there is an outage, or something in
+	// the ticket makes them all fail.
 	Down bool
 }
 
@@ -79,6 +80,11 @@ func (e *NoVerdict) Error() string {
 // verdict, one at a time. It returns how many it judged, and an error that
 // joins a *NoVerdict for each it couldn't. With store.CouncilDue it leaves a
 // ticket whose council failed until the wait after that is over.
+//
+// Two tickets in a row that no agent answers look like an outage and end the
+// sweep, so as not to use up every ticket's tries. One doesn't, because its own
+// text may be the reason. Tickets with the fewest failures go first, so the ones
+// that always fail can't keep the council from the others.
 func (s *Server) Triage(ctx context.Context, src ticket.Source, when store.CouncilWhen) (int, error) {
 	if s.Engine.Project.Tickets.Council == nil {
 		return 0, nil
@@ -90,25 +96,31 @@ func (s *Server) Triage(ctx context.Context, src ticket.Source, when store.Counc
 	if err != nil {
 		return 0, err
 	}
-	n := 0
+	waiting := slices.DeleteFunc(open, func(t ticket.Ticket) bool {
+		return ticket.Decide(s.Engine.Project, t, true).State != ticket.Triaging
+	})
+	slices.SortStableFunc(waiting, func(a, b ticket.Ticket) int { return cmp.Compare(a.Council.Tries, b.Council.Tries) })
+	n, down := 0, 0
 	var failed []error
-	for _, t := range open {
-		if ticket.Decide(s.Engine.Project, t, true).State != ticket.Triaging {
-			continue
-		}
+	for i, t := range waiting {
 		_, run, err := s.triageOne(ctx, src, t.ID, when)
 		if ctx.Err() != nil {
 			return n, ctx.Err()
 		}
 		var none *NoVerdict
-		switch {
-		case err == nil && run != nil:
-			n++
-		case err != nil:
-			failed = append(failed, err)
-		}
 		if errors.As(err, &none) && none.Down {
-			break // don't use up every ticket's tries on one outage
+			down++
+		} else if run != nil {
+			down = 0
+		}
+		if err != nil {
+			failed = append(failed, err)
+		} else if run != nil {
+			n++
+		}
+		if left := len(waiting) - i - 1; down == 2 && left > 0 {
+			failed = append(failed, fmt.Errorf("no agent answered on two tickets in a row, so the council stopped with %d more waiting", left))
+			break
 		}
 	}
 	return n, errors.Join(failed...)
