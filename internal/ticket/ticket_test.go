@@ -22,8 +22,8 @@ func (f *fake) Show(_ context.Context, id string) (Ticket, error) {
 	t.Revision = "7"
 	return t, nil
 }
-func (f *fake) AddLabel(_ context.Context, id, label string, g Guard) error {
-	f.writes, f.guarded = append(f.writes, "add "+id+" "+label), append(f.guarded, g)
+func (f *fake) Approve(_ context.Context, id, flow string, g Guard) error {
+	f.writes, f.guarded = append(f.writes, "approve "+id+" for "+flow), append(f.guarded, g)
 	return nil
 }
 func (f *fake) RemoveLabel(_ context.Context, id, label string, g Guard) error {
@@ -85,7 +85,7 @@ func TestApprove(t *testing.T) {
 	if err := Approve(ctx, f, p, nil, seen, Decide(p, seen, true)); err != nil {
 		t.Fatal(err)
 	}
-	if f.writes[0] != "add w-1 approved" || f.guarded[0] != (Guard{Revision: "7"}) {
+	if f.writes[0] != "approve w-1 for fix" || f.guarded[0] != (Guard{Revision: "7"}) {
 		t.Fatal("approval not guarded by the revision read:", f.writes, f.guarded)
 	}
 }

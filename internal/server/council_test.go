@@ -188,6 +188,49 @@ func TestCouncilJudgesOnceBeforeApproval(t *testing.T) {
 	}
 }
 
+// An approval is for the flow the operator saw, however the route changes.
+func TestApprovalCoversOneFlow(t *testing.T) {
+	ctx := t.Context()
+	c := newCouncil(t, nil)
+	id := c.create("a")
+	c.triage(1)
+	c.approve(id)
+
+	c.edit(id, "b")
+	c.want(id, ticket.Triaging, "")
+	c.ran(0, 0)
+	c.triage(1)
+	c.want(id, ticket.Routed, "fix") // same flow: still approved
+
+	c.votes("hard", "hard", "easy")
+	c.edit(id, "c")
+	c.triage(1)
+	d := c.want(id, ticket.Unapproved, "plan")
+	if !strings.Contains(d.Why, "approved to run fix, but now goes to plan") {
+		t.Fatal(d.Why)
+	}
+	c.ran(0, 0)
+	tk, _ := c.read(id)
+	if _, err := c.s.Claim(ctx, ticketdb.Actor{Run: "r1"}, id, tk.Revision); err == nil || !strings.Contains(err.Error(), "isn't approved to run plan") {
+		t.Fatal("claimed a ticket approved for another flow:", err)
+	}
+	c.approve(id)
+	c.ran(0, 1)
+
+	// Judging the same text again can move it too.
+	c.votes("easy", "easy", "easy")
+	tk, _ = c.read(id)
+	if _, _, err := c.srv.Judge(ctx, c.src, tk, store.CouncilAgain); err != nil {
+		t.Fatal(err)
+	}
+	c.want(id, ticket.Unapproved, "fix")
+	// What the operator saw on screen is out of date.
+	err := ticket.Approve(ctx, c.src, c.srv.Engine.Project, Verdicts(c.srv.Engine.Store), tk, ticket.Decision{Flow: "plan"})
+	if err == nil || !strings.Contains(err.Error(), "now goes to fix") {
+		t.Fatal(err)
+	}
+}
+
 // Agents that didn't answer haven't split: the ticket is held, not sent to
 // the catch-all.
 func TestCouncilOutageIsNotASplit(t *testing.T) {

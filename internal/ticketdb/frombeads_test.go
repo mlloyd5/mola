@@ -28,7 +28,7 @@ func bdExport(t *testing.T) []byte {
 
 func TestFromBeadsMapping(t *testing.T) {
 	ctx := t.Context()
-	recs, sum, err := FromBeads(options(), bdExport(t), "task")
+	recs, sum, err := FromBeads(t.Context(), options(), bdExport(t), "task")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestFromBeadsMapping(t *testing.T) {
 		got = append(got, fmt.Sprintf("%d %s %s %s %s", e.Revision, e.Kind, e.At, e.Actor, e.Data))
 	}
 	want := []string{
-		`1 create 2026-12-19T02:00:00Z alice {"acceptance":"no crash","description":"Steps:\n1. run it","imported_from":"beads","labels":["approved","ui"],"links":[],"priority":1,"status":"open","title":"Crash on empty input","type":"bug"}`,
+		`1 create 2026-12-19T02:00:00Z alice {"acceptance":"no crash","approved_flow":"","description":"Steps:\n1. run it","imported_from":"beads","labels":["approved","ui"],"links":[],"priority":1,"status":"open","title":"Crash on empty input","type":"bug"}`,
 		`2 note 2026-12-19T02:00:00Z beads {"note":"Design:\ncheck the parser first"}`,
 		`3 note 2026-12-19T02:01:00Z bob {"note":"seen it too"}`,
 		`4 note 2026-12-19T02:02:00Z beads {"note":"\u003cb\u003estill\u003c/b\u003e \u0026 again"}`,
@@ -187,7 +187,7 @@ func TestFromBeadsHoldsBack(t *testing.T) {
 		`{"id":"demo-b9","title":"After the epic's children","status":"open","labels":["approved"],`+base+`,"dependencies":[
 			{"issue_id":"demo-b9","depends_on_id":"demo-a1","type":"waits-for"}]}`,
 	)
-	recs, sum, err := FromBeads(options(), data, "task")
+	recs, sum, err := FromBeads(t.Context(), options(), data, "task")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestFromBeadsReportsAll(t *testing.T) {
 	data := replaceLine(t, bdExport(t), "demo-a7", func(m map[string]any) { m["status"] = "pinned" })
 	data = replaceLine(t, data, "demo-a2", func(m map[string]any) { m["title"] = "a\tb" })
 	data = replaceLine(t, data, "demo-a3", func(m map[string]any) { m["status"] = "hooked" })
-	_, _, err := FromBeads(options(), data, "")
+	_, _, err := FromBeads(t.Context(), options(), data, "")
 	if err == nil {
 		t.Fatal("took it")
 	}
@@ -387,7 +387,7 @@ func TestFromBeadsRefusals(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, _, err := FromBeads(options(), c.data, c.defaultType)
+			_, _, err := FromBeads(t.Context(), options(), c.data, c.defaultType)
 			if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), token) || c.defaultType != "story" && !fileLine.MatchString(err.Error()) {
 				t.Fatalf("want %q, got %v", c.want, err)
 			}
@@ -399,7 +399,7 @@ func TestFromBeadsRefusals(t *testing.T) {
 // left out but the fields Mola has no place for.
 func TestFromBeadsIgnoresCounts(t *testing.T) {
 	line := `{"_type":"issue","id":"demo-orb","title":"Follow","status":"in_progress","priority":2,"issue_type":"task","assignee":"mola:run1","owner":"t@example.invalid","created_at":"2026-12-19T02:03:42Z","created_by":"t","updated_at":"2026-12-19T02:03:46Z","started_at":"2026-12-19T02:03:46Z","dependency_count":1,"dependent_count":0,"comment_count":0}`
-	recs, sum, err := FromBeads(options(), []byte(line), "")
+	recs, sum, err := FromBeads(t.Context(), options(), []byte(line), "")
 	if err != nil || len(recs) != 1 || len(sum.NotImported) != 0 {
 		t.Fatal(recs, sum, err)
 	}
@@ -420,7 +420,7 @@ func TestFromBeadsRefusesNativeExport(t *testing.T) {
 	}
 	noEvents := regexp.MustCompile(`,"events":\[.*\]`).ReplaceAll(native.Bytes(), nil)
 	for name, data := range map[string][]byte{"export": native.Bytes(), "type without issue_type": noEvents} {
-		_, _, err := FromBeads(options(), append(bdExport(t), data...), "task")
+		_, _, err := FromBeads(t.Context(), options(), append(bdExport(t), data...), "task")
 		if err == nil || !strings.Contains(err.Error(), "line 9: this looks like mola ticket export output; use mola ticket import <file> without -from-beads") {
 			t.Errorf("%s: %v", name, err)
 		}

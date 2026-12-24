@@ -32,8 +32,8 @@ func (src source) Show(ctx context.Context, id string) (ticket.Ticket, error) {
 	return t.Common(), nil
 }
 
-func (src source) AddLabel(ctx context.Context, id, label string, g ticket.Guard) error {
-	_, err := src.s.AddLabel(ctx, Operator, id, label, g)
+func (src source) Approve(ctx context.Context, id, flow string, g ticket.Guard) error {
+	_, err := src.s.Approve(ctx, Operator, id, flow, g)
 	return err
 }
 
@@ -68,7 +68,7 @@ func (src source) Close() error { return src.s.Close() }
 func (t Ticket) Common() ticket.Ticket {
 	return ticket.Ticket{ID: t.ID, Title: t.Title, Description: t.Description, Acceptance: t.Acceptance,
 		Type: t.Type, Priority: t.Priority, Labels: t.Labels, Status: t.Status, Assignee: t.Assignee,
-		Revision: strconv.FormatInt(t.Revision, 10)}
+		Revision: strconv.FormatInt(t.Revision, 10), ApprovedFlow: t.ApprovedFlow}
 }
 
 func common(ts []Ticket) []ticket.Ticket {

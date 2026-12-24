@@ -199,6 +199,9 @@ func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, er
 		if !slices.Contains(t.Labels, s.approveLabel) {
 			return nil, fmt.Errorf("%s isn't approved (no label %q)", id, s.approveLabel)
 		}
+		if err := s.stillApproved(ctx, *t); err != nil {
+			return nil, err
+		}
 		t.Status, t.Assignee = StatusInProgress, by.String()
 		return map[string]any{"owner": t.Assignee}, nil
 	})
@@ -368,8 +371,21 @@ func (s *Store) Edit(ctx context.Context, by Actor, id string, g ticket.Guard, e
 	})
 }
 
-// AddLabel labels a ticket. Labeling it again writes nothing.
+// AddLabel labels a ticket. Labeling it again writes nothing, except that the
+// approval label approves the ticket for the flow it goes to now.
 func (s *Store) AddLabel(ctx context.Context, by Actor, id, label string, g ticket.Guard) (Ticket, error) {
+	return s.addLabel(ctx, by, id, label, g, s.flowNow)
+}
+
+// Approve adds the approval label for flow, which the operator saw.
+func (s *Store) Approve(ctx context.Context, by Actor, id, flow string, g ticket.Guard) (Ticket, error) {
+	return s.addLabel(ctx, by, id, s.approveLabel, g, func(context.Context, Ticket) (string, error) { return flow, nil })
+}
+
+// addLabel records with the approval label the flow that flow gives. The
+// ticket's history has no kind of its own for this, and needs none: the
+// label event that approves a ticket is the approval.
+func (s *Store) addLabel(ctx context.Context, by Actor, id, label string, g ticket.Guard, flow func(context.Context, Ticket) (string, error)) (Ticket, error) {
 	if err := operatorOnly(by, "label"); err != nil {
 		return Ticket{}, err
 	}
@@ -377,12 +393,63 @@ func (s *Store) AddLabel(ctx context.Context, by Actor, id, label string, g tick
 		return Ticket{}, errors.New("a label can't be empty")
 	}
 	return s.change(ctx, id, g, by, "label", []string{label}, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
-		if slices.Contains(t.Labels, label) {
+		data, had := map[string]any{"label": label}, slices.Contains(t.Labels, label)
+		if label == s.approveLabel {
+			to, err := flow(ctx, *t)
+			if err != nil {
+				return nil, err
+			}
+			had = had && to == t.ApprovedFlow
+			t.ApprovedFlow, data[approvedFlow] = to, to
+		}
+		if had {
 			return nil, errNoop
 		}
-		t.Labels = append(t.Labels, label)
-		return map[string]any{"label": label}, nil
+		if !slices.Contains(t.Labels, label) {
+			t.Labels = append(t.Labels, label)
+		}
+		return data, nil
 	})
+}
+
+// approvedFlow is the key in an event's data that holds the flow an approval
+// was for. The columns query reads it.
+const approvedFlow = "approved_flow"
+
+// flowNow is where t goes, or "" if no rule takes it yet.
+func (s *Store) flowNow(ctx context.Context, t Ticket) (string, error) {
+	d, err := s.decide(ctx, t.Common())
+	return d.Flow, err
+}
+
+// recordApproval adds the flow to a create event's data when the ticket is
+// created approved.
+func (s *Store) recordApproval(ctx context.Context, t *Ticket, data map[string]any) (err error) {
+	if slices.Contains(t.Labels, s.approveLabel) {
+		t.ApprovedFlow, err = s.flowNow(ctx, *t)
+		data[approvedFlow] = t.ApprovedFlow
+	}
+	return err
+}
+
+// stillApproved refuses an approved ticket that goes to another flow than the
+// one it was approved for, or that the council is still to judge. The trigger
+// checks this too; this covers runs that pick a ticket themselves, a council
+// run that would take the ticket it is judging, and a verdict that changed
+// since the run was queued.
+func (s *Store) stillApproved(ctx context.Context, t Ticket) error {
+	d, err := s.decide(ctx, t.Common())
+	switch {
+	case err != nil:
+		return err
+	case d.State == ticket.Triaging:
+		return fmt.Errorf("%s has no route yet: %s", t.ID, d.Why)
+	case d.Flow == t.ApprovedFlow:
+		return nil
+	case d.Flow == "":
+		return fmt.Errorf("%s was approved to run %s, but no route takes it now; the operator approves it again", t.ID, t.ApprovedFlow)
+	}
+	return fmt.Errorf("%s isn't approved to run %s, where it goes now; the operator approves it again", t.ID, d.Flow)
 }
 
 // RemoveLabel removes a label. Removing one that isn't there writes nothing.

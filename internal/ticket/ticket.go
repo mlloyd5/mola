@@ -28,6 +28,9 @@ type Ticket struct {
 	Status      string
 	Assignee    string
 	Revision    string
+	// ApprovedFlow is the flow the operator's approval was for, or "" if
+	// there was no route then. It means nothing without the approval label.
+	ApprovedFlow string
 	// Council is what the council made of this text. The zero value is a
 	// ticket it hasn't judged (see Judge).
 	Council Verdict
@@ -96,7 +99,9 @@ type Source interface {
 	// Show returns one ticket. List, Ready and Show all set its Revision.
 	Show(ctx context.Context, id string) (Ticket, error)
 
-	AddLabel(ctx context.Context, id, label string, g Guard) error
+	// Approve adds the approval label and records that it is for flow,
+	// also when the label is already there.
+	Approve(ctx context.Context, id, flow string, g Guard) error
 	RemoveLabel(ctx context.Context, id, label string, g Guard) error
 	Update(ctx context.Context, id string, g Guard, c Change) error
 
@@ -149,7 +154,7 @@ func (t Ticket) Event(id string, d Decision) event.Event {
 // States of a ticket with respect to routing.
 const (
 	Routed     = "routed"     // a flow will pick it up
-	Unapproved = "unapproved" // needs the approval label
+	Unapproved = "unapproved" // needs approval for this flow
 	Waiting    = "waiting"    // assigned, blocked or deferred
 	Unrouted   = "unrouted"   // no rule matches
 	Triaging   = "triaging"   // a rule needs the council's verdict first
@@ -169,6 +174,10 @@ type Decision struct {
 
 // Decide applies the project's routes to t. ready is the source's own answer
 // to whether the ticket is unblocked and unassigned.
+//
+// An approval covers the flow the operator saw. If the ticket now goes to
+// another one, because it was edited or judged again or because the routes
+// changed, it is unapproved until the operator looks again.
 func Decide(p *config.Project, t Ticket, ready bool) Decision {
 	d := Decision{State: Unrouted, Why: "no route matches"}
 	if len(p.Routes) == 0 {
@@ -199,6 +208,10 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 		d.State, d.Why = Waiting, "blocked or deferred"
 	case !slices.Contains(t.Labels, p.Tickets.ApproveLabel):
 		d.State, d.Why = Unapproved, "needs label "+p.Tickets.ApproveLabel
+	case t.ApprovedFlow == "":
+		d.State, d.Why = Unapproved, "approved before it had a route; approve it again to run "+d.Flow
+	case t.ApprovedFlow != d.Flow:
+		d.State, d.Why = Unapproved, fmt.Sprintf("approved to run %s, but now goes to %s; approve it again", t.ApprovedFlow, d.Flow)
 	}
 	return d
 }
@@ -232,7 +245,7 @@ func Approve(ctx context.Context, src Source, p *config.Project, verdicts Verdic
 	case d.Flow == "":
 		return fmt.Errorf("%s has no flow to approve it for: %s", t.ID, d.Why)
 	}
-	return src.AddLabel(ctx, t.ID, p.Tickets.ApproveLabel, Guard{Revision: now.Revision})
+	return src.Approve(ctx, t.ID, d.Flow, Guard{Revision: now.Revision})
 }
 
 // Hold removes the approval label.

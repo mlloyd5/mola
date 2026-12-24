@@ -152,7 +152,7 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 			}
 		case workUnrouted:
 			if slices.Contains(r.t.Labels, eng.Project.Tickets.ApproveLabel) {
-				s.ticket(put(6, "unrouted", p, what, "", "Approved, but no rule matches. Add a route or change its type or labels"), p, eng, r)
+				s.ticket(put(6, "unrouted", p, what, "", "Approved, but no rule matches. Add a route or change its type or labels, then approve it again"), p, eng, r)
 			}
 		case workTriaging:
 			if r.Decision.Stuck {

@@ -102,7 +102,9 @@ func newNativeFiles(t *testing.T, files map[string]string, wrap func(ticket.Sour
 	if _, err := os.Stat(ticketdb.Path(p)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("polling created tickets.db:", err)
 	}
-	s, err := ticketdb.Open(ticketdb.Path(p), ticketdb.OptionsFor(p))
+	o := ticketdb.OptionsFor(p)
+	o.Decide = ticketdb.Decider(p, Verdicts(st))
+	s, err := ticketdb.Open(ticketdb.Path(p), o)
 	b.check(err)
 	t.Cleanup(func() { s.Close() })
 	return b, s

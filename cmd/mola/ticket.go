@@ -144,6 +144,7 @@ func (c *ticketCmd) path() string { return ticketdb.Path(c.p) }
 func (c *ticketCmd) options() ticketdb.Options {
 	o := ticketdb.OptionsFor(c.p)
 	o.Secrets = c.secrets
+	o.Decide = ticketdb.Decider(c.p, councilVerdicts(c.p))
 	return o
 }
 
@@ -295,6 +296,7 @@ func (c *ticketCmd) create(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	c.warnNoRoute(t)
 	_, err = fmt.Fprintln(c.out, t.ID)
 	return err
 }
@@ -857,6 +859,14 @@ func (c *ticketCmd) write(fn func(*ticketdb.Store) (ticketdb.Ticket, error)) err
 	return nil
 }
 
+// warnNoRoute says that an approval doesn't cover a flow yet. An approval is
+// for the route the ticket has when it is given.
+func (c *ticketCmd) warnNoRoute(t ticketdb.Ticket) {
+	if len(c.p.Routes) > 0 && t.ApprovedFlow == "" && slices.Contains(t.Labels, c.p.Tickets.ApproveLabel) {
+		fmt.Fprintf(c.errOut, "%s has no route yet, so this approval starts nothing; approve it again when mola route %s shows a flow\n", t.ID, t.ID)
+	}
+}
+
 func (c *ticketCmd) link(ctx context.Context, args []string) error {
 	return c.linkCmd(ctx, "link", args)
 }
@@ -964,7 +974,11 @@ func (c *ticketCmd) label(ctx context.Context, args []string) error {
 		if *remove {
 			return s.RemoveLabel(ctx, c.by, pos[0], pos[1], g)
 		}
-		return s.AddLabel(ctx, c.by, pos[0], pos[1], g)
+		t, err := s.AddLabel(ctx, c.by, pos[0], pos[1], g)
+		if err == nil && pos[1] == c.p.Tickets.ApproveLabel {
+			c.warnNoRoute(t)
+		}
+		return t, err
 	})
 }
 

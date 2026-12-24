@@ -371,6 +371,19 @@ func verdictText(c *config.Council, v ticket.Verdict) string {
 	return strings.Join(parts, ", ")
 }
 
+// councilVerdicts reads verdicts for a command that has no mola.db open. It
+// opens the file only if a ticket has to be judged, and never creates it.
+func councilVerdicts(p *config.Project) ticket.Verdicts {
+	return func(ctx context.Context, key string) (ticket.Verdict, error) {
+		st, err := openExisting(p)
+		if st == nil {
+			return ticket.Verdict{}, err
+		}
+		defer st.Close()
+		return server.Verdicts(st)(ctx, key)
+	}
+}
+
 // cmdTriage runs the council now instead of waiting for mola serve.
 func cmdTriage(ctx context.Context, srv *server.Server, args []string, w io.Writer) error {
 	fs := newFlags("triage")

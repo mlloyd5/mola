@@ -3,6 +3,7 @@ package ticketdb
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -97,7 +98,7 @@ type BeadsSummary struct {
 // ticket and the Beads field, never the value. Every ticket that can't be
 // imported is reported at once. A mola ticket export is refused outright,
 // since mapping it as Beads would drop its history.
-func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSummary, error) {
+func FromBeads(ctx context.Context, o Options, export []byte, defaultType string) ([]Record, BeadsSummary, error) {
 	s, err := settings(o)
 	if err != nil {
 		return nil, BeadsSummary{}, err
@@ -148,7 +149,7 @@ func FromBeads(o Options, export []byte, defaultType string) ([]Record, BeadsSum
 	counts := map[[3]string]int{}
 	var recs []Record
 	for i, bi := range issues {
-		r, err := s.fromBeads(bi, defaultType, exported, counts, sum.LinksDropped)
+		r, err := s.fromBeads(ctx, bi, defaultType, exported, counts, sum.LinksDropped)
 		if err != nil {
 			errs = append(errs, s.atBeads(lines[i], bi.ID, err))
 			continue
@@ -208,7 +209,7 @@ func beadsLink(kind string) string {
 	return Related
 }
 
-func (s *Store) fromBeads(bi beadsIssue, defaultType string, exported map[string]bool, counts map[[3]string]int, dropped map[[2]string]int) (Record, error) {
+func (s *Store) fromBeads(ctx context.Context, bi beadsIssue, defaultType string, exported map[string]bool, counts map[[3]string]int, dropped map[[2]string]int) (Record, error) {
 	if bi.Kind != "" && bi.Kind != "issue" {
 		return Record{}, fmt.Errorf("a %s record, not an issue; run bd export without --all", s.shown(bi.Kind))
 	}
@@ -303,6 +304,9 @@ func (s *Store) fromBeads(bi beadsIssue, defaultType string, exported map[string
 		if v != "" {
 			create[k] = v
 		}
+	}
+	if err := s.recordApproval(ctx, &t, create); err != nil {
+		return Record{}, err
 	}
 	r := Record{Ticket: t}
 	add := func(at, actor, kind string, data map[string]any) error {

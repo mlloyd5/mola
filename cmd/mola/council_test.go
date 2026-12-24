@@ -78,12 +78,17 @@ func TestTriageCommand(t *testing.T) {
 	answer("easy")
 	cli("judged 1 ticket\n", "triage")
 	cli("council: effort easy", "route", id)
+
+	// Approved before there was a route, so it has to be approved for it.
+	cli("unapproved (fix)", "route")
+	ok(t, dir, "", "label", id, "approved")
 	cli("→ fix", "route")
 
 	cli("already judged: effort easy", "triage", id)
 	answer("hard")
 	cli(id+": effort hard", "triage", "-force", id)
-	cli("→ plan", "route")
+	cli("unapproved (plan)", "route")
+	cli("approved to run fix, but now goes to plan", "route", id)
 	refused("usage", "triage", "-force")
 }
 

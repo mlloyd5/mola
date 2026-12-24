@@ -44,9 +44,9 @@ func TestSourceOperatorActions(t *testing.T) {
 	if snapshot(t, s) != before {
 		t.Fatal("a refused approval wrote")
 	}
-	// The label is guarded by the revision the operator saw.
-	if err := src.AddLabel(ctx, a.ID, "approved", ticket.Guard{Revision: seen.Revision}); !errors.Is(err, ticket.ErrChanged) {
-		t.Fatal("stale label guard:", err)
+	// The approval is guarded by the revision the operator saw.
+	if err := src.Approve(ctx, a.ID, "fix", ticket.Guard{Revision: seen.Revision}); !errors.Is(err, ticket.ErrChanged) {
+		t.Fatal("stale approval guard:", err)
 	}
 	seen, _ = src.Show(ctx, a.ID)
 	if err := ticket.Approve(ctx, src, p, nil, seen, ticket.Decide(p, seen, true)); err != nil {

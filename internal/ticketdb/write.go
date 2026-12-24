@@ -268,6 +268,9 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, t Ticket, by Actor) (Tic
 	}
 	data := map[string]any{"title": t.Title, "description": t.Description, "acceptance": t.Acceptance,
 		"type": t.Type, "priority": t.Priority, "labels": t.Labels, "links": t.Links}
+	if err := s.recordApproval(ctx, &t, data); err != nil {
+		return Ticket{}, err
+	}
 	if err := addEvent(ctx, tx, t.ID, 1, t.CreatedAt, by, "create", data); err != nil {
 		return Ticket{}, err
 	}
