@@ -51,7 +51,7 @@ In another terminal pointing to the same project, run:
 
 Attention and Work cover all projects. The other screens show one at a time; press **o** for the next. Use **1–8** or **←/→** to change screens, **↑/↓** to select and **q** to quit. **Enter** reads a ticket or opens a run's timeline, **t** opens a ticket's timeline, **d** opens a candidate's digest-checked patch and **Esc** goes back.
 
-The footer lists the decisions available for the selected row. **Each one asks first; press y to go ahead.**
+The footer lists the decisions available for the selected row. **Each one asks first; press y to go ahead, or Enter when it asks for text.**
 
 | Key | Decision |
 |---|---|
@@ -62,10 +62,10 @@ The footer lists the decisions available for the selected row. **Each one asks f
 | `m` mark failed | Same as `mola reconcile`, for stale manual runs |
 | `p` promote | Same verification and promotion as `mola promote`. Verification runs trusted project commands |
 | `x` dismiss | Hide a failed run or a winner from Attention. Its history is kept |
-| `x` close | Close a ticket nobody should work on, with an optional reason in its notes |
-| `n` run now | Start `mola poll` for a ticket's or flow's flow, or `mola run` for a manual flow with inputs you type. It runs in the background, keeps going if you quit, and logs to `.mola/logs/` |
+| `x` close | Close a ticket nobody should work on, with an optional reason in its notes. Fails if the ticket was edited after you read it |
+| `n` run now | Start `mola poll` for a ticket's or flow's flow, or `mola run` for a manual flow with inputs you type. It runs in the background and keeps going if you quit. The message names its process, so you can stop it with `kill PID`, and its log in `.mola/logs/` |
 
-**Space** marks a row and **\*** marks every row with a decision; on Work, **Space** on a project marks all its tickets. With rows marked, a decision key asks once and applies to every marked row that offers it, for example to close all the tickets from a planning run you don't want.
+**Space** marks a row and **\*** marks every row with a decision; on Work, **Space** on a project marks all its tickets. With rows marked, a decision key lists what it will do to each marked row that offers it and asks once, for example to close all the tickets from a planning run you don't want. A row that changes after you mark it is unmarked. See [deciding for several rows](docs/tui.md#deciding-for-several-rows).
 
 Local state refreshes about once a second. While Attention or Work is open, tickets are read again on each refresh; press **g** to read them now. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
 

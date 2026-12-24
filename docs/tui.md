@@ -18,6 +18,7 @@ The mockups are screen text captured from the real program in a pseudo-terminal,
 
 - **Live** and the active timeline use two small flows added to the copy, `slow-par` and `slow-worker`, whose shell agents sleep so there is something to see. The stale run in the copied data never finished.
 - **Inbox** rows, also seen in Attention, were created with Mola's own storage functions, because reaching `review` and `quarantined` otherwise needs a crashed worker and an unusable payload.
+- **[Deciding for several rows](#deciding-for-several-rows) and [starting work](#starting-work)** use the flows of [examples/tickets](../examples/tickets) in two new projects, plus a manual flow named `ask`.
 - **The database error** was forced by renaming a table while the dashboard was open.
 - **The loading screen** was rendered directly from the dashboard code, because it normally disappears too quickly to capture.
 
@@ -31,8 +32,8 @@ Plain text can't show color. In the terminal the open screen's tab and the selec
 | Tabs | Line 2 | The eight screens. Highlighting marks the open one. |
 | Project | Line 3 | `all projects` and when the oldest ticket rows were read, or the project shown. A timeline adds its run ID. |
 | Rows | Middle | The list. `›` marks the selected row. A long list scrolls to keep the selection in view, with no scroll indicator. |
-| Detail | Third from last | More about the selected row |
-| Message | Second from last | A question, the result of a decision, or an error. Normally blank. |
+| Detail | Above the message | More about the selected row |
+| Message | Above the key hints | A question, the result of a decision, or an error. Normally one blank line; a long message takes up to three. |
 | Key hints | Last line | What the selected row offers, then general keys. `j`/`k` and `1`–`8` also work but aren't listed. |
 
 Local state refreshes about once a second. While Attention or Work is open, tickets are read again on each refresh, at once after a decision about a ticket, and when you press `g`. The project line says `reading…` until the first reading arrives.
@@ -66,9 +67,9 @@ Pressing a decision key, such as `a` to approve, never acts by itself. The quest
 
 Press `y` to go ahead. Any other key cancels, except `q` and `Ctrl-C`, which quit the dashboard.
 
-A question about a list too long for one line, such as `f` close filed, shows the list in place of the rows. `↑`/`↓` scroll it, and `y` works only once its last line has been on screen.
+A question about a list too long for one line, such as `f` close filed or any decision about several rows, shows the list in place of the rows. `↑`/`↓` scroll it, and `y` (or `Enter`, if it takes text) works only once its last line has been on screen. If the terminal is too small to show any of the list, make it taller.
 
-Some questions also take a line of text: a reason when closing a ticket, or a manual flow's inputs. Type it, then press `Enter` to go ahead or `Esc` to cancel; `q` is typed like any other letter. `Backspace` deletes a character and `Ctrl-U` clears the line. A reason or input that looks like it contains a secret is refused before anything is written or started.
+Some questions also take a line of text: a reason when closing a ticket, or a manual flow's [inputs](#starting-work). Type it, then press `Enter` to go ahead or `Esc` to cancel; `q` is typed like any other letter. `Backspace` deletes a character and `Ctrl-U` clears the line. Text that looks like it contains a secret is refused: the line above says so, and `Enter` does nothing until you remove it.
 
 ```text
  Close api-opz without doing it?
@@ -80,29 +81,80 @@ While a decision is being carried out, the message line says `Working:` and the 
 
 ## Deciding for several rows
 
-`Space` marks the selected row and moves down; on a project row of [Work](#2-work) it marks every ticket in that project. `*` marks every row on the screen that offers a decision. Pressing `Space` or `*` again on rows that are all marked unmarks them, and `Esc` clears every mark. Marks are cleared when you change screen or project.
+`Space` marks the selected row and moves down; on a project row of [Work](#2-work) it marks every ticket in that project. `*` marks every row on the screen that offers a decision. Pressing `Space` or `*` again when those rows are all marked unmarks them, and `Esc` clears every mark. Marks are also cleared after any decision and when you change screen or project.
 
-While anything is marked, a mark column appears, and decision keys act on the marked rows, not on the selected one. The hints list every decision that some marked row offers:
+While anything is marked, a mark column appears, and decision keys act on the marked rows, not on the selected one. The hints list every decision that some marked row offers. A key that means two things for them shows both, as in `x dismiss/close`:
 
 ```text
-   web   ·   3 tickets
- › ● unapproved  → plan         web-a1       P2  Bad idea one
-   ● unapproved  → plan         web-a2       P2  Bad idea two
-   ● running     → plan         web-a3       P2  Bad idea three
+ MOLA  / mission control    16:38:56
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 16:38:56
+     web   ·   5 tickets
+ › ●   unapproved  → plan         web-86po     P2  Document the CSV format
+   ●   unapproved  → plan         web-dkc9     P2  Add an export button
+   ●   unapproved  → plan         web-nu5a     P2  Stream large exports
+   ●   unapproved  → plan         web-vhcs     P2  Plan: CSV exports
+   ●   in progress → plan         web-h9i5     P1  Dark mode
+     api   ·   1 ticket
+       unapproved  → fix          api-t0cc     P1  Crash on empty input
 
- 3 marked: a approve  n run now  x close   esc unmark   ↑↓ select   ←→ tabs   q quit
+
+ needs label approved
+
+ 5 marked: a approve  x close  h hold   esc unmark   ↑↓ select   ←→ tabs   q quit
 ```
 
-The question names the rows it covers and how many marked rows don't offer that decision; those are left alone. For example, after a planning run whose tickets you don't want, mark the project row and press `x`: running tickets are skipped, and the rest are closed with one reason. Each row is then decided in turn, with the same checks as on its own, and the message line counts how many succeeded and shows the first failure.
+The question is about a list, with one line for each row: what will happen to it and, for a ticket, its flow and title. Approving starts with a count for each flow. Marked rows that don't offer the decision are left alone, and the question says how many:
+
+```text
+ MOLA  / mission control    16:38:56
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 16:38:56
+ 4 to run plan in web
+
+ web-86po  approve to run plan in web  ·  Document the CSV format
+ web-dkc9  approve to run plan in web  ·  Add an export button
+ web-nu5a  approve to run plan in web  ·  Stream large exports
+ web-vhcs  approve to run plan in web  ·  Plan: CSV exports
+
+
+
+
+
+ Approve 4 marked, as listed above? 1 other marked can't and is left alone.
+ ↑↓ scroll   y yes   esc cancel
+```
+
+Each row is then decided in turn, with the same checks as on its own. A parent ticket is closed after its children, whatever the order of the list. The message line counts how many succeeded and shows the first failure. Rows that failed stay marked, so you can try them again.
+
+**A mark holds for the row as you saw it.** If a marked ticket's text, labels, state or flow changes, or another run takes the row over, the mark is dropped and the message line says `… changed and was unmarked`. If you opened a ticket's text and it has changed since, approving, completing or closing the marked rows is refused until you read it again or unmark it.
+
+For example, after a planning run whose tickets you don't want, mark the project row and press `x`: tickets that someone is working on are skipped, and the rest are closed with one reason.
 
 ## Starting work
 
-`n` starts a worker without waiting for `mola serve` or the next poll. It is offered on `routed` and `queued` tickets in Attention and Work, and on each flow in [Flows](#4-flows).
+`n` starts a worker without waiting for `mola serve` or the next poll. It is offered on `routed` and `queued` tickets in [Work](#2-work) and on each flow in [Flows](#4-flows).
 
-- For a flow with a trigger it runs `mola poll FLOW` once, which runs everything ready for that flow, not only the selected ticket. Marked tickets of the same flow start one worker.
-- For a manual flow the question asks for inputs as `key=value` pairs, as `mola run FLOW -set key=value` would take them. A word without `=` continues the previous value, so `question=why is it slow n=2` gives two inputs.
+- **Run now** on a ticket, or on a flow that receives tickets, runs `mola poll FLOW` once. That runs everything ready for the flow, not only the selected ticket. Marked tickets of the same flow start one worker.
+- **Poll now** on a flow with another trigger also runs `mola poll FLOW` once. There may be nothing to run: a `cron` flow runs only if a scheduled time has passed since its last poll, and its first poll only starts counting.
+- **Run** on a manual flow asks for inputs as `key=value` pairs, as `mola run FLOW -set key=value` would take them. A word without `=` continues the previous value, so `question=why is it slow n=2` gives two inputs. Put a value in double quotes to keep it as typed; inside them, write `\"` for a quote and `\\` for a backslash. The line above the text names the fields it gives:
 
-The worker runs in its own session, so it keeps going if you quit the dashboard, and writes its output to `.mola/logs/` in the project (the [state directory](../README.md)). The message line names the log. It appears on Live and Runs like any other run.
+```text
+ Run ask now in the background? It keeps going if you quit.
+ Fields: question, depth
+ inputs as key=value, or blank: question="why is it slow when n=2" depth=full█
+ enter go ahead   esc cancel   ctrl+u clear
+```
+
+The worker runs in its own session, so it keeps going if you quit the dashboard, and writes its output to `logs/` in the project's state directory, `.mola` by default. Its runs appear on Live and Runs like any other. The message line names the process and the log, and the log names the process too:
+
+```text
+ Started run ask in web · pid 55677 · log .mola/logs/20261224-163906.683-run-ask.log
+```
+
+If the worker stops within a second, the message says `finished` or `failed` instead, with the last line of its log, for example `no new events` or an error in `mola.yaml`. A worker that fails later without starting a run shows only in its log.
+
+**To stop a worker,** run `kill PID` in a terminal. The run it was working on ends as `failed`, and if a trigger started it, it waits in Attention as `interrupted`.
 
 ## 1 Attention
 
@@ -126,7 +178,7 @@ What needs you, across the current project and every project in `mola projects`.
 
  Stop the worker and check its effects before choosing · r-sync-0001
 
- r retry   a ack   enter timeline   ↑↓ select   ←→ tabs   q quit
+ r retry   a ack   enter timeline   space/* mark   ↑↓ select   ←→ tabs   q quit
 ```
 
 **Columns:** kind, project, age and the item. The age counts from the start of a run, or from the end of the run for a ticket. Other kinds have no age.
@@ -137,10 +189,10 @@ What needs you, across the current project and every project in `mola projects`.
 | `interrupted` | A worker stopped reporting after its run started. Mola won't retry it by itself. | `r` retry, `a` ack |
 | `quarantined` | A delivery's payload can't be used safely | `a` ack |
 | `stale` | An unfinished run hasn't sent a heartbeat for more than 30 seconds | `m` mark failed |
-| `failed` | A run failed or hit a limit in the last seven days | `x` dismiss |
+| `failed` | A run failed or hit a limit in the last seven days | `x` dismiss. For a ticket, as for `review` |
 | `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
-| `review` | A run finished a ticket and its result needs checking | `c` complete, `r` release, `f` close filed |
-| `unrouted` | An approved ticket that no route matches | `h` hold |
+| `review` | A run finished a ticket and its result needs checking | `c` complete, `r` release, `f` close filed, `x` close |
+| `unrouted` | An approved ticket that no route matches | `h` hold, `x` close |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |
 
 Rows appear in that order, with `interrupted` and `quarantined` together. A ticket whose run failed appears once, as `failed`, with the decisions for a `review` ticket. Tickets that still have the approval label also offer `h` hold.
@@ -173,7 +225,7 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 
  needs label approved
 
- a approve   x close   enter read   ↑↓ select   ←→ tabs   q quit   space mark
+ a approve   x close   enter read   space/* mark   ↑↓ select   ←→ tabs   q quit
 ```
 
 **Project row:** name and number of tickets, or why there are none. The detail line is the project's folder. **Ticket row:** state, flow, ticket ID, priority and title. The detail line explains the state.
@@ -195,7 +247,7 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 - **Complete** closes the ticket and notes the accepted run. It follows the same rule as approve. Approving a ticket, and a run claiming or noting it, change it too, so if you read it before the run, read it again before completing it.
 - **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.
 - **Close filed** is offered when the run filed open tickets no one has claimed. It lists them, one `ID  title` line each, and closes exactly those; one claimed or edited since stays open. Complete and release say how many filed tickets will stay open, since their row, and with it `f`, goes away: after that, `mola ticket close -filed-by <run>` closes them.
-- **Close** closes a ticket nobody should work on, adding `Closed from the Mola dashboard without doing it` and your optional reason to its notes. Like complete, it fails if the ticket was edited, reassigned or changed status after it was last read. On a ticket held by a finished run, the run is also removed from Attention.
+- **Close** closes a ticket nobody should work on, adding `Closed from the Mola dashboard without doing it` and your optional reason to its notes. It follows the same rule as approve. On a ticket held by a finished run, the run is also removed from Attention. A ticket with open children can't be closed before them; [mark](#deciding-for-several-rows) them all to close them together.
 - **Run now** [starts a worker](#starting-work) for the ticket's flow.
 
 Use [marks](#deciding-for-several-rows) to approve, hold or close many tickets at once.
@@ -262,7 +314,7 @@ Every flow in the project, in name order, with its steps and where each one lead
 
  Ask Pi or OpenCode via the assistant pool (real model call)
 
- ↑↓ select   ←→ tabs   q quit   o next project
+ n run   space/* mark   ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 While a run is in progress, `●` replaces `├` on its current step:
@@ -283,14 +335,14 @@ While a run is in progress, `●` replaces `├` on its current step:
 
  slow-par ·
 
- ↑↓ select   ←→ tabs   q quit   o next project
+ space/* mark   ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 **Flow row:** name, trigger type (`manual`, `cron`, `github_pr`, `ticket` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step. `done` and `fail` end the run.
 
 **Detail line:** the description for a flow row; the flow name and agent for a step row. The agent is blank for steps without one and for parallel steps.
 
-**Keys:** `o` shows the next project. `Enter` does nothing here. On a flow row, `n` [starts it now](#starting-work): it polls a triggered flow once, or asks for a manual flow's inputs and runs it. The flow files are read once at startup, so restart the dashboard to see edits.
+**Keys:** `o` shows the next project. `Enter` does nothing here. On a flow row, `n` [starts it now](#starting-work). The flow files are read once at startup, so restart the dashboard to see edits.
 
 ## 5 Runs
 
@@ -378,7 +430,7 @@ Each named experiment with up to 20 of its most recent candidates, newest first.
 
  mola/20261215-225154-7ca677/attempt-1 · 49b3c1213fc9e5da06c07a541d1b3924276285c817340c158216f9ddff…
 
- p promote   d patch   ↑↓ select   ←→ tabs   q quit   o next project
+ p promote   d patch   space/* mark   ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 After two promotions and a third competition, most candidate states are visible (100 by 20):
@@ -403,7 +455,7 @@ After two promotions and a third competition, most candidate states are visible 
 
  improve/attempt · 02f6ae76a87930d9da26a43e1490c1478db76ed3
 
- ↑↓ select   ←→ tabs   q quit   o next project
+ space/* mark   ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
 **Experiment row:** name, generation (`g0`, then up by one for each accepted change), `best` score and accepted attempt. `best` is the score of the **accepted** baseline, not the highest candidate. It reads `unmeasured` until a baseline has a score.
@@ -765,7 +817,7 @@ Questions wrap instead of being cut off (60 by 16):
 
 Run timelines lose durations, costs and scores at this width. Full Runs rows need more than 65 columns too.
 
-**Under 7 rows**, the key hints are cut off first (100 by 6):
+**Under 7 rows**, the key hints are cut off first, then the message and detail lines. The selected row stays on screen (100 by 6):
 
 ```text
  MOLA  / mission control    15:53:13
@@ -793,18 +845,20 @@ Run timelines lose durations, costs and scores at this width. Full Runs rows nee
 | `Esc` | Ticket, patch, timeline | Go back to the list |
 | `Esc` | Any list | Clear the message line, unless a decision is being carried out |
 | `Space` | Lists | Mark the row, or a project's tickets, and move down |
-| `*` | Lists | Mark every row that offers a decision |
+| `*` | Lists | Mark every row that offers a decision, or clear every mark |
 | `Esc` | Lists with marks | Clear the marks |
 | `a` | Attention, Work | Approve a ticket, or acknowledge a delivery |
 | `c` | Attention, Work | Complete a ticket |
 | `h` | Attention, Work | Hold a ticket |
 | `m` | Attention | Mark a stale manual run failed |
-| `n` | Attention, Work, Flows | Start a worker for the flow now |
+| `n` | Work, Flows | Start a worker for the flow now |
 | `p` | Attention, Experiments | Promote a winner |
 | `r` | Attention, Work | Release a ticket, or retry a delivery |
 | `x` | Attention | Dismiss a failed run or winner |
 | `x` | Attention, Work | Close a ticket without doing it |
 | `y` | Question | Go ahead |
+| `↓`, `↑` | Question with a list | Scroll the list |
 | Any other key | Question | Cancel |
 | `Enter`, `Esc` | Question with text | Go ahead, cancel |
-| `q` or `Ctrl-C` | Everywhere | Quit, including from a question |
+| `Ctrl-C` | Everywhere | Quit, including from a question |
+| `q` | Everywhere, except while typing text | Quit, including from a question |
