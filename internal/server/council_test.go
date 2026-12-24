@@ -117,6 +117,16 @@ func (c *councilBoard) fail(when store.CouncilWhen, want string) {
 	}
 }
 
+// limits rewrites the council's limits, as an edit and a restart would.
+func (c *councilBoard) limits(l string) {
+	c.t.Helper()
+	flow := strings.Replace(councilFlow, "max_objective_runs: 4", l, 1)
+	c.check(os.WriteFile(filepath.Join(c.dir, "flows/triage.yaml"), []byte(flow), 0o600))
+	p, err := config.Load(c.dir)
+	c.check(err)
+	c.srv.Engine.Project = p
+}
+
 func (c *councilBoard) read(id string) (ticket.Ticket, ticket.Decision) {
 	c.t.Helper()
 	tk, err := c.src.Show(c.t.Context(), id)
@@ -357,13 +367,41 @@ func TestCouncilRunsPerTicketAreBounded(t *testing.T) {
 		c.edit(id, fmt.Sprint("edit ", i))
 	}
 	c.fail(store.CouncilDue, "new limits.objective_group")
-	if d := c.want(id, ticket.Triaging, ""); !d.Stuck {
+	// Trying again with the same limits would be refused again.
+	d := c.want(id, ticket.Triaging, "")
+	if !d.Stuck || strings.Contains(d.Why, "tries again") || !strings.Contains(d.Why, "new limits.objective_group, then run mola triage "+id) {
 		t.Fatalf("%+v", d)
 	}
 	c.triage(0)
 	if n := len(c.runs("triage")); n != 5 {
 		t.Fatal("council runs", n)
 	}
+}
+
+// Changing the council's limits doesn't change what it said. A new group
+// unblocks a ticket at its limit without judging the others again.
+func TestCouncilLimitsKeepVerdicts(t *testing.T) {
+	c := newCouncil(t, nil)
+	judged, stuck := c.create("a"), c.create("b")
+	c.triage(2)
+	c.approve(judged)
+	for i := range 3 {
+		c.edit(stuck, fmt.Sprint("edit ", i))
+		c.triage(1)
+	}
+	c.edit(stuck, "one too many")
+	c.fail(store.CouncilDue, "max_objective_runs 4")
+
+	c.limits("max_objective_runs: 8")
+	c.want(judged, ticket.Routed, "fix")
+	c.fail(store.CouncilNow, "policy differs from prior runs")
+
+	c.limits("max_objective_runs: 8, objective_group: again")
+	c.want(judged, ticket.Routed, "fix")
+	if n, err := c.srv.Triage(t.Context(), c.src, store.CouncilNow); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	c.want(stuck, ticket.Unapproved, "fix")
 }
 
 // Two processes don't both pay for a verdict, and the first one stands.

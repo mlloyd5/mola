@@ -213,7 +213,7 @@ What needs you, across the current project and every project in `mola projects`.
 | `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
 | `review` | A run finished a ticket and its result needs checking | `c` complete, `r` release, `f` close filed, `x` close |
 | `unrouted` | An approved ticket that no route matches | `h` hold, `x` close |
-| `council` | A ticket whose [council](../README.md#routing-by-council) gave no verdict, and that Mola stopped trying. The detail line says why; `mola triage` tries again. | `h` hold if approved, `x` close |
+| `council` | A ticket whose [council](../README.md#routing-by-council) gave no verdict, and that Mola stopped trying. The detail line says why and what to do: `mola triage` tries again, unless the ticket is at the council's run limit. | `h` hold if approved, `x` close |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |
 
 Rows appear in that order, with `interrupted` and `quarantined` together. A ticket whose run failed appears once, as `failed`, with the decisions for a `review` ticket. Tickets that still have the approval label also offer `h` hold.

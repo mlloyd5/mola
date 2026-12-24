@@ -285,6 +285,9 @@ func TestCouncilHash(t *testing.T) {
 		"layout":         hash(edit(yaml, "{harness: mine, model: m1}", "\n    model: m1\n    harness: mine"), flow, "judge"),
 		"unused agent":   hash(edit(yaml, "other: {harness: echo}", "other: {harness: echo, model: x}"), flow, "judge"),
 		"unused harness": hash(edit(yaml, "unused: {command: [cat]}", "unused: {command: [tac]}"), flow, "judge"),
+		"run limit":      hash(yaml, edit(flow, "max_objective_runs: 5", "max_objective_runs: 9"), "judge"),
+		"new group":      hash(yaml, edit(flow, "max_objective_runs: 5", "max_objective_runs: 5, objective_group: two"), "judge"),
+		"description":    hash(yaml, "description: sizes tickets\n"+flow, "judge"),
 		"routes":         hash(edit(yaml, "match: {}", "match: {type: bug}"), flow, "judge"),
 	} {
 		if h != base {

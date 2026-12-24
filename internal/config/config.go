@@ -154,7 +154,7 @@ type Flow struct {
 	Limits      Limits         `yaml:"limits"`
 	Steps       []*Step        `yaml:"-"`
 	byID        map[string]*Step
-	written     any // the file's YAML, for CouncilHash
+	written     map[string]any // the file's YAML, for CouncilHash
 }
 
 // Step returns the step with the given id, or nil.

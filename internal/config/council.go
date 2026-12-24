@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -47,17 +48,24 @@ type written struct {
 // the agents and custom harnesses the flow uses, and what its prompt files
 // say now. A verdict holds only for the definition that gave it.
 //
+// The flow's limits and description are left out, because they don't change
+// what the council is asked. Raising a limit must not discard every verdict.
+//
 // It hashes the YAML rather than the structs it decodes into, so a field
 // added to them in a later Mola doesn't make every project pay to judge its
 // tickets again. Comments and layout don't count.
 func (p *Project) CouncilHash() (string, error) {
 	fl := p.Flows[p.Tickets.Council.Flow]
+	flow := maps.Clone(fl.written)
+	delete(flow, "limits")
+	delete(flow, "description")
 	def := struct {
-		Council, Flow any
+		Council any
+		Flow    map[string]any
 		// The first step in the file, which decoding to maps forgets.
 		Start                      string
 		Agents, Harnesses, Prompts map[string]any
-	}{p.written.Tickets.Council, fl.written, fl.Start, map[string]any{}, map[string]any{}, map[string]any{}}
+	}{p.written.Tickets.Council, flow, fl.Start, map[string]any{}, map[string]any{}, map[string]any{}}
 	agents, prompts := fl.uses()
 	for len(agents) > 0 {
 		name := agents[0]
