@@ -46,6 +46,9 @@ func TestClaudeOutcomes(t *testing.T) {
 		{"overloaded", `{"subtype":"success","is_error":true,"api_error_status":529,"terminal_reason":"api_error","result":""}`, "1", Failed, "api_error, HTTP 529", "api_error, HTTP 529"},
 		{"schema", `{"subtype":"error_max_structured_output_retries","is_error":true,"errors":["no valid output"]}`, "1", Incomplete, "no valid output", "no complete answer"},
 		{"cut off", `{"subtype":"success","result":"half an ans","stop_reason":"max_tokens"}`, "0", Incomplete, "cut off at the output token limit", "cut off at the output token limit"},
+		{"refusal", `{"subtype":"success","result":"","stop_reason":"refusal"}`, "0", Failed, "the model refused to answer", "the model refused to answer"},
+		{"refusal with text", `{"subtype":"success","result":"I can't help","stop_reason":"refusal"}`, "0", Failed, "the model refused to answer: I can't help", "refused to answer: I can't"},
+		{"empty answer", `{"type":"result","subtype":"success","result":""}`, "0", OK, "", ""},
 		{"crash", `{"subtype":"error_during_execution","is_error":true,"errors":["one","two"]}`, "1", Failed, "one; two", "one; two"},
 		{"new subtype", `{"subtype":"error_something_new"}`, "0", Failed, "error_something_new", "error_something_new"},
 		{"exit only", `{"subtype":"success","result":"hi"}`, "7", Failed, "exited 7 after reporting success", "exited 7"},
@@ -91,6 +94,44 @@ func TestClaudeResultFields(t *testing.T) {
 	}
 }
 
+// A field Mola can do without may change its type in some Claude version. That
+// must not fail every call, or lose what one cost.
+func TestClaudeFieldsOfAnotherType(t *testing.T) {
+	for field, want := range map[string]Result{
+		`"errors":[{"message":"x"}]`:                {},
+		`"errors":"x"`:                              {},
+		`"stop_reason":{"kind":"end_turn"}`:         {},
+		`"terminal_reason":1`:                       {},
+		`"api_error_status":"none"`:                 {},
+		`"num_turns":"4"`:                           {},
+		`"session_id":7`:                            {},
+		`"permission_denials":["Bash"]`:             {},
+		`"usage":[],"structured_output":null`:       {},
+		`"usage":{"input_tokens":5},"modelUsage":7`: {InputTokens: 5},
+		`"usage":{"input_tokens":5},"modelUsage":{"m":{"inputTokens":"many"}}`: {InputTokens: 5},
+	} {
+		fakeClaude(t, `{`+field+`,"type":"result","subtype":"success","result":"text","total_cost_usd":2}`, "")
+		r, err := (ClaudeCode{}).Run(t.Context(), Request{Workdir: t.TempDir()})
+		want.Outcome, want.Text, want.CostUSD, want.CostKnown = OK, "text", 2, true
+		if err != nil || !reflect.DeepEqual(r, want) {
+			t.Errorf("%s:\ngot  %+v %v\nwant %+v", field, r, err, want)
+		}
+	}
+	// The cost itself can be missing data too: unknown, not zero.
+	fakeClaude(t, `{"subtype":"success","result":"text","total_cost_usd":"2"}`, "")
+	if r, err := (ClaudeCode{}).Run(t.Context(), Request{Workdir: t.TempDir()}); err != nil || r.CostKnown || r.Text != "text" {
+		t.Errorf("%+v %v", r, err)
+	}
+	// Without the answer or how it ended the call fails, but was still paid for.
+	for _, out := range []string{`{"subtype":"success","result":{"text":"x"},"session_id":"s1","total_cost_usd":2}`, `[{"type":"result","subtype":"success","is_error":"no","session_id":"s1","total_cost_usd":2}]`} {
+		fakeClaude(t, out, "")
+		r, err := (ClaudeCode{}).Run(t.Context(), Request{Workdir: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), "could not be read") || r.CostUSD != 2 || !r.CostKnown || r.SessionID != "s1" {
+			t.Errorf("%s: %+v %v", out, r, err)
+		}
+	}
+}
+
 // Claude can print its result and then wait for background work until Mola
 // stops it. The timeout stands, but the cost and session are real.
 func TestClaudeStoppedAfterItsResult(t *testing.T) {
@@ -102,7 +143,9 @@ func TestClaudeStoppedAfterItsResult(t *testing.T) {
 }
 
 func TestClaudeWithoutAResult(t *testing.T) {
-	for out, want := range map[string]string{"": "ended without a result", "[]": "ended without a result", "not json": "could not be read"} {
+	for out, want := range map[string]string{"": "ended without a result", "[]": "ended without a result", "not json": "could not be read",
+		"{}": "ended without a result", "null": "ended without a result", `{"type":"result"}`: "ended without a result", `[{"type":"result"}]`: "ended without a result",
+		`{"error":"no such model"}`: "ended without a result"} {
 		fakeClaude(t, out, "exit 0")
 		if r, err := (ClaudeCode{}).Run(t.Context(), Request{Workdir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %+v %v", out, r, err)

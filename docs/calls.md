@@ -14,7 +14,7 @@ mola purge -prompts                 # delete saved prompts
 | Outcome | Meaning |
 |---|---|
 | `ok` | The agent answered. It may still have been refused a tool on the way: see `denials`. |
-| `error` | It failed in a way that isn't listed below. `detail` has the CLI's own message. |
+| `error` | It failed in a way that isn't listed below, or the model refused to answer. `detail` has the CLI's own message. |
 | `limit_turns`, `limit_cost` | It reached the CLI's turn or spending limit, such as `--max-turns` or `--max-budget-usd`. |
 | `rate_limited` | The provider refused the request because of too much use. Wait before trying again. |
 | `auth` | The provider refused the login or API key. |
