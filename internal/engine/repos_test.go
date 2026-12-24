@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -311,5 +313,36 @@ exec `+git+` "$@"
 	must(t, err)
 	if !strings.Contains(plan[0].Decision, "refused") || plan[1].Decision != "keep: another worktree of this branch was kept" {
 		t.Fatalf("%+v", plan)
+	}
+}
+
+// The warning has to name the worktree with the changes, not the clean one.
+func TestKeepingWorktreeWarning(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	e, fl := setupProject(t, `
+repos:
+  lib: {path: `+gitRepo(t)+`, write: true}
+agents: {sh: {harness: sh}}
+harnesses:
+  sh: {command: [sh, -c, 'touch "$MOLA_REPO_LIB/new"']}
+`, `
+steps:
+  attempts:
+    parallel: {count: 2, agent: sh, prompt: hi, workdir: `+gitRepo(t)+`, worktree: true, repos: [lib], select: best, score: 'echo $MOLA_BRANCH_INDEX'}
+`)
+	var log bytes.Buffer
+	e.Log = slog.New(slog.NewTextHandler(&log, nil))
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	var kept []string
+	for _, line := range strings.Split(log.String(), "\n") {
+		if strings.Contains(line, "keeping worktree") {
+			kept = append(kept, line)
+		}
+	}
+	if len(kept) != 1 || !strings.Contains(kept[0], "attempts-0.lib state=dirty") {
+		t.Fatalf("%q", kept)
 	}
 }

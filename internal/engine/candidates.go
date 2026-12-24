@@ -54,6 +54,18 @@ func (e *Engine) inspect(ctx context.Context, w *workspace.Checkout) (head, stat
 	return head, "clean"
 }
 
+// warnKept names each worktree that stops its branch from being retired.
+func (e *Engine) warnKept(c store.Candidate) {
+	if c.State != "clean" {
+		e.Log.Warn("keeping worktree", "path", c.Worktree, "state", c.State)
+	}
+	for _, r := range c.Repos {
+		if r.State != "clean" {
+			e.Log.Warn("keeping worktree", "path", r.Worktree, "state", r.State)
+		}
+	}
+}
+
 func (e *Engine) retireLosers(ctx context.Context, state *StepState, candidates []store.Candidate) {
 	if e.Project.Settings.Workspace.ProjectVars {
 		for _, c := range candidates {
@@ -86,7 +98,7 @@ func (e *Engine) retireLosers(ctx context.Context, state *StepState, candidates 
 			continue
 		}
 		if !c.Clean() {
-			e.Log.Warn("keeping worktree", "path", c.Worktree, "state", c.State)
+			e.warnKept(c)
 			continue
 		}
 		if !e.ownedAll(c.RunID, c) {
