@@ -2,6 +2,7 @@ package ticketdb
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -49,11 +50,11 @@ func (s *Store) FiledBy(ctx context.Context, run string) ([]Ticket, error) {
 const filedBy = `SELECT ` + columns + ` FROM tickets t
 	WHERE t.created_by = ? AND t.status IN ('open', 'deferred') AND t.assignee = '' ORDER BY t.id`
 
-// Match says how many of a search's words a ticket must hold.
-type Match int
+// Words says how many of a search's words a ticket must hold.
+type Words int
 
 const (
-	AllWords Match = iota // every word, each in any field or note
+	AllWords Words = iota // every word, each in any field or note
 	AnyWord               // at least one word
 )
 
@@ -62,9 +63,9 @@ const (
 const maxAllWords = 100
 
 // Search returns up to limit tickets whose text or notes hold the words of
-// query as m asks, best match first: by the bm25 rank of the ticket's best
+// query as w asks, best match first: by the bm25 rank of the ticket's best
 // row for any of the words.
-func (s *Store) Search(ctx context.Context, query string, m Match, limit int) ([]Ticket, error) {
+func (s *Store) Search(ctx context.Context, query string, w Words, limit int) ([]Ticket, error) {
 	if limit < 1 {
 		return nil, fmt.Errorf("search limit %d is less than 1", limit)
 	}
@@ -76,7 +77,7 @@ func (s *Store) Search(ctx context.Context, query string, m Match, limit int) ([
 	// of per-word matches, not one MATCH, which needs all words in one row.
 	args := []any{strings.Join(words, " OR ")}
 	var where string
-	if m == AllWords {
+	if w == AllWords {
 		if len(words) > maxAllWords {
 			return nil, fmt.Errorf("a search takes at most %d different words, not %d", maxAllWords, len(words))
 		}
@@ -93,6 +94,30 @@ func (s *Store) Search(ctx context.Context, query string, m Match, limit int) ([
 				SELECT ticket_id, rank AS score FROM ticket_search WHERE ticket_search MATCH ?)
 			GROUP BY ticket_id) m ON m.ticket_id = t.id`+where+`
 		ORDER BY m.score, t.id LIMIT ?`, append(args, limit)...)
+}
+
+// Match is where a search found its words in a ticket.
+type Match struct {
+	Field string `json:"field"` // title, description, acceptance or note
+	Text  string `json:"text"`  // the words around the match
+}
+
+// MatchIn returns the best match for any word of query in ticket id, or an
+// empty Match for none. A match outside the title comes first, since a list
+// of tickets shows titles anyway.
+func (s *Store) MatchIn(ctx context.Context, query, id string) (Match, error) {
+	var m Match
+	words := quoted(query)
+	if len(words) == 0 {
+		return m, nil
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT field, snippet(ticket_search, 2, '', '', '…', 16) FROM ticket_search
+		WHERE ticket_search MATCH ? AND ticket_id = ? ORDER BY field = 'title', rank LIMIT 1`,
+		strings.Join(words, " OR "), id).Scan(&m.Field, &m.Text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, nil
+	}
+	return m, err
 }
 
 // quoted returns each word of query once, quoted so FTS5 reads it as text:

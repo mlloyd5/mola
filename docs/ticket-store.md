@@ -508,10 +508,10 @@ and changes nothing another writer read, so it takes no guard.
 | Command | Who | What |
 |---|---|---|
 | `new <title> [-type -p -d -acceptance -label ... -blocked-by ID -blocks ID -from ID]` | anyone | Create. Prints the ID. `-from` adds `discovered_from`. |
-| `show <id> [-notes N]` | anyone | Ticket, labels, its own links, the `N` latest notes (default 5, 0 for all), revision. |
+| `show <id> [-notes N]` | anyone | Ticket, labels, its own links, the `N` latest notes (default 5, 0 for all) and how many older ones there are, revision. |
 | `list [-status ... -label ... -type ... -all]` | anyone | Each flag repeats. Any of the statuses, all of the labels, any of the types. With no `-status`, every status but `closed`, since tickets are never deleted; `-all` includes closed ones. An unknown status or type is refused rather than matching nothing. |
 | `ready` | anyone | Unblocked, unassigned tickets, approved or not. `mola route` shows what will actually run. |
-| `search <query> [-limit N]` | anyone | FTS5 with bm25 ranking over text and notes. A ticket matches when each word is in any of its fields or notes, not necessarily the same one. The words may be separate arguments. `-limit` defaults to 20. |
+| `search <query> [-limit N]` | anyone | FTS5 with bm25 ranking over text and notes. A ticket matches when each word is in any of its fields or notes, not necessarily the same one. The words may be separate arguments. `-limit` defaults to 20. Each hit names the field its words are in, with the words around them, preferring one outside the title, which is listed anyway. |
 | `context <id>` | agents | Compact prompt-ready summary: the ticket and who created it, open blockers, parents, recent notes, and the top related search hits. |
 | `claim [<id> -rev N]` | flow step | Guarded claim of an approved ticket as `mola:$MOLA_RUN_ID`; when the run's event names a ticket, only of that one. With no arguments, takes `.issue` and `.revision` from `$MOLA_EVENT_FILE`. Prints the new revision. |
 | `note <id> [--] <text>` | claim owner, operator | Append to memory. The words after the ID are the text; words starting with `-` go after `--`. |
@@ -557,8 +557,10 @@ Conventions:
   `revision` as a string), not Beads' (`issue_type`, `acceptance_criteria`).
   A ticket's string fields are always present, `""` when empty, except
   `defer_until` and `closed_at`, which are left out when unset. `show -json`
-  adds `notes`, each `{at, actor, text}`. `context -json` is `{ticket,
-  blockers, parents, notes, related}`: `ticket` as `show` gives it without
+  adds `notes`, each `{at, actor, text}`, and `older_notes`, how many it
+  leaves out. `search -json` adds `match`, `{field, text}`, to each ticket.
+  `context -json` is `{ticket, blockers, parents, notes, older_notes,
+  related}`: `ticket` as `show` gives it without
   notes, `blockers`, `parents` and `related` as briefs `{id, title, status}`,
   and `notes` as in `show`. Lists are `[]`, never `null`.
 - Plain output shows control characters, U+2028/2029 and bidi controls
@@ -566,7 +568,8 @@ Conventions:
   keep their newlines and tabs. Titles in `list` are cut to 80 characters
   (runes, which is what `tabwriter` counts), never inside a character. The
   flag package's errors repeat the argument, so they get the same treatment.
-- `context` is bounded: the five latest notes, five related tickets (the
+- `context` is bounded: the five latest notes (and, when there are more, how
+  many and the command that prints them), five related tickets (the
   title's words, any of them, by bm25, the ticket itself left out), and open
   `waits_for` tickets and `parent`s, five of each with a count of the rest.
   Each part has its own byte cap and truncation mark (description 1600,
