@@ -36,6 +36,8 @@ func Verdicts(st *store.Store) ticket.Verdicts {
 		case r.Judging:
 			v.Note = "it is judging the ticket now"
 		case r.Error == "": // interrupted
+		case strings.HasPrefix(r.Error, limitRefused):
+			v.Stuck, v.Note = true, r.Error
 		case r.RetryAt.IsZero():
 			v.Stuck = true
 			v.Note = fmt.Sprintf("it gave no verdict in %s, so Mola stopped trying; mola triage tries again (%s)", tries(r.Attempts), r.Error)
@@ -45,6 +47,10 @@ func Verdicts(st *store.Store) ticket.Verdicts {
 		return v, nil
 	}
 }
+
+// limitRefused starts the reason for a run that the council's limits per
+// ticket didn't allow. Trying again doesn't help until they change.
+const limitRefused = "the council's limits refused another run"
 
 func tries(n int) string {
 	if n == 1 {
@@ -180,19 +186,17 @@ func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, 
 // didn't either, and says when to try again: never, if retry is zero.
 func (s *Server) noVerdict(id string, run *store.Run, state *engine.StepState, why string, attempts int) (none *NoVerdict, retry time.Time) {
 	none = &NoVerdict{Ticket: id, Run: run}
-	if attempts < len(councilRetries) {
+	refused := run != nil && state == nil && strings.HasPrefix(run.Error, store.ErrBudget.Error())
+	none.Down = run != nil && !refused && (state == nil || state.Votes == nil)
+	// Waiting doesn't raise a limit, and each refusal is one more run in the
+	// history.
+	if !refused && attempts < len(councilRetries) {
 		retry = time.Now().Add(councilRetries[attempts])
 	}
 	switch {
-	case run != nil && strings.Contains(run.Error, store.ErrBudget.Error()):
-		// Waiting doesn't raise a limit, and each refusal is one more run in
-		// the history.
-		retry = time.Time{}
-		why = run.Error + "; to go on judging this ticket, give the council's flow a new limits.objective_group"
-	case state != nil && state.Votes == nil:
-		none.Down = true
-		fallthrough
-	case state == nil && run != nil:
+	case refused:
+		why = fmt.Sprintf("%s; give its flow a new limits.objective_group, then run mola triage %s (%s)", limitRefused, id, run.Error)
+	case none.Down:
 		if run.Error != "" {
 			why = run.Error
 		}
