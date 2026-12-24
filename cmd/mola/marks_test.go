@@ -258,6 +258,14 @@ func TestMarksAreClearedByKeys(t *testing.T) {
 	for name, press := range map[string]func(){
 		"esc":    func() { c.press("esc") },
 		"screen": func() { c.press("3"); c.press("2"); c.refresh() },
+		"approval row": func() {
+			c.press("1")
+			c.refresh()
+			c.m.marked = map[string]mark{"x": {}}
+			c.choose("to approve")
+			c.press("enter")
+			c.refresh()
+		},
 	} {
 		c.press("*")
 		c.marks(2)
@@ -393,6 +401,19 @@ func TestBatchClosesParentsAfterChildren(t *testing.T) {
 		t.Fatal(rows)
 	}
 	if got := c.get("web", epic.ID); got.Status != ticketdb.StatusClosed {
+		t.Fatal(got)
+	}
+}
+
+// Marking is hinted at before the general keys, which a narrow terminal
+// cuts off.
+func TestMarkHintFitsNarrowTerminal(t *testing.T) {
+	c := newConsole(t)
+	c.m.tab, c.m.width = tabWork, 80
+	c.create("web", ticketdb.New{Title: "Ready", Type: "bug", Labels: []string{"approved"}})
+	c.refresh()
+	c.choose("Ready")
+	if got := c.text(); !strings.Contains(got, " h hold   n run now   x close   enter read   space/* mark  ") {
 		t.Fatal(got)
 	}
 }
