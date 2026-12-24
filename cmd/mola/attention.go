@@ -34,6 +34,9 @@ type action struct {
 	// which respond gets instead of run.
 	input   string
 	respond func(context.Context, string) (string, error)
+	// check runs as the text is typed: a note on how it will be read, or why
+	// it can't be accepted.
+	check func(string) (string, error)
 	// An action with start launches a worker instead. Marked rows that name
 	// the same one start it once.
 	worker string
@@ -211,11 +214,14 @@ func closeTicket(eng *engine.Engine, project string, t ticket.Ticket, r routeRow
 	return action{key: "x", verb: "close", tickets: true, input: "reason, optional",
 		ask:  "Close " + t.ID + " without doing it?" + filedStayOpen(len(r.filed)),
 		does: "close in " + project + " without doing it." + filedStayOpen(len(r.filed)),
+		check: func(reason string) (string, error) {
+			if f := eng.Store.Secrets.First(reason); f != nil {
+				return "", fmt.Errorf("this looks like it contains a secret (%s); notes are kept, so leave it out", f.Kind)
+			}
+			return "", nil
+		},
 		respond: func(ctx context.Context, reason string) (string, error) {
 			reason = strings.TrimSpace(reason)
-			if f := eng.Store.Secrets.First(reason); f != nil {
-				return "", fmt.Errorf("the reason looks like it contains a secret (%s); %s was not closed", f.Kind, t.ID)
-			}
 			note := "Closed from the Mola dashboard without doing it"
 			if reason != "" {
 				note += ": " + reason

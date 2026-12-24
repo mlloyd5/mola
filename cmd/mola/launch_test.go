@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -209,14 +212,60 @@ func TestWorkerThatStopsAtOnceIsReported(t *testing.T) {
 }
 
 func TestParseSets(t *testing.T) {
-	got, err := parseSets("  issue=a-1 question=why is  it slow n=2 ")
-	if err != nil || strings.Join(got, "|") != "issue=a-1|question=why is it slow|n=2" {
-		t.Fatal(got, err)
+	for text, want := range map[string][]string{
+		"":     nil,
+		"a= b": {"a= b"},
+		"  issue=a-1 question=why is  it slow n=2 ":          {"issue=a-1", "question=why is it slow", "n=2"},
+		`task="fix the case where  retries=3 fails" n=2`:     {"task=fix the case where  retries=3 fails", "n=2"},
+		`task="say \"hi\" to C:\\x" n=""`:                    {`task=say "hi" to C:\x`, "n="},
+		`q=why is "x" here url=https://example.com/?a=1&b=2`: {`q=why is "x" here`, "url=https://example.com/?a=1&b=2"},
+	} {
+		if got, err := parseSets(text); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: %q %v", text, got, err)
+		}
 	}
-	if _, err := parseSets("hello a=1"); err == nil {
-		t.Fatal("accepted text without a key")
+	for text, want := range map[string]string{
+		"hello a=1":          `not "hello"`,
+		`task="never closed`: "end task= with a quote",
+		`task="a"b`:          "end task= with a quote",
+		`task="a b" more`:    `put "more" inside the quotes`,
+	} {
+		if _, err := parseSets(text); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", text, err)
+		}
 	}
-	if got, err := parseSets(""); err != nil || len(got) != 0 {
-		t.Fatal(got, err)
+}
+
+// How the inputs were split is on screen before a run starts, and Enter does
+// nothing while they can't be read.
+func TestInputsShowTheirFields(t *testing.T) {
+	c := newConsole(t)
+	c.write("api/flows/ask.yaml", "steps:\n  s: {shell: 'true'}\n")
+	c.m.eng.Project, _ = config.Load(filepath.Join(c.root, "api"))
+	c.m.tab = tabFlows
+	var args []string
+	fakeLaunch(t, func(_ *config.Project, a []string) *worker { args = a; return &worker{pid: 7} })
+	c.refresh()
+	c.choose("ask   ·")
+	c.press("n")
+	if got := c.text(); !strings.Contains(got, "Fields: none") {
+		t.Fatal(got)
+	}
+	c.typeText("task=fix where retries=3 fails")
+	if got := c.text(); !strings.Contains(got, "Fields: task, retries") {
+		t.Fatal(got)
+	}
+	c.update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	c.typeText(`task="fix where retries=3 fails`)
+	if c.press("enter") != nil || c.m.confirm == nil || !strings.Contains(c.text(), "End task= with a quote") {
+		t.Fatal(c.text())
+	}
+	c.typeText(`"`)
+	if got := c.text(); !strings.Contains(got, "Fields: task\n") {
+		t.Fatal(got)
+	}
+	c.update(c.press("enter")())
+	if got := strings.Join(args, "|"); got != "run|ask|-set|task=fix where retries=3 fails" {
+		t.Fatal(got)
 	}
 }

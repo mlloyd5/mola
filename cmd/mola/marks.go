@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ type prompt struct {
 	ask   string
 	input string // label of the text the question takes, if any
 	text  string
+	note  string   // how the text will be read, or why it is refused
+	bad   bool     // the text is refused
 	list  []string // what will be done, read to the end before y works
 	items []item
 }
@@ -216,6 +219,23 @@ func (m dashboard) ask(key string, selected entry) (*prompt, string) {
 	return nil, ""
 }
 
+// typed sets the text and checks it for every item, so that nothing starts
+// or is written when one of them would refuse it.
+func (p *prompt) typed(text string) {
+	p.text, p.note, p.bad = text, "", false
+	for _, it := range p.items {
+		if it.check == nil {
+			continue
+		}
+		note, err := it.check(text)
+		if err != nil {
+			p.note, p.bad = err.Error(), true
+			return
+		}
+		p.note = cmp.Or(p.note, note)
+	}
+}
+
 // question asks once about every item. Several are listed, one line each
 // with what happens to it, because the question has no room to say it.
 func question(items []item, skipped int) *prompt {
@@ -250,6 +270,9 @@ func question(items []item, skipped int) *prompt {
 		p.ask += " 1 other marked can't and is left alone."
 	case skipped > 1:
 		p.ask += fmt.Sprintf(" %d other marked can't and are left alone.", skipped)
+	}
+	if p.input != "" {
+		p.typed("")
 	}
 	return p
 }
