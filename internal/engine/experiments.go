@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mlloyd5/mola/internal/config"
@@ -32,6 +35,9 @@ func (e *Engine) evaluatorHash(pa *config.Parallel) (string, error) {
 	data, _ := json.Marshal(parts)
 	if pa.Threshold != nil {
 		data = append(data, fmt.Sprintf("threshold:%g", *pa.Threshold)...)
+	}
+	for _, name := range e.scoreRepos(pa.Score) {
+		data = append(data, fmt.Sprintf("\x00repo %s\x00%s", name, e.Project.Repos[name].Path)...)
 	}
 	for _, input := range pa.EvaluationInputs {
 		path := input
@@ -60,14 +66,32 @@ func (e *Engine) evaluatorHash(pa *config.Parallel) (string, error) {
 	return digest(data), nil
 }
 
+// scoreRepos lists the repos a score command names. A moved repo is a
+// different benchmark, but commands without one keep their fingerprint.
+func (e *Engine) scoreRepos(score string) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(e.Project.Repos)) {
+		word := func(s string) bool { return regexp.MustCompile(`\b` + s + `\b`).MatchString(score) }
+		if word(config.RepoEnv(name)) || (word("Repos") && word(name)) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // Fingerprint declared configuration, never capture the worker's inherited
 // environment or persist credentials from agent.env in experiment history.
-func agentHash(a config.Agent, h config.HarnessDef) string {
+func (e *Engine) agentHash(a config.Agent) string {
 	a.Env = nil
+	var repos []config.Repo
+	for _, name := range a.Repos {
+		repos = append(repos, e.Project.Repos[name])
+	}
 	data, _ := json.Marshal(struct {
 		Agent   config.Agent
 		Harness config.HarnessDef
-	}{a, h})
+		Repos   []config.Repo `json:",omitempty"` // keeps older fingerprints valid
+	}{a, e.Project.Harnesses[a.Harness], repos})
 	return digest(data)
 }
 

@@ -25,7 +25,7 @@ func (e *Engine) candidates(ctx context.Context, step *config.Step, state *StepS
 		if x := state.experiment; x != nil {
 			c.Experiment, c.Parent, c.Generation = x.Name, x.Accepted, x.Generation
 			c.PromptSHA256 = branch.promptHash
-			c.AgentSHA256 = agentHash(a, e.Project.Harnesses[a.Harness])
+			c.AgentSHA256 = e.agentHash(a)
 		}
 		if w := branch.checkout; w != nil {
 			c.Backend, c.Repo, c.Worktree, c.Branch, c.Base = w.Backend, w.Repo, w.Root, w.Branch, w.Base
