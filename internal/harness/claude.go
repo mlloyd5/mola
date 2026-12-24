@@ -181,7 +181,11 @@ func claudeError(r Result) error {
 	var what string
 	switch r.Outcome {
 	case LimitTurns:
-		what = fmt.Sprintf("claude reached its turn limit after %d turns; raise it or give the agent less to do", r.Turns)
+		turns := "turns"
+		if r.Turns == 1 {
+			turns = "turn"
+		}
+		what = fmt.Sprintf("claude reached its turn limit after %d %s; raise it or give the agent less to do", r.Turns, turns)
 	case LimitCost:
 		what = fmt.Sprintf("claude reached its spending limit after $%.2f; raise it or give the agent less to do", r.CostUSD)
 	case RateLimited:

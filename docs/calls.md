@@ -1,0 +1,65 @@
+# What Mola records about agent calls
+
+Every prompt an agent answers is one call: an ordinary prompt step, one branch of a parallel step, or a judge. This page covers how a call ended, the prompts Mola keeps, and what happens when Mola stops a call.
+
+```bash
+mola show <run-id>                  # each step with its calls: outcome, turns, session
+mola calls <run-id>                 # everything recorded, as JSON
+mola calls -prompts <run-id>        # the prompt each call was given
+mola purge -prompts                 # delete saved prompts
+```
+
+## Outcomes
+
+| Outcome | Meaning |
+|---|---|
+| `ok` | The agent answered. It may still have been refused a tool on the way: see `denials`. |
+| `error` | It failed in a way that isn't listed below. `detail` has the CLI's own message. |
+| `limit_turns`, `limit_cost` | It reached the CLI's turn or spending limit, such as `--max-turns` or `--max-budget-usd`. |
+| `rate_limited` | The provider refused the request because of too much use. Wait before trying again. |
+| `auth` | The provider refused the login or API key. |
+| `incomplete` | The answer was cut off at the output token limit, or never matched the requested JSON schema. |
+| `denied` | The CLI ended the call because it refused a tool. No current harness reports this. |
+| `timeout` | Mola stopped it at the step's or agent's `timeout`. |
+| `cancelled` | Mola stopped it because the run ended: `max_duration`, an operator's stop, or Mola itself being stopped. `detail` says which. |
+| `interrupted` | The worker disappeared, so nobody knows how the call ended. |
+
+Any outcome but `ok` fails the call. `timeout` and `cancelled` are Mola's own reasons. They are never guessed from the exit code or from what the CLI printed on its way out.
+
+So far only the Claude Code adapter reports the full list, with `turns`, `denials` and `cache_read_tokens`. Codex, Pi, OpenCode and custom commands end as `ok`, `error`, `timeout`, `cancelled` or `interrupted`. Claude Code, Pi and OpenCode report a `session_id`. A call that Mola stopped usually has none, because these CLIs report it with their result.
+
+`input_tokens` leaves out tokens read from the prompt cache, which are counted in `cache_read_tokens`. For Claude Code both cover every model the call used, including subagents, as the cost does.
+
+Mola doesn't copy the CLI's transcript. Use `session_id` with the CLI itself, such as `claude --resume <id>`, for as long as it keeps the session. Mola runs Pi with `--no-session`, so Pi keeps none.
+
+## Saved prompts
+
+Mola saves each prompt as the agent received it, after the template was filled in. The same text is stored once, however many calls used it. Likely secrets are replaced first, as in [other saved data](../README.md#secrets-in-saved-data), and with the same gaps. A prompt can contain anything the event, earlier outputs or `.Vars` put in it.
+
+To save only a hash of each prompt:
+
+```yaml
+settings:
+  log:
+    prompts: false
+```
+
+This doesn't delete what is already saved. To do that:
+
+```bash
+mola purge -prompts                       # all of them; asks first
+mola purge -prompts -before 2026-12-01    # only those last used before that day
+mola purge -prompts -yes                  # for scripts
+```
+
+The calls and their hashes stay, so you can still tell which runs used the same prompt. The text is overwritten in `mola.db`, not only marked as free. If another Mola process is using the database, a copy can remain in `mola.db-wal`; the command says so. Purging doesn't touch events, outputs, backups or the CLI's own transcripts.
+
+## How Mola stops a call
+
+A call, script or trigger that Mola stops is asked to exit first (`SIGTERM`), along with everything it started. Whatever is still running after 5 seconds is killed. This gives an agent CLI time to save its session and end its own commands.
+
+Neither signal reaches a process that has moved to its own process group. **Claude Code does this for command hooks**, so a hook that is running when Mola stops the call can finish later. Make such hooks short, or give them their own timeout.
+
+## Git variables
+
+Git sets `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` for hooks and for `git rebase --exec`. They override the directory a command runs in, so Mola removes them, and the other variables that locate a repository, from everything it starts: its own Git commands, agents, scripts and triggers. Each one uses the repository of its working directory. If a script needs one of these values, pass it under another name. For an agent, set it in the agent's `env`.
