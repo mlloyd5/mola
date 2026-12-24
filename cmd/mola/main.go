@@ -176,9 +176,12 @@ func run(args []string) (result error) {
 		return cmdScan(scan, os.Stdin)
 	}
 	if cmd == "validate" {
-		// What route, serve and mola ticket would refuse.
-		if err := ticketdb.CheckMoved(proj); err != nil {
-			return err
+		// What route and serve would refuse. A project with no ticket flow
+		// may use Beads and never look at Mola's tickets.
+		if trigger.NeedsTickets(proj) {
+			if err := ticketdb.CheckMoved(proj); err != nil {
+				return err
+			}
 		}
 		warnings, err := proj.SecretWarnings()
 		if err != nil {

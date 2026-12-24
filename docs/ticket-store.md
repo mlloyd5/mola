@@ -493,10 +493,12 @@ in Beads, and reading it would show an empty board and start nothing.
   has no file to fix, so `mola route -all` and the dashboard read it as
   before (it has no routes anyway).
 - **Who calls it.** `SourceFor`, so `mola route`, `poll`, `serve` and the
-  dashboard refuse such a project; `mola validate`; and `mola ticket` before
-  every command but `help` and `import`, since a first `new` would create
-  `tickets.db` and quiet the check. It isn't in `config.Load`, because the
-  import itself loads the project.
+  dashboard refuse such a project; `mola validate`, only when a flow has a
+  ticket trigger, as `serve` does, since a project that uses Beads and no
+  Mola tickets has nothing to move; and `mola ticket` before every command
+  but `help` and `import`, since a first `new` would create `tickets.db` and
+  quiet the check. It isn't in `config.Load`, because the import itself loads
+  the project.
 
 ## CLI
 
