@@ -44,7 +44,7 @@ func busyStore(t *testing.T) *Store {
 	if _, err := s.Defer(ctx, Operator, d.ID, ticket.Guard{}, ""); err != nil {
 		t.Fatal(err)
 	}
-	r := mustCreate(t, s, Operator, New{Title: "Released"})
+	r := mustCreate(t, s, Operator, New{Title: "Released", Labels: approved})
 	if err := errors.Join(second(s.Claim(ctx, run2, r.ID, rev(r))), second(s.Release(ctx, Operator, r.ID, ticket.Guard{}))); err != nil {
 		t.Fatal(err)
 	}

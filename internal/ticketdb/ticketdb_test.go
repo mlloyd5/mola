@@ -22,6 +22,9 @@ import (
 
 var run1, run2 = Actor{Run: "r1"}, Actor{Run: "r2"}
 
+// approved labels a ticket a run is to claim.
+var approved = []string{"approved"}
+
 func options() Options { return Options{Prefix: "mo", Secrets: secret.New(nil, nil)} }
 
 func openTest(t *testing.T) *Store {
@@ -277,7 +280,7 @@ func claimAll(t *testing.T, stores []*Store, perStore int, id, rev string) int {
 func TestClaimOneWinner(t *testing.T) {
 	t.Run("goroutines", func(t *testing.T) {
 		s := openTest(t)
-		a := mustCreate(t, s, Operator, New{Title: "contended"})
+		a := mustCreate(t, s, Operator, New{Title: "contended", Labels: approved})
 		if won := claimAll(t, []*Store{s}, 16, a.ID, rev(a)); won != 1 {
 			t.Fatal("winners:", won)
 		}
@@ -293,7 +296,7 @@ func TestClaimOneWinner(t *testing.T) {
 			defer s.Close()
 			stores = append(stores, s)
 		}
-		a := mustCreate(t, stores[0], Operator, New{Title: "contended"})
+		a := mustCreate(t, stores[0], Operator, New{Title: "contended", Labels: approved})
 		if won := claimAll(t, stores, 4, a.ID, rev(a)); won != 1 {
 			t.Fatal("winners:", won)
 		}
@@ -312,7 +315,7 @@ func TestClaimProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := mustCreate(t, s, Operator, New{Title: "contended"})
+	a := mustCreate(t, s, Operator, New{Title: "contended", Labels: approved})
 	s.Close()
 	var cmds []*exec.Cmd
 	var outs []*strings.Builder
@@ -369,7 +372,7 @@ func TestClaimRefused(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
 	blocker := mustCreate(t, s, Operator, New{Title: "blocker"})
-	blocked := mustCreate(t, s, Operator, New{Title: "blocked", Links: []Link{{WaitsFor, blocker.ID}}})
+	blocked := mustCreate(t, s, Operator, New{Title: "blocked", Links: []Link{{WaitsFor, blocker.ID}}, Labels: approved})
 	deferred := mustCreate(t, s, Operator, New{Title: "deferred"})
 	deferred, _ = s.Defer(ctx, Operator, deferred.ID, ticket.Guard{}, "")
 	later := mustCreate(t, s, Operator, New{Title: "later"})
@@ -378,7 +381,7 @@ func TestClaimRefused(t *testing.T) {
 	if _, err := s.Note(ctx, Operator, stale.ID, "moves the revision"); err != nil {
 		t.Fatal(err)
 	}
-	taken := mustCreate(t, s, Operator, New{Title: "taken"})
+	taken := mustCreate(t, s, Operator, New{Title: "taken", Labels: approved})
 	taken, err := s.Claim(ctx, run1, taken.ID, rev(taken))
 	if err != nil {
 		t.Fatal(err)
@@ -406,6 +409,10 @@ func TestClaimRefused(t *testing.T) {
 	if _, err := s.Claim(ctx, run1, blocker.ID, rev(blocker)); err == nil || !strings.Contains(err.Error(), "already claimed") {
 		t.Error("a run claimed twice:", err)
 	}
+	// Reading again wouldn't help, so this isn't ErrChanged.
+	if _, err := s.Claim(ctx, run2, blocker.ID, rev(blocker)); err == nil || errors.Is(err, ticket.ErrChanged) || !strings.Contains(err.Error(), "isn't approved") {
+		t.Error("an unapproved ticket was claimed:", err)
+	}
 	if after := snapshot(t, s); after != before {
 		t.Fatal("a refused claim wrote:\n", before, "\n", after)
 	}
@@ -422,7 +429,7 @@ func TestClaimRefused(t *testing.T) {
 func TestEveryChangeMovesRevision(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
-	a := mustCreate(t, s, Operator, New{Title: "a"})
+	a := mustCreate(t, s, Operator, New{Title: "a", Labels: approved})
 	b := mustCreate(t, s, Operator, New{Title: "b"})
 	none := ticket.Guard{}
 	steps := []struct {
@@ -430,8 +437,8 @@ func TestEveryChangeMovesRevision(t *testing.T) {
 		do   func() (Ticket, error)
 	}{
 		{"edit", func() (Ticket, error) { return s.Edit(ctx, Operator, a.ID, none, Edit{Title: ptr("a2")}) }},
-		{"label", func() (Ticket, error) { return s.AddLabel(ctx, Operator, a.ID, "approved", none) }},
-		{"unlabel", func() (Ticket, error) { return s.RemoveLabel(ctx, Operator, a.ID, "approved", none) }},
+		{"label", func() (Ticket, error) { return s.AddLabel(ctx, Operator, a.ID, "ui", none) }},
+		{"unlabel", func() (Ticket, error) { return s.RemoveLabel(ctx, Operator, a.ID, "ui", none) }},
 		{"link", func() (Ticket, error) { return s.Link(ctx, Operator, a.ID, Related, b.ID, none) }},
 		{"unlink", func() (Ticket, error) { return s.Unlink(ctx, Operator, a.ID, Related, b.ID, none) }},
 		{"defer", func() (Ticket, error) { return s.Defer(ctx, Operator, a.ID, none, "2020-01-01T00:00:00+01:00") }},
@@ -465,7 +472,7 @@ func TestEveryChangeMovesRevision(t *testing.T) {
 	}
 	events, _ := s.Events(ctx, a.ID)
 	for i, want := range map[int]string{
-		0: `"title":"a"`, 1: `{"title":"a2"}`, 2: `{"label":"approved"}`, 4: `{"kind":"related","other":"` + b.ID + `"}`,
+		0: `"title":"a"`, 1: `{"title":"a2"}`, 2: `{"label":"ui"}`, 4: `{"kind":"related","other":"` + b.ID + `"}`,
 		6: `{"until":"2019-12-31T23:00:00Z"}`, 9: `{"owner":"mola:r1"}`, 10: `{"note":"tried x"}`, 11: `{"from":"mola:r1"}`, 12: `{"note":"done"}`,
 	} {
 		if !strings.Contains(string(events[i].Data), want) {
@@ -546,7 +553,7 @@ func TestFailedGuardWritesNothing(t *testing.T) {
 func TestSecretsRefused(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
-	a := mustCreate(t, s, Operator, New{Title: "a"})
+	a := mustCreate(t, s, Operator, New{Title: "a", Labels: approved})
 	a, _ = s.Claim(ctx, run1, a.ID, rev(a))
 	key := "ghp_" + strings.Repeat("aB3d", 9)
 	before := snapshot(t, s)
@@ -685,7 +692,7 @@ func TestReady(t *testing.T) {
 	s.Defer(ctx, Operator, later.ID, none, "2999-01-01T00:00:00Z")
 	past := mustCreate(t, s, Operator, New{Title: "past", Priority: ptr(3)})
 	s.Defer(ctx, Operator, past.ID, none, "2000-01-01T00:00:00Z")
-	claimed := mustCreate(t, s, Operator, New{Title: "claimed"})
+	claimed := mustCreate(t, s, Operator, New{Title: "claimed", Labels: approved})
 	s.Claim(ctx, run1, claimed.ID, rev(claimed))
 	closed := mustCreate(t, s, Operator, New{Title: "closed"})
 	s.CloseTicket(ctx, Operator, closed.ID, none, false, "")
@@ -714,9 +721,9 @@ func TestRunRules(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
 	none := ticket.Guard{}
-	mine := mustCreate(t, s, Operator, New{Title: "mine"})
+	mine := mustCreate(t, s, Operator, New{Title: "mine", Labels: approved})
 	other := mustCreate(t, s, Operator, New{Title: "other"})
-	theirs := mustCreate(t, s, Operator, New{Title: "theirs"})
+	theirs := mustCreate(t, s, Operator, New{Title: "theirs", Labels: approved})
 	theirs, _ = s.Claim(ctx, run2, theirs.ID, rev(theirs))
 	mine, err := s.Claim(ctx, run1, mine.ID, rev(mine))
 	if err != nil {
@@ -725,23 +732,24 @@ func TestRunRules(t *testing.T) {
 
 	before := snapshot(t, s)
 	for name, err := range map[string]error{
-		"claim twice":     second(s.Claim(ctx, run1, other.ID, rev(other))),
-		"edit":            second(s.Edit(ctx, run1, mine.ID, none, Edit{Description: ptr("easier")})),
-		"label":           second(s.AddLabel(ctx, run1, mine.ID, "x", none)),
-		"approve":         second(s.AddLabel(ctx, run1, other.ID, "approved", none)),
-		"unlabel":         second(s.RemoveLabel(ctx, run1, mine.ID, "x", none)),
-		"close":           second(s.CloseTicket(ctx, run1, mine.ID, none, false, "")),
-		"reopen":          second(s.Reopen(ctx, run1, mine.ID, none)),
-		"defer":           second(s.Defer(ctx, run1, other.ID, none, "")),
-		"unlink":          second(s.Unlink(ctx, run1, mine.ID, Related, other.ID, none)),
-		"note another":    second(s.Note(ctx, run1, other.ID, "hi")),
-		"note theirs":     second(s.Note(ctx, run1, theirs.ID, "hi")),
-		"release theirs":  second(s.Release(ctx, run1, theirs.ID, none)),
-		"link another":    second(s.Link(ctx, run1, other.ID, Related, mine.ID, none)),
-		"parent link":     second(s.Link(ctx, run1, mine.ID, Parent, other.ID, none)),
-		"create parent":   second(s.Create(ctx, run1, New{Title: "n", Links: []Link{{Parent, other.ID}}})),
-		"create approved": second(s.Create(ctx, run1, New{Title: "n", Labels: []string{"approved"}})),
-		"close filed":     third(s.CloseFiled(ctx, run1, []Ticket{other}, "")),
+		"claim unapproved": second(s.Claim(ctx, Actor{Run: "r3"}, other.ID, rev(other))),
+		"claim twice":      second(s.Claim(ctx, run1, other.ID, rev(other))),
+		"edit":             second(s.Edit(ctx, run1, mine.ID, none, Edit{Description: ptr("easier")})),
+		"label":            second(s.AddLabel(ctx, run1, mine.ID, "x", none)),
+		"approve":          second(s.AddLabel(ctx, run1, other.ID, "approved", none)),
+		"unlabel":          second(s.RemoveLabel(ctx, run1, mine.ID, "x", none)),
+		"close":            second(s.CloseTicket(ctx, run1, mine.ID, none, false, "")),
+		"reopen":           second(s.Reopen(ctx, run1, mine.ID, none)),
+		"defer":            second(s.Defer(ctx, run1, other.ID, none, "")),
+		"unlink":           second(s.Unlink(ctx, run1, mine.ID, Related, other.ID, none)),
+		"note another":     second(s.Note(ctx, run1, other.ID, "hi")),
+		"note theirs":      second(s.Note(ctx, run1, theirs.ID, "hi")),
+		"release theirs":   second(s.Release(ctx, run1, theirs.ID, none)),
+		"link another":     second(s.Link(ctx, run1, other.ID, Related, mine.ID, none)),
+		"parent link":      second(s.Link(ctx, run1, mine.ID, Parent, other.ID, none)),
+		"create parent":    second(s.Create(ctx, run1, New{Title: "n", Links: []Link{{Parent, other.ID}}})),
+		"create approved":  second(s.Create(ctx, run1, New{Title: "n", Labels: []string{"approved"}})),
+		"close filed":      third(s.CloseFiled(ctx, run1, []Ticket{other}, "")),
 	} {
 		if err == nil || errors.Is(err, ticket.ErrChanged) {
 			t.Errorf("%s: %v", name, err)
@@ -928,11 +936,12 @@ func TestSearch(t *testing.T) {
 func TestCloseFiled(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
-	mine := mustCreate(t, s, Operator, New{Title: "mine"})
+	mine := mustCreate(t, s, Operator, New{Title: "mine", Labels: approved})
 	s.Claim(ctx, run1, mine.ID, rev(mine))
 	n1 := mustCreate(t, s, run1, New{Title: "n1"})
 	n2 := mustCreate(t, s, run1, New{Title: "n2"})
 	n3 := mustCreate(t, s, run1, New{Title: "n3"})
+	n3, _ = s.AddLabel(ctx, Operator, n3.ID, "approved", ticket.Guard{})
 	s.Claim(ctx, run2, n3.ID, rev(n3))
 	s.Defer(ctx, Operator, n2.ID, ticket.Guard{}, "")
 	elsewhere := mustCreate(t, s, run2, New{Title: "elsewhere"})
@@ -969,6 +978,7 @@ func TestCloseFiledShownOnly(t *testing.T) {
 	shown, _ := s.FiledBy(ctx, "r1")
 	later := mustCreate(t, s, run1, New{Title: "later"})
 	s.AddLabel(ctx, Operator, edited.ID, "approved", ticket.Guard{})
+	claimed, _ = s.AddLabel(ctx, Operator, claimed.ID, "approved", ticket.Guard{})
 	s.Claim(ctx, run2, claimed.ID, rev(claimed))
 	closed, skipped, err := s.CloseFiled(ctx, Operator, shown, "")
 	if err != nil || !slices.Equal(closed, []string{kept.ID}) || len(skipped) != 2 {
@@ -1043,7 +1053,7 @@ func TestConcurrentCreates(t *testing.T) {
 func TestReleaseKeepsClosedAssignee(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
-	a := mustCreate(t, s, Operator, New{Title: "a"})
+	a := mustCreate(t, s, Operator, New{Title: "a", Labels: approved})
 	if _, err := s.Claim(ctx, run1, a.ID, rev(a)); err != nil {
 		t.Fatal(err)
 	}

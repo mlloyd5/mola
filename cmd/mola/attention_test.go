@@ -173,7 +173,7 @@ func TestAttention(t *testing.T) {
 
 	// Two tickets claimed by runs: one finished, one failed.
 	claimed := func(title, run string) ticketdb.Ticket {
-		tk := c.create("api", ticketdb.New{Title: title, Type: "bug"})
+		tk := c.create("api", ticketdb.New{Title: title, Type: "bug", Labels: []string{"approved"}})
 		tk, err := c.store("api").Claim(ctx, ticketdb.Actor{Run: run}, tk.ID, "1")
 		c.check(err)
 		return tk
