@@ -203,3 +203,113 @@ steps:
 		t.Fatal(out)
 	}
 }
+
+// twoRepos runs two clean branches with a worktree each of app and lib. The
+// first loses. prepare runs in every branch.
+func twoRepos(t *testing.T, app, lib, prepare, retention string) (*Engine, store.Candidate) {
+	t.Helper()
+	e, fl := setupProject(t, `
+settings: {workspace: {retention: `+retention+`}}
+repos:
+  lib: {path: `+lib+`, write: true}
+agents: {sh: {harness: sh}}
+harnesses:
+  sh: {command: [sh, -ec, '`+prepare+`']}
+`, `
+steps:
+  attempts:
+    parallel: {count: 2, agent: sh, prompt: hi, workdir: `+app+`, worktree: true, repos: [lib], select: best, score: 'echo $MOLA_BRANCH_INDEX'}
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+	must(t, err)
+	return e, cs[0]
+}
+
+// wantTogether checks that cleanup keeps both worktrees of the loser, says so
+// in its preview too, and gives reason for the one Git would refuse.
+func wantTogether(t *testing.T, e *Engine, c store.Candidate, blocked int, reason string) {
+	t.Helper()
+	for _, apply := range []bool{false, true} {
+		plan, err := e.Cleanup(t.Context(), c.RunID, apply)
+		must(t, err)
+		if !strings.Contains(plan[blocked].Decision, reason) || plan[1-blocked].Decision != "keep: another worktree of this branch was kept" {
+			t.Errorf("apply=%v: %+v", apply, plan)
+		}
+	}
+	for _, dir := range []string{c.Worktree, c.Repos[0].Worktree} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Git refuses to remove a worktree with an initialized submodule, even when
+// it is clean.
+func TestCleanupKeepsSubmoduleWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	withSubmodule := func() string {
+		dir := gitRepo(t)
+		gitT(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", gitRepo(t), "dep")
+		gitT(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "dep")
+		return dir
+	}
+	const update = `git -c protocol.file.allow=always submodule --quiet update --init`
+	t.Run("main", func(t *testing.T) {
+		e, c := twoRepos(t, withSubmodule(), gitRepo(t), update, "keep-dirty")
+		wantTogether(t, e, c, 0, "submodule")
+	})
+	t.Run("repo", func(t *testing.T) {
+		e, c := twoRepos(t, gitRepo(t), withSubmodule(), `cd "$MOLA_REPO_LIB"; `+update, "keep-dirty")
+		wantTogether(t, e, c, 1, "submodule")
+	})
+	t.Run("plain clone", func(t *testing.T) {
+		e, c := twoRepos(t, gitRepo(t), withSubmodule(), `cd "$MOLA_REPO_LIB"; git clone -q "$(git config -f .gitmodules submodule.dep.url)" dep`, "keep-dirty")
+		wantTogether(t, e, c, 1, "submodule")
+	})
+	t.Run("not initialized", func(t *testing.T) {
+		_, c := twoRepos(t, withSubmodule(), withSubmodule(), "true", "keep-dirty")
+		for _, dir := range []string{c.Worktree, c.Repos[0].Worktree} {
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Errorf("%s was kept: %v", dir, err)
+			}
+		}
+	})
+}
+
+func TestCleanupKeepsLockedWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	app, lib := gitRepo(t), gitRepo(t)
+	e, c := twoRepos(t, app, lib, "true", "all")
+	gitT(t, lib, "worktree", "lock", c.Repos[0].Worktree)
+	wantTogether(t, e, c, 1, "locked")
+	gitT(t, lib, "worktree", "unlock", c.Repos[0].Worktree)
+	gitT(t, app, "worktree", "lock", c.Worktree)
+	wantTogether(t, e, c, 0, "locked")
+}
+
+// A removal can still fail after the checks pass. The rest must then stay.
+func TestCleanupStopsAfterFailedRemoval(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	e, c := twoRepos(t, gitRepo(t), gitRepo(t), "true", "all")
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+case "$1 $2" in "worktree remove") echo refused >&2; exit 1;; esac
+exec `+git+` "$@"
+`), 0o755))
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
+	plan, err := e.Cleanup(t.Context(), c.RunID, true)
+	must(t, err)
+	if !strings.Contains(plan[0].Decision, "refused") || plan[1].Decision != "keep: another worktree of this branch was kept" {
+		t.Fatalf("%+v", plan)
+	}
+}

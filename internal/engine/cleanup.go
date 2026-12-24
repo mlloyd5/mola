@@ -72,41 +72,32 @@ func keepAll(c store.Candidate, decision string) []removal {
 
 // removeCandidate checks the candidate's main worktree and each repo
 // worktree, and with apply removes them only if every one passes, so a
-// branch's repos are kept or retired together.
+// branch's repos are kept or retired together. Remove repeats the checkout
+// checks; replaying the patch once is enough, because Remove never deletes it.
 func (e *Engine) removeCandidate(ctx context.Context, c store.Candidate, apply bool) []removal {
 	type target struct {
-		path  string
-		check func(apply bool) error
+		workspace.Checkout
+		head string
 	}
-	targets := []target{{c.Worktree, func(apply bool) error { return e.checkRemoval(ctx, c, apply) }}}
+	targets := []target{{workspace.Checkout{Backend: c.Backend, Repo: c.Repo, Root: c.Worktree, Branch: c.Branch, Base: c.Base}, c.Head}}
 	for _, r := range c.Repos {
-		w := workspace.Checkout{Backend: r.Backend, Repo: r.Repo, Root: r.Worktree, Branch: r.Branch, Base: r.Base}
-		targets = append(targets, target{r.Worktree, func(apply bool) error {
-			head, dirty, err := w.Inspect(ctx)
-			if err != nil {
-				return err
-			}
-			if dirty || head != r.Head {
-				return fmt.Errorf("workspace changed")
-			}
-			if apply {
-				return w.Remove(ctx, r.Head)
-			}
-			return nil
-		}})
+		targets = append(targets, target{workspace.Checkout{Backend: r.Backend, Repo: r.Repo, Root: r.Worktree, Branch: r.Branch, Base: r.Base}, r.Head})
 	}
 	out := make([]removal, len(targets))
 	present, failed := false, false
 	for i, t := range targets {
-		out[i].path = t.path
-		if _, err := os.Lstat(t.path); os.IsNotExist(err) {
+		out[i].path = t.Root
+		if _, err := os.Lstat(t.Root); os.IsNotExist(err) {
 			out[i].decision = "already removed"
 			continue
 		} else if err != nil {
 			out[i].err = err
 		} else {
 			present = true
-			out[i].err = t.check(false)
+			out[i].err = t.CheckRemovable(ctx, t.head)
+			if i == 0 && out[i].err == nil {
+				out[i].err = e.verifyPatch(ctx, c)
+			}
 		}
 		if out[i].err != nil {
 			out[i].decision, failed = "keep: "+out[i].err.Error(), true
@@ -123,8 +114,8 @@ func (e *Engine) removeCandidate(ctx context.Context, c store.Candidate, apply b
 		case failed:
 			out[i].decision = "keep: another worktree of this branch was kept"
 		case apply:
-			if out[i].err = t.check(true); out[i].err != nil {
-				out[i].decision = "keep: " + out[i].err.Error()
+			if out[i].err = t.Remove(ctx, t.head); out[i].err != nil {
+				out[i].decision, failed = "keep: "+out[i].err.Error(), true
 			} else {
 				out[i].decision = "removed"
 			}
@@ -152,27 +143,15 @@ func (e *Engine) ownedAll(run string, c store.Candidate) bool {
 	return true
 }
 
-func (e *Engine) checkRemoval(ctx context.Context, c store.Candidate, apply bool) error {
-	w := workspace.Checkout{Backend: c.Backend, Repo: c.Repo, Root: c.Worktree, Branch: c.Branch, Base: c.Base}
-	head, dirty, err := w.Inspect(ctx)
+// verifyPatch checks that the candidate's checkpoint, if any, still applies.
+func (e *Engine) verifyPatch(ctx context.Context, c store.Candidate) error {
+	if c.Patch == "" {
+		return nil
+	}
+	patch, err := workspace.ReadPatch(c.Patch, c.PatchSHA256)
 	if err != nil {
 		return err
 	}
-	if dirty || head != c.Head {
-		return fmt.Errorf("workspace changed")
-	}
-	if c.Patch != "" {
-		patch, err := workspace.ReadPatch(c.Patch, c.PatchSHA256)
-		if err != nil {
-			return err
-		}
-		src := workspace.Source{Repo: c.Repo, Commit: c.Base, Secrets: e.Store.Secrets}
-		if err = src.Verify(ctx, patch, "true", time.Minute); err != nil {
-			return err
-		}
-	}
-	if apply {
-		return w.Remove(ctx, c.Head)
-	}
-	return nil
+	src := workspace.Source{Repo: c.Repo, Commit: c.Base, Secrets: e.Store.Secrets}
+	return src.Verify(ctx, patch, "true", time.Minute)
 }

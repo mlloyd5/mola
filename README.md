@@ -171,7 +171,7 @@ steps:
 - An agent gets access to the repos attached to it and to its step. Claude Code receives one `--add-dir` per repo. Codex receives it only for writable repos, because it makes those directories writable. Pi and OpenCode have no such flag, so they see the paths only through the prompt and environment, as Codex does for read-only repos. A missing directory fails the call.
 - In a custom harness's `command`, an element that contains `{{ .Dirs }}` is repeated once per attached repo with that repo's path in its place, and is left out when there are none: `command: [mycli, "--add-dir={{ .Dirs }}"]` runs `mycli --add-dir=/src/lib --add-dir=/src/sdk`. `{{ .WriteDirs }}` does the same for writable repos only.
 - In a parallel step with `worktree: true`, each branch gets its own worktree of every **writable** repo in `parallel.repos`, created from one commit pinned per repo and named `<branch worktree>.<repo>` with branch `mola/<run>/<step>-<i>.<repo>`. In that branch `.Repos.<name>` and `MOLA_REPO_<NAME>` point at the branch's copy. A repo inside the same Git repository as the main workdir uses the branch's main worktree instead. Later steps can use `.Steps.<id>.WinnerRepos.<name>` and each branch's `.Repos`.
-- `mola experiments` and run candidates list these worktrees under `repos`. Losing branches are retired, and `mola cleanup` removes them, only when the main worktree and every repo worktree are clean and unchanged. Otherwise all of them are kept together.
+- `mola experiments` and run candidates list these worktrees under `repos`. Losing branches are retired, and `mola cleanup` removes them, only when the main worktree and every repo worktree are clean, unchanged and removable by Git. Otherwise all of them are kept together. If a removal still fails partway, Mola stops there and keeps the rest.
 - If an agent can write a repo in a `worktree: true` step, that repo must be in `parallel.repos`, so branches never share a writable checkout. Read-only repos stay shared. `write: false` stops Mola from isolating a repo, but it **does not stop an agent from editing it**: use the CLI's own permissions for that. For example, Claude Code with `--permission-mode acceptEdits` may edit any attached repo unless a deny rule covers it.
 - `checkpoint: tracked` and named experiments save one patch for the main workdir, so they don't accept writable repos yet.
 
@@ -404,7 +404,7 @@ Run `./mola -C examples/starter run best-of-n` offline, then pass its run ID or 
 
 For isolated branches the record also includes the source repository, path, branch, base and observed HEAD when available. `checkout_state` describes the checkout at inspection, not whether the path still exists. **The commit SHA doesn't capture uncommitted edits.** Inspect dirty worktrees before removing them.
 
-After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup. Mola never commits, merges or publishes changes automatically.
+After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup, and so does a lock or an initialized submodule, because Git refuses to remove those worktrees. Mola never commits, merges or publishes changes automatically.
 
 ### Opt-in tracked checkpoints
 
