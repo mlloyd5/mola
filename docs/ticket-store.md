@@ -551,7 +551,8 @@ Conventions:
   input: `mo-3f9k` is "no such column: 3f9k". Quoted words are still stemmed.
   Each field and note is its own search row, so "every word" intersects one
   `MATCH` per word; results are ranked by the ticket's best row for any of
-  the words. `context` uses the any-word mode (`ticketdb.AnyWord`).
+  the words. A word with no letter or digit (`&`, `-`) is ignored, since it
+  matches no row, and more than 100 different words are refused. `context` uses the any-word mode (`ticketdb.AnyWord`).
 - `-json` uses the event's field names (`type`, `acceptance`, `labels`,
   `revision` as a string), not Beads' (`issue_type`, `acceptance_criteria`).
   A ticket's string fields are always present, `""` when empty, except

@@ -57,6 +57,10 @@ const (
 	AnyWord               // at least one word
 )
 
+// maxAllWords is well under the 500 parts SQLite allows in a compound SELECT,
+// whose error for more says nothing useful.
+const maxAllWords = 100
+
 // Search returns up to limit tickets whose text or notes hold the words of
 // query as m asks, best match first: by the bm25 rank of the ticket's best
 // row for any of the words.
@@ -73,6 +77,9 @@ func (s *Store) Search(ctx context.Context, query string, m Match, limit int) ([
 	args := []any{strings.Join(words, " OR ")}
 	var where string
 	if m == AllWords {
+		if len(words) > maxAllWords {
+			return nil, fmt.Errorf("a search takes at most %d different words, not %d", maxAllWords, len(words))
+		}
 		per := make([]string, len(words))
 		for i, w := range words {
 			per[i] = `SELECT ticket_id FROM ticket_search WHERE ticket_search MATCH ?`
@@ -88,13 +95,19 @@ func (s *Store) Search(ctx context.Context, query string, m Match, limit int) ([
 		ORDER BY m.score, t.id LIMIT ?`, append(args, limit)...)
 }
 
-// quoted quotes each word so FTS5 reads it as text: unquoted, "mo-3f9k" is a
-// column filter and fails. Quoted words are still stemmed. NUL splits words:
-// FTS5 ends a string there and fails.
+// quoted returns each word of query once, quoted so FTS5 reads it as text:
+// unquoted, "mo-3f9k" is a column filter and fails. Quoted words are still
+// stemmed. NUL splits words: FTS5 ends a string there and fails. A word with
+// no letter or digit, such as & or -, is left out: FTS5 finds nothing in it to
+// match, so a search for every word would never find a ticket.
 func quoted(query string) []string {
-	words := strings.FieldsFunc(query, func(r rune) bool { return unicode.IsSpace(r) || r == 0 })
-	for i, w := range words {
-		words[i] = `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
+	var words []string
+	seen := map[string]bool{}
+	for _, w := range strings.FieldsFunc(query, func(r rune) bool { return unicode.IsSpace(r) || r == 0 }) {
+		if !seen[w] && strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+			words = append(words, `"`+strings.ReplaceAll(w, `"`, `""`)+`"`)
+		}
+		seen[w] = true
 	}
 	return words
 }
