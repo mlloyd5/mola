@@ -15,7 +15,8 @@ import (
 )
 
 // A run may claim one approved ticket, note and release the ticket assigned to it,
-// create tickets, and link from its claimed ticket or tickets it created.
+// create tickets, and link from its claimed ticket or tickets it created. A run
+// of the council's flow may do none of that.
 // Everything else is the operator's. These rules prevent accidents; they are
 // not a security boundary.
 
@@ -24,6 +25,21 @@ func operatorOnly(by Actor, what string) error {
 		return fmt.Errorf("a run can't %s tickets; the operator does that", what)
 	}
 	return nil
+}
+
+// notCouncil refuses a run of the council's flow. The council judges tickets
+// nobody has approved, and is run on every new one: if it filed tickets it
+// could go on without end, and if it claimed the one it judges, the flow the
+// ticket goes to would never get it.
+func (s *Store) notCouncil(ctx context.Context, by Actor, what string) error {
+	if by.Run == "" {
+		return nil
+	}
+	council, err := s.council(ctx, by.Run)
+	if err == nil && council {
+		err = fmt.Errorf("the council can't %s tickets; it only votes on the one it is given", what)
+	}
+	return err
 }
 
 // holds reports whether t is the ticket claimed by the run by.
@@ -123,6 +139,9 @@ func (s *Store) prepare(by Actor, n New) (Ticket, error) {
 // Each of n.Blocks is linked to wait for it in the same transaction, as Link
 // would, so a missing or refused one creates nothing.
 func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
+	if err := s.notCouncil(ctx, by, "file"); err != nil {
+		return Ticket{}, err
+	}
 	t, err := s.prepare(by, n)
 	if err != nil {
 		return Ticket{}, err
@@ -179,6 +198,9 @@ func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, er
 	}
 	if rev == "" {
 		return Ticket{}, errors.New("a claim needs the revision the run was started for")
+	}
+	if err := s.notCouncil(ctx, by, "claim"); err != nil {
+		return Ticket{}, err
 	}
 	return s.change(ctx, id, ticket.Guard{Revision: rev}, by, "claim", nil, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
 		var claimed, ready bool
@@ -434,9 +456,8 @@ func (s *Store) recordApproval(ctx context.Context, t *Ticket, data map[string]a
 
 // stillApproved refuses an approved ticket that goes to another flow than the
 // one it was approved for, or that the council is still to judge. The trigger
-// checks this too; this covers runs that pick a ticket themselves, a council
-// run that would take the ticket it is judging, and a verdict that changed
-// since the run was queued.
+// checks this too; this covers runs that pick a ticket themselves, and a
+// verdict that changed since the run was queued.
 func (s *Store) stillApproved(ctx context.Context, t Ticket) error {
 	d, err := s.decide(ctx, t.Common())
 	switch {

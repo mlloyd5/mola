@@ -17,8 +17,8 @@ import (
 func Path(p *config.Project) string { return filepath.Join(p.Settings.StateDir, "tickets.db") }
 
 // OptionsFor are the store settings from p's mola.yaml. The store decides
-// routes with no council verdicts; to use them, set Decide to
-// Decider(p, verdicts).
+// routes with no council verdicts and can't tell the council's runs from
+// others; for a run's writes, set Decide to Decider(p, verdicts), and Council.
 func OptionsFor(p *config.Project) Options {
 	return Options{Prefix: p.Tickets.Prefix, ApproveLabel: p.Tickets.ApproveLabel, Secrets: p.Secrets(), Decide: Decider(p, nil)}
 }

@@ -384,6 +384,23 @@ func councilVerdicts(p *config.Project) ticket.Verdicts {
 	}
 }
 
+// councilRuns reports whether a run belongs to p's council flow, for a command
+// that has no mola.db open.
+func councilRuns(p *config.Project) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, run string) (bool, error) {
+		if p.Tickets.Council == nil {
+			return false, nil
+		}
+		st, err := openExisting(p)
+		if st == nil {
+			return false, err
+		}
+		defer st.Close()
+		flow, err := st.RunFlow(ctx, run)
+		return flow == p.Tickets.Council.Flow, err
+	}
+}
+
 // cmdTriage runs the council now instead of waiting for mola serve.
 func cmdTriage(ctx context.Context, srv *server.Server, args []string, w io.Writer) error {
 	fs := newFlags("triage")
