@@ -19,6 +19,11 @@ const TriggerCouncil = "council"
 // hold but the ticket has no council verdict yet.
 const CouncilPending = "waiting for the council"
 
+// MinCouncilRuns is the lowest max_objective_runs for a council. Runs that
+// give no verdict count too, and serve makes up to three of them in an outage
+// before it leaves the ticket to the operator, who needs one that works.
+const MinCouncilRuns = 4
+
 // Council names the flow whose vote routes tickets. Its step must be a
 // parallel vote over every field listed here. A field's verdict counts only
 // when the step's quorum agreed on one of the listed values.
@@ -104,6 +109,24 @@ func (f *Flow) uses() (agents, prompts []string) {
 	return agents, prompts
 }
 
+// boundCouncil requires a limit on the council's runs for each ticket, since
+// every edit to an open ticket is judged again before anyone approves it. The
+// limit can't be on cost: a failed or interrupted call reports no price, and
+// a cost limit refuses every run after one, so an outage would block the
+// ticket for good.
+func (f *Flow) boundCouncil() error {
+	if err := f.boundPerTicket("council", "max_objective_runs"); err != nil {
+		return err
+	}
+	if f.Limits.MaxObjectiveCost > 0 {
+		return fmt.Errorf("flow %s: a council can't use max_objective_cost_usd, in its own limits or settings.limits, because one failed call would block its ticket for good; use max_objective_runs, and max_cost_usd to cap each run", f.Name)
+	}
+	if f.Limits.MaxObjectiveRuns < MinCouncilRuns {
+		return fmt.Errorf("flow %s: a council needs max_objective_runs: %d or more, since runs that fail in an outage count", f.Name, MinCouncilRuns)
+	}
+	return nil
+}
+
 func (p *Project) validateCouncil() error {
 	c := p.Tickets.Council
 	for name, fl := range p.Flows {
@@ -121,8 +144,7 @@ func (p *Project) validateCouncil() error {
 	if fl.Trigger.Type != TriggerCouncil {
 		return fmt.Errorf("tickets.council: flow %s needs trigger type council", c.Flow)
 	}
-	// Every edit to an open ticket is judged again, before anyone approves it.
-	if err := fl.boundPerTicket("council"); err != nil {
+	if err := fl.boundCouncil(); err != nil {
 		return err
 	}
 	st := fl.byID[c.Step]

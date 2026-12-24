@@ -214,18 +214,18 @@ func (p *Project) validateRoutes() error {
 		}
 		// Every edit to a ticket is a new event. Without a bound, a flow that
 		// edits its own ticket without claiming it would run forever.
-		if err := fl.boundPerTicket("ticket"); err != nil {
+		if err := fl.boundPerTicket("ticket", "max_objective_runs or max_objective_cost_usd"); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// boundPerTicket requires a limit on the flow's runs or cost for each ticket.
-// validateFlow has checked that objective_fields come with one.
-func (f *Flow) boundPerTicket(kind string) error {
+// boundPerTicket requires a limit for each ticket, one of those that bounds
+// names. validateFlow has checked that objective_fields come with one.
+func (f *Flow) boundPerTicket(kind, bounds string) error {
 	if o := f.Limits.ObjectiveFields; len(o) != 1 || o[0] != TicketField {
-		return fmt.Errorf("flow %s: %s flows need limits.objective_fields: [%s] with max_objective_runs or max_objective_cost_usd", f.Name, kind, TicketField)
+		return fmt.Errorf("flow %s: %s flows need limits.objective_fields: [%s] with %s", f.Name, kind, TicketField, bounds)
 	}
 	return nil
 }
