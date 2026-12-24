@@ -165,8 +165,10 @@ func TestProjectList(t *testing.T) {
 	}
 }
 
+const councilLimits = "limits: {objective_fields: [issue], max_objective_runs: 5}\n"
+
 const councilFlow = `trigger: {type: council}
-steps:
+` + councilLimits + `steps:
   vote:
     parallel: {count: 3, agent: a, prompt: x, select: vote, vote_fields: [effort, scope], quorum: 2}
 `
@@ -226,10 +228,75 @@ func TestCouncilValidation(t *testing.T) {
 		{strings.Replace(councilYAML, "easy, hard", "Easy, hard", 1) + route, flows(councilFlow), "must be lower case"},
 		{strings.Replace(councilYAML, "scope: [narrow, broad]", "size: [s]", 1) + route, flows(councilFlow), "must list size in vote_fields"},
 		{councilYAML + route, flows(strings.Replace(councilFlow, "select: vote, vote_fields: [effort, scope], quorum: 2", "select: all", 1)), "select: vote"},
+		// A quorum of half the branches or fewer lets a tie pick the route.
+		{councilYAML + route, flows(strings.Replace(councilFlow, ", quorum: 2", "", 1)), "needs quorum: 2 or more"},
+		{councilYAML + route, flows(strings.Replace(councilFlow, "count: 3", "count: 4", 1)), "needs quorum: 3 or more"},
+		{councilYAML + route, flows(strings.Replace(councilFlow, councilLimits, "", 1)), "council flows need limits.objective_fields: [issue]"},
+		{councilYAML + route, flows(strings.Replace(councilFlow, "[issue]", "[id]", 1)), "council flows need limits.objective_fields: [issue]"},
+		{councilYAML + "routes: [{match: {council: {}}, flow: f}]\n", flows(councilFlow), "council must not be empty"},
 	} {
 		_, err := Load(routeProject(t, c.yaml, c.flows))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want %q, got %v", c.yaml, c.want, err)
+		}
+	}
+}
+
+// A verdict holds only for the council that gave it, and rewriting the files
+// without changing what they say doesn't pay for it again.
+func TestCouncilHash(t *testing.T) {
+	const yaml = "# comment\nagents:\n  a: {harness: mine, model: m1}\n  pool: {pool: [a, b], strategy: ucb}\n  b: {harness: echo}\n  other: {harness: echo}\n" +
+		"harnesses: {mine: {command: [cat]}, unused: {command: [cat]}}\n" +
+		"tickets: {council: {flow: c, step: vote, fields: {effort: [easy, hard]}}}\nroutes: [{match: {}, flow: f}]\n"
+	const flow = "trigger: {type: council}\n" + councilLimits + "steps:\n" +
+		"  vote:\n    parallel: {agent: pool, prompt_file: p.md, count: 3, select: vote, vote_fields: [effort, size], quorum: 2}\n    next: after\n" +
+		"  after: {shell: 'true'}\n"
+	hash := func(yaml, flow, prompt string) string {
+		t.Helper()
+		dir := routeProject(t, yaml, map[string]string{"f": ticketFlow, "c": flow})
+		if err := os.WriteFile(filepath.Join(dir, "p.md"), []byte(prompt), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		p, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := p.CouncilHash()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	base := hash(yaml, flow, "judge")
+	edit := func(s, old, new string) string {
+		t.Helper()
+		if !strings.Contains(s, old) {
+			t.Fatalf("no %q to change", old)
+		}
+		return strings.Replace(s, old, new, 1)
+	}
+	for name, h := range map[string]string{
+		"comment":        hash(edit(yaml, "# comment", "# another"), flow, "judge"),
+		"layout":         hash(edit(yaml, "{harness: mine, model: m1}", "\n    model: m1\n    harness: mine"), flow, "judge"),
+		"unused agent":   hash(edit(yaml, "other: {harness: echo}", "other: {harness: echo, model: x}"), flow, "judge"),
+		"unused harness": hash(edit(yaml, "unused: {command: [cat]}", "unused: {command: [tac]}"), flow, "judge"),
+		"routes":         hash(edit(yaml, "match: {}", "match: {type: bug}"), flow, "judge"),
+	} {
+		if h != base {
+			t.Errorf("%s changed the hash", name)
+		}
+	}
+	for name, h := range map[string]string{
+		"values":     hash(edit(yaml, "[easy, hard]", "[easy, medium, hard]"), flow, "judge"),
+		"pool agent": hash(edit(yaml, "model: m1", "model: m2"), flow, "judge"),
+		"pool":       hash(edit(yaml, "strategy: ucb", "strategy: thompson"), flow, "judge"),
+		"harness":    hash(edit(yaml, "mine: {command: [cat]}", "mine: {command: [tac]}"), flow, "judge"),
+		"quorum":     hash(yaml, edit(flow, "quorum: 2", "quorum: 3"), "judge"),
+		"prompt":     hash(yaml, flow, "judge harder"),
+		"first step": hash(yaml, "trigger: {type: council}\n"+councilLimits+"steps:\n  after: {shell: 'true'}\n"+flow[strings.Index(flow, "  vote:"):strings.Index(flow, "  after:")], "judge"),
+	} {
+		if h == base {
+			t.Errorf("%s did not change the hash", name)
 		}
 	}
 }

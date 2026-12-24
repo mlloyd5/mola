@@ -37,6 +37,8 @@ type Project struct {
 	Tickets   Tickets
 	Routes    []Route
 	Repos     map[string]Repo // absolute paths
+
+	written written
 }
 
 // Settings are project-wide knobs from mola.yaml.
@@ -128,7 +130,7 @@ func (l Limits) merge(def Limits) Limits {
 
 // Trigger describes how events for a flow are produced.
 type Trigger struct {
-	Type     string   `yaml:"type"`     // manual | cron | script | github_pr | ticket
+	Type     string   `yaml:"type"`     // manual | cron | script | github_pr | ticket | council
 	Schedule string   `yaml:"schedule"` // cron expression (cron)
 	Every    Duration `yaml:"every"`    // poll interval (script, github_pr, ticket)
 	Command  string   `yaml:"command"`  // script trigger command, run via sh -c
@@ -152,6 +154,7 @@ type Flow struct {
 	Limits      Limits         `yaml:"limits"`
 	Steps       []*Step        `yaml:"-"`
 	byID        map[string]*Step
+	written     any // the file's YAML, for CouncilHash
 }
 
 // Step returns the step with the given id, or nil.
@@ -287,6 +290,9 @@ func Load(dir string) (*Project, error) {
 		if err := strictUnmarshal(b, &pf); err != nil {
 			return nil, fmt.Errorf("mola.yaml: %w", err)
 		}
+		if err := yaml.Unmarshal(b, &p.written); err != nil {
+			return nil, fmt.Errorf("mola.yaml: %w", err)
+		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -377,6 +383,9 @@ func loadFlow(path string) (*Flow, error) {
 		return nil, err
 	}
 	fl := ff.Flow
+	if err := yaml.Unmarshal(b, &fl.written); err != nil {
+		return nil, err
+	}
 	fl.Path = path
 	fl.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	fl.byID = map[string]*Step{}

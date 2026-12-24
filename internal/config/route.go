@@ -17,14 +17,6 @@ const TriggerTicket = "ticket"
 // TicketField is the event field that identifies a ticket across its runs.
 const TicketField = "issue"
 
-// TriggerCouncil marks the flow that judges tickets for routes. Mola runs it
-// itself, once per ticket revision, so it is never polled.
-const TriggerCouncil = "council"
-
-// CouncilPending is what Match.Check reports when a rule's other conditions
-// hold but the ticket has no council verdict yet.
-const CouncilPending = "waiting for the council"
-
 // Tickets configures the project's tickets and how they become eligible.
 type Tickets struct {
 	// Source is where tickets live. Mola keeps them itself, so the only
@@ -37,15 +29,6 @@ type Tickets struct {
 	// Prefix starts the IDs of tickets created by mola ticket.
 	Prefix  string   `yaml:"prefix"` // default "t"
 	Council *Council `yaml:"council"`
-}
-
-// Council names the flow whose vote routes tickets. Its step must be a
-// parallel vote over every field listed here. A field's verdict counts only
-// when the step's quorum agreed on one of the listed values.
-type Council struct {
-	Flow   string                  `yaml:"flow"`
-	Step   string                  `yaml:"step"`
-	Fields map[string]List[string] `yaml:"fields"` // field -> allowed values
 }
 
 // SourceNative is the one ticket source: tickets.db, read and written by
@@ -181,6 +164,7 @@ func (p *Project) validateRoutes() error {
 			"type":     r.Match.Type != nil && len(r.Match.Type) == 0 || slices.Contains(r.Match.Type, ""),
 			"labels":   r.Match.Labels != nil && len(r.Match.Labels) == 0 || slices.Contains(r.Match.Labels, ""),
 			"priority": r.Match.Priority != nil && len(r.Match.Priority) == 0,
+			"council":  r.Match.Council != nil && len(r.Match.Council) == 0,
 		} {
 			if empty {
 				return fmt.Errorf("route %d: %s must not be empty", i+1, name)
@@ -230,50 +214,18 @@ func (p *Project) validateRoutes() error {
 		}
 		// Every edit to a ticket is a new event. Without a bound, a flow that
 		// edits its own ticket without claiming it would run forever.
-		if f := fl.Limits.ObjectiveFields; len(f) != 1 || f[0] != TicketField {
-			return fmt.Errorf("flow %s: ticket flows need limits.objective_fields: [%s] with max_objective_runs or max_objective_cost_usd", name, TicketField)
+		if err := fl.boundPerTicket("ticket"); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (p *Project) validateCouncil() error {
-	c := p.Tickets.Council
-	for name, fl := range p.Flows {
-		if fl.Trigger.Type == TriggerCouncil && (c == nil || c.Flow != name) {
-			return fmt.Errorf("flow %s has a council trigger but tickets.council doesn't name it", name)
-		}
-	}
-	if c == nil {
-		return nil
-	}
-	fl := p.Flows[c.Flow]
-	if fl == nil {
-		return fmt.Errorf("tickets.council: unknown flow %q", c.Flow)
-	}
-	if fl.Trigger.Type != TriggerCouncil {
-		return fmt.Errorf("tickets.council: flow %s needs trigger type council", c.Flow)
-	}
-	st := fl.byID[c.Step]
-	if st == nil || st.Parallel == nil || st.Parallel.SelectMode() != SelectVote {
-		return fmt.Errorf("tickets.council: step %q of flow %s must be a parallel step with select: vote", c.Step, c.Flow)
-	}
-	if len(c.Fields) == 0 {
-		return fmt.Errorf("tickets.council: fields must list the verdict's fields and their values")
-	}
-	for f, values := range c.Fields {
-		if !slices.Contains(st.Parallel.VoteFields, f) {
-			return fmt.Errorf("tickets.council: step %s must list %s in vote_fields", c.Step, f)
-		}
-		if len(values) == 0 {
-			return fmt.Errorf("tickets.council: field %s needs at least one value", f)
-		}
-		for _, v := range values {
-			// Votes compare trimmed, lower-case strings, so values must too.
-			if v == "" || v != strings.ToLower(strings.TrimSpace(v)) {
-				return fmt.Errorf("tickets.council: value %q of %s must be lower case without surrounding spaces", v, f)
-			}
-		}
+// boundPerTicket requires a limit on the flow's runs or cost for each ticket.
+// validateFlow has checked that objective_fields come with one.
+func (f *Flow) boundPerTicket(kind string) error {
+	if o := f.Limits.ObjectiveFields; len(o) != 1 || o[0] != TicketField {
+		return fmt.Errorf("flow %s: %s flows need limits.objective_fields: [%s] with max_objective_runs or max_objective_cost_usd", f.Name, kind, TicketField)
 	}
 	return nil
 }

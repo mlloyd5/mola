@@ -19,6 +19,7 @@ routes:
   - {match: {}, flow: plan}
 `,
 		"flows/triage.yaml": `trigger: {type: council}
+limits: {objective_fields: [issue], max_objective_runs: 5}
 steps:
   vote:
     parallel:
