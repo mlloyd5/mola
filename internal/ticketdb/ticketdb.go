@@ -297,7 +297,7 @@ func migrate(db *sql.DB) error {
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		return busy(err)
+		return dbError(err)
 	}
 	defer tx.Rollback()
 	// Another process may have created it while this one waited for the lock.
@@ -326,7 +326,7 @@ func migrate(db *sql.DB) error {
 func version(q interface{ QueryRow(string, ...any) *sql.Row }) (int, error) {
 	var v int
 	if err := q.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
-		return 0, busy(err)
+		return 0, dbError(err)
 	}
 	if v > schemaVersion {
 		return 0, fmt.Errorf("tickets.db has schema version %d but this Mola knows only %d; use a newer Mola", v, schemaVersion)
@@ -336,10 +336,19 @@ func version(q interface{ QueryRow(string, ...any) *sql.Row }) (int, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func busy(err error) error {
+// dbError says what to do about the SQLite errors a caller can meet on its
+// first use of the file or with the first change it writes.
+func dbError(err error) error {
 	var e *sqlite.Error
-	if errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_BUSY {
+	if !errors.As(err, &e) {
+		return err
+	}
+	switch e.Code() & 0xff {
+	case sqlite3.SQLITE_BUSY:
 		return ErrBusy
+	case sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY:
+		// Reading needs it too, for the -wal and -shm files.
+		return fmt.Errorf("can't use tickets.db: this process needs write access to the state directory, which an agent's sandbox may block: %w", err)
 	}
 	return err
 }

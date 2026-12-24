@@ -33,8 +33,11 @@ func (s *Store) List(ctx context.Context, statuses ...string) ([]Ticket, error) 
 
 // Ready returns unassigned open tickets with no open blockers that aren't
 // deferred into the future, approved or not, in the order they should run.
+// Times are to the second, so tickets created in the same one go by their
+// create events' order; IDs are random.
 func (s *Store) Ready(ctx context.Context) ([]Ticket, error) {
-	return list(ctx, s.db, `SELECT `+columns+` FROM ready_tickets t ORDER BY t.priority, t.created_at, t.id`)
+	return list(ctx, s.db, `SELECT `+columns+` FROM ready_tickets t ORDER BY t.priority, t.created_at,
+		(SELECT seq FROM ticket_events WHERE ticket_id = t.id AND revision = 1)`)
 }
 
 // FiledBy returns the open or deferred, unclaimed tickets that run created.

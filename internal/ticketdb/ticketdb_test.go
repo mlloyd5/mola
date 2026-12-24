@@ -161,6 +161,49 @@ func TestOpenExisting(t *testing.T) {
 
 // TestOpenPathCharacters opens stores in directories whose names SQLite would
 // otherwise read as URI syntax, and checks the tickets land in tickets.db.
+// A process that can't write the state directory, such as an agent in a
+// sandbox, is told so: SQLite says only "unable to open database file".
+func TestStateDirNotWritable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	dir := filepath.Join(t.TempDir(), ".mola")
+	path := filepath.Join(dir, "tickets.db")
+	s, err := Open(path, options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := mustCreate(t, s, Operator, New{Title: "a"})
+	s.Close()
+	chmod := func(p string, mode os.FileMode) {
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const want = "needs write access to the state directory"
+	chmod(dir, 0o500)
+	defer os.Chmod(dir, 0o700)
+	if s, err := OpenExisting(path, options()); err == nil {
+		s.Close()
+		t.Error("opened")
+	} else if !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "tickets.db") {
+		t.Error("open:", err)
+	}
+	chmod(dir, 0o700)
+	chmod(path, 0o400)
+	s, err = OpenExisting(path, options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Create(t.Context(), Operator, New{Title: "b"}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Error("create:", err)
+	}
+	if _, err := s.Note(t.Context(), Operator, a.ID, "b"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Error("note:", err)
+	}
+}
+
 func TestOpenPathCharacters(t *testing.T) {
 	for _, name := range []string{"proj #2", "what?", "100%41", "a%3fb"} {
 		dir := filepath.Join(t.TempDir(), name)
@@ -628,9 +671,15 @@ func TestLinks(t *testing.T) {
 	if after := snapshot(t, s); after != before {
 		t.Fatal("a refused link wrote")
 	}
-	// Only waits_for links make cycles.
-	if _, err := s.Link(ctx, Operator, c.ID, Related, a.ID, none); err != nil {
-		t.Fatal(err)
+	// Each kind is judged alone, and related links may go round.
+	for _, l := range []Link{{Related, a.ID}, {Parent, a.ID}} {
+		if _, err := s.Link(ctx, Operator, c.ID, l.Kind, l.Other, none); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two tickets that are each other's parent could never be closed.
+	if _, err := s.Link(ctx, Operator, a.ID, Parent, c.ID, none); err == nil || !strings.Contains(err.Error(), c.ID+" is already part of "+a.ID) {
+		t.Fatal("parent cycle:", err)
 	}
 }
 
@@ -714,6 +763,22 @@ func TestReady(t *testing.T) {
 	s.CloseTicket(ctx, Operator, blocker.ID, none, false, "")
 	if got := titles(); !slices.Equal(got, []string{"p0", "p1", "blocked", "past"}) {
 		t.Fatal("ready after the blocker closed:", got)
+	}
+}
+
+// Times are to the second, so tickets filed together share one; they still
+// run in the order they were filed.
+func TestReadyKeepsFilingOrder(t *testing.T) {
+	s := openTest(t)
+	var want []string
+	for i := range 12 {
+		want = append(want, mustCreate(t, s, Operator, New{Title: fmt.Sprint(i)}).ID)
+	}
+	if _, err := s.db.Exec(`UPDATE tickets SET created_at = '2026-12-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := readyIDs(t, s); !slices.Equal(got, want) {
+		t.Fatal(got, want)
 	}
 }
 
