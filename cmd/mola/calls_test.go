@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
@@ -52,6 +54,72 @@ exit 1
 		t.Fatal(err)
 	}
 	return st, runs[0].ID
+}
+
+// A prompt can quote an issue or web page, and a step name comes from a flow
+// file. Neither may control the terminal.
+func TestPrintedPromptsAreSafeText(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(filepath.Join(t.TempDir(), "mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.CreateRun(ctx, &store.Run{ID: "r", Flow: "f", Status: store.StatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	text := "title\x1b]0;pwned\a\r\n\tif x {\n\x1b[2J\u009b8mhidden learned-canary-value\n"
+	if err := st.StartInvocation(ctx, store.Invocation{RunID: "r", Seq: 1, Branch: -1, Step: "s\x1b[8m", Agent: "a", PromptHash: "h", Prompt: text}); err != nil {
+		t.Fatal(err)
+	}
+	// Set after the prompt was saved.
+	st.Secrets = secret.New([]string{"DEMO_PASSWORD=learned-canary-value"}, nil)
+	var out bytes.Buffer
+	if err := cmdCalls(ctx, st, []string{"-prompts", "r"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := "── 1. s?[8m · a  [sha256 h]\ntitle?]0;pwned?\n    if x {\n?[2J?8mhidden [REDACTED:env DEMO_PASSWORD]\n\n"
+	if got := out.String(); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestShowPrintsSafeText(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(filepath.Join(t.TempDir(), "mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	bad := "\x1b[2J"
+	r := &store.Run{ID: "r", Flow: "f" + bad, EventID: "e" + bad, Status: store.StatusRunning}
+	if err := st.CreateRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddStep(ctx, &store.StepRecord{RunID: "r", Seq: 1, Step: "s" + bad, Next: "n" + bad, Output: "one\n\ttwo" + bad, Error: "line\nerr" + bad}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.StartInvocation(ctx, store.Invocation{RunID: "r", Seq: 2, Branch: -1, Step: "u" + bad, Agent: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	done := time.Now()
+	r.Status, r.Error, r.FinishedAt = store.StatusFailed, "run"+bad, &done
+	if err := st.FinishRun(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	defer func() { os.Stdout = stdout }()
+	if os.Stdout, err = os.Create(filepath.Join(t.TempDir(), "out")); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Stdout.Close()
+	if err := cmdShow(ctx, st, "r"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(os.Stdout.Name())
+	if got := string(b); err != nil || strings.Contains(got, "\x1b") || strings.Count(got, "?[2J") != 8 || !strings.Contains(got, "   one\n       two?[2J") {
+		t.Errorf("%v\n%q", err, got)
+	}
 }
 
 func TestCallsAndPurge(t *testing.T) {

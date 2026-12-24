@@ -538,7 +538,7 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		return err
 	}
 	fmt.Printf("run      %s\nflow     %s\nstatus   %s\nsteps    %d\ncost     $%.4f\nevent    %s\nstarted  %s\n",
-		r.ID, r.Flow, r.Status, r.Steps, r.CostUSD, r.EventID, r.StartedAt.Local().Format(time.DateTime))
+		r.ID, displayName(r.Flow), r.Status, r.Steps, r.CostUSD, displayName(r.EventID), r.StartedAt.Local().Format(time.DateTime))
 	if r.Profile.TaskClass != "" || r.Profile.Holdout {
 		fmt.Printf("class    %s (holdout=%t)\n", displayName(r.Profile.TaskClass), r.Profile.Holdout)
 	}
@@ -546,7 +546,7 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		fmt.Printf("took     %s\n", r.FinishedAt.Sub(r.StartedAt).Round(time.Millisecond))
 	}
 	if r.Error != "" {
-		fmt.Printf("error    %s\n", st.Secrets.Redact(r.Error))
+		fmt.Printf("error    %s\n", displayText(st.Secrets.Redact(r.Error)))
 	}
 	calls, err := st.Invocations(ctx, r.ID)
 	if err != nil {
@@ -568,10 +568,10 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		if next == "" {
 			next = "done"
 		}
-		fmt.Printf("\n── %d. %s (%s) %s → %s%s  [%s]\n", s.Seq, s.Step, s.Kind, s.Status, next, extra,
+		fmt.Printf("\n── %d. %s (%s) %s → %s%s  [%s]\n", s.Seq, displayName(s.Step), s.Kind, s.Status, displayName(next), extra,
 			s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond))
 		if s.Error != "" {
-			fmt.Printf("error: %s\n", st.Secrets.Redact(s.Error))
+			fmt.Printf("error: %s\n", displayText(st.Secrets.Redact(s.Error)))
 		}
 		showCalls(bySeq[s.Seq], s.Error, os.Stdout)
 		delete(bySeq, s.Seq)
@@ -579,13 +579,13 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 			fmt.Println("judge: " + displayName(truncate(s.Judgment, 2000)))
 		}
 		if out := strings.TrimSpace(s.Output); out != "" {
-			fmt.Println(indent(truncate(out, 4000)))
+			fmt.Println(indent(displayText(truncate(out, 4000))))
 		}
 	}
 	// A step is saved when it ends. Calls without one are still running, or
 	// their worker was lost.
 	for _, seq := range slices.Sorted(maps.Keys(bySeq)) {
-		fmt.Printf("\n── %d. %s unfinished\n", seq, bySeq[seq][0].Step)
+		fmt.Printf("\n── %d. %s unfinished\n", seq, displayName(bySeq[seq][0].Step))
 		showCalls(bySeq[seq], "", os.Stdout)
 	}
 	return nil
