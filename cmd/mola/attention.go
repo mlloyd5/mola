@@ -158,6 +158,7 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 		}
 		e := put(3, "failed", p, fmt.Sprintf("%s  %s", r.Flow, r.EventID), age(s.at.Sub(r.StartedAt)), r.ID+" "+r.Status+": "+r.Error)
 		e.run = r.ID
+		e.key += "\x00" + r.ID // runs of one event would share a row otherwise
 		e.actions = []action{dismiss(db, store.DismissRun, r.ID)}
 	}
 
@@ -190,6 +191,7 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 		c := best[name]
 		e := put(4, "winner", p, fmt.Sprintf("%s  score %g  %s", name, *c.Score, c.Agent), "", why[name]+" · "+c.Attempt)
 		e.run, e.candidate = c.RunID, &c
+		e.key += "\x00" + c.Attempt
 		e.actions = []action{promote(eng, &c), dismiss(db, store.DismissAttempt, c.Attempt)}
 	}
 	return nil
