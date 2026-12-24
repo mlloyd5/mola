@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mlloyd5/mola/internal/config"
@@ -305,9 +306,26 @@ func TestTicketImportFromBeads(t *testing.T) {
 	noState(t, other)
 }
 
-// An import stopped part way removes the tickets.db it created, so the
-// project isn't left with an empty store that reads as moved.
-func TestTicketImportStoppedLeavesNoStore(t *testing.T) {
+// stopped is a context that runs do and is then canceled, the first time
+// anything asks whether it is done: for an import, once tickets.db is open.
+type stopped struct {
+	context.Context
+	do sync.Once
+	fn func()
+}
+
+func (s *stopped) Err() error { return context.Canceled }
+
+func (s *stopped) Done() <-chan struct{} {
+	s.do.Do(s.fn)
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}
+
+// An import stopped part way leaves an empty tickets.db, which still doesn't
+// read as moved, and importing again fills it.
+func TestTicketImportStoppedIsNotMoved(t *testing.T) {
 	ticketEnv(t)
 	dir := ticketProject(t, "agents: {}\n")
 	if err := os.Mkdir(filepath.Join(dir, ".beads"), 0o700); err != nil {
@@ -319,17 +337,41 @@ func TestTicketImportStoppedLeavesNoStore(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	args := []string{"import", "-from-beads", "-default-type", "task", "../../internal/ticketdb/testdata/bd-export.jsonl"}
 	var stdout, stderr bytes.Buffer
-	err = cmdTicket(ctx, p, p.Secrets(), []string{"import", "-from-beads", "-default-type", "task", "../../internal/ticketdb/testdata/bd-export.jsonl"}, nil, &stdout, &stderr)
-	if !errors.Is(err, context.Canceled) {
+	if err := cmdTicket(ctx, p, p.Secrets(), args, nil, &stdout, &stderr); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"tickets.db", "tickets.db-wal", "tickets.db-shm"} {
-		if _, err := os.Stat(filepath.Join(dir, ".mola", f)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatal(f, "left behind:", err)
-		}
-	}
 	fails(t, dir, "mola ticket import -from-beads", "list")
+	fails(t, dir, "mola ticket import -from-beads", "new", "Too early")
+	ok(t, dir, "", args...)
+	ok(t, dir, "", "list")
+}
+
+// A stopped import never removes tickets.db: another process may have
+// written to it since the import created it.
+func TestTicketImportStoppedKeepsOtherWrites(t *testing.T) {
+	ticketEnv(t)
+	dir := ticketProject(t, "")
+	line := `{"id":"t-aaaa","title":"Old","description":"","acceptance":"","type":"task","priority":2,"status":"open","assignee":"","revision":"1",` +
+		`"created_by":"operator","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z","labels":[],"links":[],` +
+		`"events":[{"revision":"1","at":"2026-12-01T00:00:00Z","actor":"operator","kind":"create","data":{}}]}`
+	p, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var filed string
+	ctx := &stopped{Context: t.Context(), fn: func() { filed = ok(t, dir, "", "new", "Filed meanwhile") }}
+	var stdout, stderr bytes.Buffer
+	if err := cmdTicket(ctx, p, p.Secrets(), []string{"import", "-"}, strings.NewReader(line), &stdout, &stderr); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if got := ids(decode[[]jsonTicket](t, ok(t, dir, "", "list", "-json"))); filed == "" || got != filed {
+		t.Fatalf("filed %q, left %q", filed, got)
+	}
+	if _, err := mola(t, line, "-C", dir, "ticket", "import", "-"); err == nil || !strings.Contains(err.Error(), "already has tickets") {
+		t.Fatal(err)
+	}
 }
 
 // Moving from Beads beside a mola.db that only saw Beads is quiet: its event

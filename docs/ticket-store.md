@@ -467,9 +467,9 @@ in Beads, and reading it would show an empty board and start nothing.
   holding `.git` (the top of the checkout), inclusive. Outside a Git
   checkout it looks only in the project directory, so a stray `~/.beads`
   can't refuse unrelated projects.
-- **An empty `tickets.db` doesn't count.** An import stopped part way could
-  leave one; `fill` also removes a `tickets.db` (and its `-wal` and `-shm`)
-  that it created when the import fails.
+- **An empty `tickets.db` doesn't count.** An import stopped part way leaves
+  one. It isn't removed: by then another process may have written to it, and
+  another import fills it.
 - **No `mola.yaml`, no check.** A repository that uses Beads without Mola
   has no file to fix, so `mola route -all` and the dashboard read it as
   before (it has no routes anyway).

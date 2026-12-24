@@ -269,8 +269,6 @@ func (c *ticketCmd) fill(ctx context.Context, recs []ticketdb.Record) (int, erro
 	if len(recs) == 0 {
 		return 0, errors.New("nothing to import: there are no tickets in the input")
 	}
-	_, statErr := os.Stat(c.path())
-	created := errors.Is(statErr, fs.ErrNotExist)
 	s, err := ticketdb.Open(c.path(), c.options())
 	if err != nil {
 		return 0, err
@@ -279,14 +277,9 @@ func (c *ticketCmd) fill(ctx context.Context, recs []ticketdb.Record) (int, erro
 	if err := s.Import(ctx, recs); errors.Is(err, ticketdb.ErrNotEmpty) {
 		return 0, fmt.Errorf("%w. To import again, stop serve and delete %s (and any -wal and -shm file beside it) first", err, displayName(c.path()))
 	} else if err != nil {
-		// An import stopped part way (Ctrl-C, a full disk) must not leave
-		// an empty store that a first new would then fill.
-		if created {
-			s.Close()
-			for _, suffix := range []string{"", "-wal", "-shm"} {
-				os.Remove(c.path() + suffix)
-			}
-		}
+		// An import stopped part way (Ctrl-C, a full disk) leaves its empty
+		// store: another process may have written to it by now, and an empty
+		// one neither counts as moved (CheckMoved) nor stops another import.
 		return 0, err
 	}
 	ready, err := s.Ready(ctx)
