@@ -111,6 +111,7 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 - [x] Ticket export and import (`mola ticket export`, `import`), including `import -from-beads` with the agreed mapping. Verified against `bd` 1.4.0.
 - [x] Decide whether to keep the Beads adapter: removed. Native is the only ticket source, `tickets.source: beads` fails to load with how to move, and `mola ticket import -from-beads [file|-]` stays as a one-way move. See [docs/ticket-store.md](docs/ticket-store.md#decisions).
 - [x] Ordered routes from approved tickets to flows, with a read-only dry run per ticket, project or list of projects. Recheck approval, revision and destination before starting queued work.
+- [x] Routes on a council's verdict, judged before approval, keyed by what was judged and held when the council can't run. An approval covers the flow the operator saw.
 - [x] Attention and Work screens across listed projects, with confirmed operator decisions that act on the item as it was shown.
 - [ ] Herdr plugin that opens the dashboard and planning chats.
 - [ ] Reload and pause flows without restarting `serve`.

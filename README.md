@@ -297,7 +297,7 @@ trigger: {type: ticket, every: 1m}
 limits: {objective_fields: [issue], max_objective_runs: 3}
 ```
 
-**Nothing runs until a ticket has the approval label** (`mola ticket label <id> approved`), is open and unassigned, and has no open blockers. Check first with a dry run, which only reads tickets:
+**Nothing runs until a ticket has the approval label** (`mola ticket label <id> approved`), is open and unassigned, and has no open blockers. **An approval is for the flow the ticket goes to at that moment.** If an edit, a new label, a changed rule or a new [council](#routing-by-council) verdict sends the ticket to another flow, it is `unapproved` again until you approve it for that one; add the label again or press `a` on the dashboard. The same goes for tickets approved while no rule matched, or by a Mola that didn't record the flow yet. Check first with a dry run, which only reads tickets:
 
 ```bash
 mola route                 # every open ticket: destination and reason
@@ -309,7 +309,7 @@ mola route -all            # the same view across all listed projects
 | ROUTE | Meaning |
 |---|---|
 | `→ fix` | `poll fix` or `serve` will run it |
-| `unapproved (fix)` | would go to `fix` once approved |
+| `unapproved (fix)` | would go to `fix` once approved for it |
 | `waiting (fix)` | blocked, deferred or assigned |
 | `unrouted` | no rule matches |
 | `triaging` | a rule needs the [council](#routing-by-council)'s verdict first |
@@ -321,7 +321,7 @@ Things to know:
 
 - **Claim the ticket in the first step** with `"$MOLA_BIN" ticket claim`. It assigns the ticket to `mola:$MOLA_RUN_ID` if it is still at the revision the run was started for, and exits 13 otherwise. Mola itself only edits tickets when you decide something on the dashboard. The assignee lets the Work screen connect the ticket to its run. An unclaimed ticket stays eligible, and every edit to it, labels included, counts as new work until the run limit is reached.
 - Mola checks a queued ticket again just before running it. If it was edited, reassigned, re-routed or lost its approval, the queued copy is dropped. A ticket that is still eligible is queued again. Changes after a run starts don't stop it.
-- A run can claim one ticket, and only an approved one. If its event names a ticket (`.issue`, as the ticket trigger's does), it can claim only that ticket; a run started by hand, or by a script or schedule whose event has no `issue`, can claim any approved, ready ticket with `claim <id> -rev N`.
+- A run can claim one ticket, and only an approved one. If its event names a ticket (`.issue`, as the ticket trigger's does), it can claim only that ticket; a run started by hand, or by a script or schedule whose event has no `issue`, can claim any approved, ready ticket with `claim <id> -rev N`. A claim is refused if the ticket's approval was for another flow than the one it goes to now, or if it is waiting for the council.
 - With `MOLA_RUN_ID` set, `mola ticket` lets a run note and release only the ticket it claimed, file new tickets (never approved; they wait like any other) and link from its own tickets. It refuses approving, editing and closing. This prevents accidents; it is not access control, since an agent can unset the variable or open the file.
 - Ticket text reaches the flow as `.Event.title`, `.description`, `.acceptance`, `.type`, `.priority`, `.labels`, `.council`, `.issue` and `.revision`. Treat it as untrusted data in prompts and never put it in shell source.
 - `serve` reads the rules at startup. Restart it after changing them.
@@ -331,6 +331,11 @@ Things to know:
 Rules can also match a verdict from several agents, so tickets are routed on things like effort or scope that no label records. Name a council flow and the fields it decides:
 
 ```yaml
+agents:
+  # No tools: these agents read tickets nobody has approved.
+  sizer-haiku:  {harness: claude-code, model: claude-haiku-5-5, args: [--tools, "", --disallowedTools, "mcp__*"]}
+  sizer-sonnet: {harness: claude-code, model: claude-sonnet-5-5, args: [--tools, "", --disallowedTools, "mcp__*"]}
+  sizer-opus:   {harness: claude-code, model: claude-opus-5-5, args: [--tools, "", --disallowedTools, "mcp__*"]}
 tickets:
   council:
     flow: triage               # a flow with trigger type council
@@ -347,12 +352,12 @@ routes:
     flow: plan                 # also catches tickets the council split on
 ```
 
-The council flow has `trigger: {type: council}`, and its step is a [parallel vote](#parallel) with `vote_fields` listing every field:
+The council flow has `trigger: {type: council}`, a limit on runs or cost per ticket like any ticket flow, and a [parallel vote](#parallel) whose `vote_fields` list every field:
 
 ```yaml
 # flows/triage.yaml
 trigger: {type: council}
-limits: {max_cost_usd: 0.05}
+limits: {max_cost_usd: 0.05, objective_fields: [issue], max_objective_runs: 10}
 steps:
   vote:
     parallel:
@@ -361,18 +366,23 @@ steps:
         Title: {{ .Event.title }}
         {{ .Event.description }}
         Reply with only {"effort": "easy" or "hard", "scope": "narrow" or "broad"}
-      branches: [{agent: quick-haiku}, {agent: quick-sonnet}, {agent: quick-opus}]
+      branches: [{agent: sizer-haiku}, {agent: sizer-sonnet}, {agent: sizer-opus}]
       select: vote
       vote_fields: [effort, scope]
-      quorum: 2
+      quorum: 2                # a majority of the branches
+    else: done                 # a split is a normal result, not a failed run
 ```
 
-A field's verdict counts only when the step's `quorum` (one branch, without a quorum) agreed on one of the listed values, compared trimmed and in lower case. Otherwise the council split on that field, and rules that need it don't match.
+A field's verdict counts when the `quorum` agreed on one of the listed values, compared trimmed and in lower case; `true` and `1` match JSON's `true` and `1`. Otherwise the council split on that field, and rules that need it don't match. Each field stands alone: a split on `effort` still leaves a verdict on `scope`. The quorum must be a majority, so a tie never picks a route.
 
-- **The council runs before approval**, so the route you approve already reflects its verdict. `serve` runs it every `poll_interval` on each open ticket that a rule is waiting on, one at a time, once per ticket revision. `mola triage` does the same now, `mola triage <ticket>` judges one ticket, and `-force` judges it again. **Its agents read tickets nobody has approved**, so give them no tools (for example `--permission-mode plan`), and set `limits.max_cost_usd` on the council flow, because every edit to an open ticket costs a council run.
+- **The council runs before approval**, so the route you approve already reflects its verdict. `serve` looks every `poll_interval` for open tickets that a rule is waiting on and judges them one at a time. `mola triage` does the same now, `mola triage <ticket>` judges one ticket, and `-force` judges it again.
+- **Give its agents no tools.** They read tickets nobody has approved. For Claude Code that is `args: [--tools, "", --disallowedTools, "mcp__*"]`: `--tools ""` removes the built-in tools but not those of MCP servers, which the second flag denies. `--permission-mode plan` is not enough, since a planning agent can still read files and call some tools.
+- **A verdict is for what was judged**: the ticket's title, description, acceptance, type and priority, and the council itself (`tickets.council`, the flow file, its prompt files and the agents and custom harnesses it uses). Approving, labelling, claiming or noting a ticket doesn't pay for another run; editing its text does. Changing the council judges every open ticket that needs it again, and pays for that. The flow's event holds only these ticket fields and `.issue`, not labels.
 - A rule that needs a verdict the ticket doesn't have yet holds the ticket as `triaging`. Later rules can't take it in the meantime, so a catch-all never runs work the council hasn't seen. Other conditions are checked first, so a `type: bug` rule doesn't wait for the council on a task.
-- A council run that fails before voting saves an empty verdict, the same as a split council, and the ticket isn't judged again until it is edited or you use `mola triage -force`.
-- Approving rereads the verdict, so a ticket judged again after you looked can't move to a flow you didn't see. The verdict reaches ticket flows as `.Event.council.<field>`, holding only the fields the council agreed on. `mola route <ticket>` shows it.
+- **An outage is not a split.** If too few agents gave a usable answer to settle a field, there is no verdict and the ticket stays `triaging`. `serve` tries again after 5 minutes and then after an hour; after the third failure it stops, and the ticket is listed on the Attention screen. `mola triage` tries them all right away. If no agent answers at all, the sweep ends with that ticket rather than using up a try on every other one. `mola route <ticket>` shows the reason. A failed `-force` leaves the earlier verdict in place.
+- **When a ticket reaches the flow's run limit** it stays `triaging`, and trying again doesn't help. Raising the limit alone doesn't either, because a limit is fixed by a ticket's first run: give the flow a new `limits.objective_group` name, which starts the count, and all judging, again.
+- An approval is for one flow. If you edit an approved ticket and the new verdict sends it elsewhere, it is `unapproved` until you approve the new flow; the same goes for `-force`. If the flow stays the same, so does the approval.
+- The verdict reaches ticket flows as `.Event.council.<field>`, holding only the fields the council agreed on.
 
 ### Try native tickets
 
@@ -469,7 +479,7 @@ steps:
 - **vote** takes the most common output (JSON compared structurally; ties go to the lowest index). With `output: json` on the step, a code fence or prose around the JSON is ignored. Good for classification. `.Steps.<id>.Agreement` is the share of successful branches that gave the winning output.
 - **judge** shows the judge agent every successful output as `.Candidates` and parses `{"winner": n}` from its reply. With `blind: true` the candidate list contains only indices and output; this does not redact identities in the text itself. `mola show` includes the judge reply.
 
-**Councils.** To have several agents classify something along more than one axis, ask for a JSON object and list the fields in `vote_fields`. Each field gets its own vote, so `{easy, narrow}`, `{easy, broad}` and `{hard, narrow}` give `{"effort": "easy", "scope": "narrow"}`. String values compare trimmed and case-insensitively. The verdict is the most common trimmed spelling among the branches that agree (the first on a tie), so a gate that must not depend on case should use `lower`. A branch whose reply lacks a field, gives `null` or isn't a JSON object still counts toward the total but backs no value. Without `quorum` the most common value wins, with ties going to the lowest branch index, and a field that no branch answers fails the step. The step's output is the verdict object, so add `output: json` to read `.Steps.<id>.JSON.effort`. `.Steps.<id>.Votes.<field>` has `.Value`, `.Count`, `.Total` and `.Agreement`, and `.Agreement` on the step is the lowest across fields. `.Winner` is the first branch that matches every field, or -1 if none does.
+**Councils.** To have several agents classify something along more than one axis, ask for a JSON object and list the fields in `vote_fields`. Each field gets its own vote, so `{easy, narrow}`, `{easy, broad}` and `{hard, narrow}` give `{"effort": "easy", "scope": "narrow"}`. String values compare trimmed and case-insensitively. The verdict is the most common trimmed spelling among the branches that agree (the first on a tie), so a gate that must not depend on case should use `lower`. A branch whose reply lacks a field, gives `null` or isn't a JSON object still counts toward the total but backs no value. Without `quorum` the most common value wins, with ties going to the lowest branch index, and a field that no branch answers fails the step. The step's output is the verdict object, so add `output: json` to read `.Steps.<id>.JSON.effort`. `.Steps.<id>.Votes.<field>` has `.Value`, `.Count`, `.Total`, `.Cast` (how many gave the field a value) and `.Agreement`, and `.Agreement` on the step is the lowest across fields. `.Winner` is the first branch that matches every field, or -1 if none does.
 
 `quorum: N` requires at least N branches to agree on the output, or on every vote field. A step that misses it takes its `else` edge (allowed only with a quorum), for example to escalate to a stronger model or a person; without `else` the step fails. Either way `.Winner` is -1, `.WinnerWorkdir` and `.WinnerBranch` are empty, `reward: winner` pays nothing and every worktree is kept. The output is then the most common value of each vote field or, without `vote_fields`, the same JSON array of all replies as `select: all`. `examples/starter/flows/triage-council.yaml` has Haiku, Sonnet and Opus size up a task this way.
 
