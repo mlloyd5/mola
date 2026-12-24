@@ -436,6 +436,16 @@ func TestCouncilLimitsKeepVerdicts(t *testing.T) {
 	c.want(stuck, ticket.Unapproved, "fix")
 }
 
+// What an agent prints ends up in a terminal, from more than one command.
+func TestCouncilReasonIsPlainText(t *testing.T) {
+	c := newCouncil(t, map[string]string{"vote.sh": `printf 'bad\033[2J\033]0;pwn\007\342\200\256\ntext' >&2; exit 1` + "\n"})
+	id := c.create("a")
+	c.fail(store.CouncilDue, "bad?[2J?]0;pwn?? text")
+	if d := c.want(id, ticket.Triaging, ""); !strings.Contains(d.Why, "bad?[2J?]0;pwn?? text") {
+		t.Fatalf("%q", d.Why)
+	}
+}
+
 // Two processes don't both pay for a verdict, and the first one stands.
 func TestCouncilJudgesOnceAtATime(t *testing.T) {
 	c := newCouncil(t, nil)

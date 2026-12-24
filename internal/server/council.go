@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
@@ -246,9 +247,15 @@ func (s *Server) renew(ctx context.Context, key, claim string) (stop func()) {
 	return func() { cancel(); <-done }
 }
 
-// oneLine shortens a run's error for a table or a list.
+// oneLine shortens a run's error for a table or a list. The error may quote
+// an agent, so it also replaces what could control a terminal.
 func oneLine(s string) string {
 	r := []rune(strings.Join(strings.Fields(s), " "))
+	for i := range r {
+		if !unicode.IsPrint(r[i]) {
+			r[i] = '?'
+		}
+	}
 	if len(r) > 200 {
 		return string(r[:200]) + "…"
 	}
