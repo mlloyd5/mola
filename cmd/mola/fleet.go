@@ -15,6 +15,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -191,7 +192,7 @@ func loadBoard(ctx context.Context, sites []*site) *board {
 
 // workRows is the dry run plus tickets in progress and the runs behind them.
 func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
-	rows, err := ticketRows(ctx, eng.Project, eng.Store.Verdict, workStatuses...)
+	rows, err := ticketRows(ctx, eng.Project, server.Verdicts(eng.Store), workStatuses...)
 	if err != nil {
 		return nil, err
 	}
@@ -258,12 +259,13 @@ const (
 	workQueued     = "queued"  // in the flow's inbox
 	workRouted     = "routed"  // the flow will pick it up
 	workUnrouted   = "unrouted"
+	workTriaging   = "triaging" // the council is to judge it first
 	workUnapproved = "unapproved"
 	workInProgress = "in progress" // someone else has it
 	workWaiting    = "waiting"
 )
 
-var workStates = []string{workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workUnapproved, workInProgress, workWaiting}
+var workStates = []string{workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
 
 func (r routeRow) state() string {
 	switch {
@@ -285,6 +287,8 @@ func (r routeRow) state() string {
 		return workUnapproved
 	case ticket.Unrouted:
 		return workUnrouted
+	case ticket.Triaging:
+		return workTriaging
 	}
 	return workWaiting
 }

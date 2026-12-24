@@ -123,7 +123,7 @@ func routeRows(ctx context.Context, p *config.Project) ([]routeRow, error) {
 		return ticketRows(ctx, p, nil, "open")
 	}
 	defer st.Close()
-	rows, err := ticketRows(ctx, p, st.Verdict, "open")
+	rows, err := ticketRows(ctx, p, server.Verdicts(st), "open")
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func newRouteRow(scan *secret.Scanner, src ticket.Source, t ticket.Ticket, d tic
 	}
 	d.Why = scan.Redact(d.Why)
 	return routeRow{Ticket: t.ID, Title: scan.Redact(t.Title), Type: t.Type, Priority: t.Priority, Labels: labels,
-		Council: t.Council, Decision: d, t: t, eid: src.EventID(t)}
+		Council: t.Council.Fields, Decision: d, t: t, eid: src.EventID(t)}
 }
 
 // openExisting opens the project's database, or returns nil for a project
@@ -266,7 +266,7 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 	if st != nil {
 		defer st.Close()
 		ts := []ticket.Ticket{t}
-		if err := ticket.Judge(ctx, p, st.Verdict, ts); err != nil {
+		if err := ticket.Judge(ctx, p, server.Verdicts(st), ts); err != nil {
 			return err
 		}
 		t = ts[0]
@@ -282,7 +282,7 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 	checks := []ruleCheck{}
 	for i, r := range p.Routes {
 		checks = append(checks, ruleCheck{Rule: i + 1, Match: r.Match.String(), Flow: r.Flow,
-			Miss: scan.Redact(r.Match.Check(t.Type, t.Labels, t.Priority, t.Council))})
+			Miss: scan.Redact(r.Match.Check(t.Type, t.Labels, t.Priority, t.Council.Fields))})
 	}
 	if asJSON {
 		return json.NewEncoder(w).Encode(struct {
@@ -353,13 +353,16 @@ func cmdProjects(args []string, w io.Writer) error {
 
 // verdictText describes a verdict field by field, naming the fields the
 // council split on.
-func verdictText(c *config.Council, v map[string]string) string {
-	if v == nil {
-		return "not judged yet"
+func verdictText(c *config.Council, v ticket.Verdict) string {
+	if v.Fields == nil {
+		if v.Note != "" {
+			return "no verdict yet: " + v.Note
+		}
+		return "no verdict yet"
 	}
 	var parts []string
 	for _, f := range slices.Sorted(maps.Keys(c.Fields)) {
-		val, ok := v[f]
+		val, ok := v.Fields[f]
 		if !ok {
 			val = "split"
 		}
@@ -371,7 +374,7 @@ func verdictText(c *config.Council, v map[string]string) string {
 // cmdTriage runs the council now instead of waiting for mola serve.
 func cmdTriage(ctx context.Context, srv *server.Server, args []string, w io.Writer) error {
 	fs := newFlags("triage")
-	force := fs.Bool("force", false, "judge a ticket again even if this revision has a verdict")
+	force := fs.Bool("force", false, "judge the ticket again even if it has a verdict")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -389,26 +392,34 @@ func cmdTriage(ctx context.Context, srv *server.Server, args []string, w io.Writ
 	}
 	defer src.Close()
 	if fs.NArg() == 0 {
-		n, err := srv.Triage(ctx, src)
-		fmt.Fprintf(w, "judged %d tickets\n", n)
+		n, err := srv.Triage(ctx, src, store.CouncilNow)
+		fmt.Fprintf(w, "judged %s\n", countTickets(n))
 		return err
 	}
 	t, err := src.Show(ctx, fs.Arg(0))
 	if err != nil {
 		return err
 	}
-	ts := []ticket.Ticket{t}
-	if err := ticket.Judge(ctx, p, srv.Verdicts(), ts); err != nil {
-		return err
+	when := store.CouncilNow
+	if *force {
+		when = store.CouncilAgain
 	}
-	if ts[0].Council != nil && !*force {
-		_, err := fmt.Fprintf(w, "%s already judged: %s (use -force to judge again)\n", t.ID, displayName(verdictText(c, ts[0].Council)))
-		return err
-	}
-	verdict, run, err := srv.Judge(ctx, src, t)
+	_, run, err := srv.Judge(ctx, src, t, when)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "%s: %s (run %s, %s)\n", t.ID, displayName(verdictText(c, verdict)), run.ID, run.Status)
+	ts := []ticket.Ticket{t}
+	if err := ticket.Judge(ctx, p, server.Verdicts(srv.Engine.Store), ts); err != nil {
+		return err
+	}
+	text := displayName(verdictText(c, ts[0].Council))
+	switch {
+	case run != nil:
+		_, err = fmt.Fprintf(w, "%s: %s (run %s, %s)\n", t.ID, text, run.ID, run.Status)
+	case ts[0].Council.Fields != nil && !*force:
+		_, err = fmt.Fprintf(w, "%s already judged: %s (use -force to judge again)\n", t.ID, text)
+	default:
+		err = fmt.Errorf("%s is being judged by another process; try again when it has finished", t.ID)
+	}
 	return err
 }

@@ -96,7 +96,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	var watches []watch
 	for _, fl := range proj.Flows {
-		p, err := trigger.For(proj, fl, src, s.Verdicts())
+		p, err := trigger.For(proj, fl, src, Verdicts(s.Engine.Store))
 		if err != nil {
 			return fmt.Errorf("flow %s: %w", fl.Name, err)
 		}
