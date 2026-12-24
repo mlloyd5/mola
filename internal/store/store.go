@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/mlloyd5/mola/internal/secret"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // Run statuses.
@@ -139,15 +140,35 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + candidateSchema + activitySchema + experimentSchema + inboxSchema + invocationSchema + budgetSchema + reviewSchema + attentionSchema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate: %w", err)
-	}
-	if err := migrateArms(db); err != nil {
+	if err := createTables(db); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &Store{db: db, Secrets: secret.New(os.Environ(), nil)}, nil
+}
+
+// createTables adds whatever tables the file lacks. Workers started together
+// in a new project can find the file locked while one of them switches it to
+// WAL, and SQLite fails that without waiting, so it tries again while busy.
+func createTables(db *sql.DB) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, err := db.Exec(schema + candidateSchema + activitySchema + experimentSchema + inboxSchema + invocationSchema + budgetSchema + reviewSchema + attentionSchema)
+		if err != nil {
+			err = fmt.Errorf("migrate: %w", err)
+		} else {
+			err = migrateArms(db)
+		}
+		if !busy(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func busy(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff == sqlite3.SQLITE_BUSY
 }
 
 func (s *Store) Close() error { return s.db.Close() }

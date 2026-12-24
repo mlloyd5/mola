@@ -29,3 +29,30 @@ func TestOpenPathCharacters(t *testing.T) {
 		}
 	}
 }
+
+// Several workers can start at once in a project that has never run. SQLite
+// fails the switch to WAL while another process makes it, without waiting.
+func TestOpenNewDatabaseConcurrently(t *testing.T) {
+	for range 20 {
+		path := filepath.Join(t.TempDir(), "mola.db")
+		start := make(chan struct{})
+		errs := make(chan error)
+		const workers = 4
+		for range workers {
+			go func() {
+				<-start
+				s, err := Open(path)
+				if err == nil {
+					err = s.Close()
+				}
+				errs <- err
+			}()
+		}
+		close(start)
+		for range workers {
+			if err := <-errs; err != nil {
+				t.Error(err)
+			}
+		}
+	}
+}
