@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mlloyd5/mola/internal/store"
 )
 
 func gitRepo(t *testing.T, files ...string) string {
@@ -133,5 +135,49 @@ steps:
 	must(t, err)
 	if plan[0].Decision != "already removed" || plan[1].Decision != "already removed" {
 		t.Fatalf("again: %+v", plan)
+	}
+}
+
+// A misspelled repo name must stop the step. An empty path would run the
+// agent in the project directory instead.
+func TestUndeclaredRepoFails(t *testing.T) {
+	for _, c := range []struct{ where, step string }{
+		{"workdir", `{agent: pwd, prompt: hi, workdir: '{{ .Repos.skd }}'}`},
+		{"root variable", `{agent: pwd, prompt: hi, workdir: '{{ with .Repos.sdk }}{{ $.Repos.skd }}{{ end }}'}`},
+		{"prompt", `{agent: pwd, prompt: 'edit {{ .Repos.skd }}'}`},
+		{"shell", `{shell: 'echo {{ quote .Repos.skd }}'}`},
+		{"last winner", `{agent: pwd, prompt: hi, workdir: '{{ .Last.WinnerRepos.skd }}'}`},
+		{"winner", `{agent: pwd, prompt: hi, workdir: '{{ (index .Steps "first").WinnerRepos.skd }}'}`},
+	} {
+		e, fl := setupProject(t, `
+repos: {sdk: `+t.TempDir()+`}
+agents: {pwd: {harness: pwd}}
+harnesses: {pwd: {command: [pwd]}}
+`, `
+steps:
+  first: {parallel: {count: 1, agent: pwd, prompt: hi, select: vote}, next: s}
+  s: `+c.step+`
+`)
+		r, steps := runFlow(t, e, fl, nil)
+		if r.Status != store.StatusFailed || !strings.Contains(r.Error, `unknown repo "skd"`) {
+			t.Errorf("%s: status=%s err=%q output=%q", c.where, r.Status, r.Error, steps[len(steps)-1].Output)
+		}
+	}
+}
+
+// These paths can be missing even for a declared repo, so they can't be
+// checked by name. They must still not render as an empty workdir.
+func TestMissingRepoPathIsNotEmpty(t *testing.T) {
+	c := &Context{Repos: map[string]any{"sdk": "/sdk"}, Last: &StepState{Branches: []BranchResult{{}}},
+		Event: map[string]any{"list": []any{map[string]any{"Repos": map[string]any{"x": "event"}}}}}
+	for src, want := range map[string]string{
+		"{{ .Last.WinnerRepos.sdk }}":                           "<no value>",
+		"{{ range .Last.Branches }}{{ .Repos.sdk }}{{ end }}":   "<no value>",
+		"{{ range .Event.list }}{{ .Repos.x }}{{ end }}":        "event",
+		"{{ .Repos.sdk }}{{ if false }}{{ .Event.y }}{{ end }}": "/sdk",
+	} {
+		if got, err := render("t", src, c); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", src, got, err, want)
+		}
 	}
 }

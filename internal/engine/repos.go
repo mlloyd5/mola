@@ -13,18 +13,23 @@ import (
 )
 
 // repoPaths maps every repo in mola.yaml to its configured path.
-func (e *Engine) repoPaths() map[string]string {
-	out := make(map[string]string, len(e.Project.Repos))
+func (e *Engine) repoPaths() map[string]any {
+	out := make(map[string]any, len(e.Project.Repos))
 	for name, r := range e.Project.Repos {
 		out[name] = r.Path
 	}
 	return out
 }
 
-func repoEnv(paths map[string]string) []string {
+func repoPath(paths map[string]any, name string) string {
+	path, _ := paths[name].(string)
+	return path
+}
+
+func repoEnv(paths map[string]any) []string {
 	var env []string
 	for _, name := range slices.Sorted(maps.Keys(paths)) {
-		env = append(env, config.RepoEnv(name)+"="+paths[name])
+		env = append(env, config.RepoEnv(name)+"="+repoPath(paths, name))
 	}
 	return env
 }
@@ -42,7 +47,7 @@ func (e *Engine) repoDirs(tctx *Context, lists ...[]string) ([]string, error) {
 	}
 	dirs := make([]string, 0, len(names))
 	for _, n := range names {
-		dir := tctx.Repos[n]
+		dir := repoPath(tctx.Repos, n)
 		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 			return nil, fmt.Errorf("repo %s: %s is not a directory", n, dir)
 		}
@@ -56,7 +61,7 @@ func (e *Engine) repoDirs(tctx *Context, lists ...[]string) ([]string, error) {
 // worktree of reuses that worktree. It returns the branch's repo paths and
 // the worktrees it created, which may be set even when err is not nil.
 func (e *Engine) isolateRepos(ctx context.Context, batch *workspace.Batch, main *workspace.Checkout, pa *config.Parallel,
-	paths map[string]string, runDir, runID, name string) (map[string]string, []repoCheckout, error) {
+	paths map[string]any, runDir, runID, name string) (map[string]any, []repoCheckout, error) {
 	out := maps.Clone(paths)
 	have := map[string]*workspace.Checkout{main.Repo: main}
 	var created []repoCheckout
@@ -64,13 +69,13 @@ func (e *Engine) isolateRepos(ctx context.Context, batch *workspace.Batch, main 
 		if !e.Project.Repos[repo].Write {
 			continue
 		}
-		top, prefix, err := workspace.Locate(ctx, paths[repo])
+		top, prefix, err := workspace.Locate(ctx, repoPath(paths, repo))
 		if err != nil {
 			return out, created, fmt.Errorf("repo %s: %w", repo, err)
 		}
 		w := have[top]
 		if w == nil {
-			if w, err = batch.Create(ctx, paths[repo], runDir, runID, name+"."+repo); err != nil {
+			if w, err = batch.Create(ctx, repoPath(paths, repo), runDir, runID, name+"."+repo); err != nil {
 				return out, created, fmt.Errorf("repo %s: %w", repo, err)
 			}
 			have[top] = w
