@@ -12,6 +12,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -152,6 +153,10 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 		case workUnrouted:
 			if slices.Contains(r.t.Labels, eng.Project.Tickets.ApproveLabel) {
 				s.ticket(put(6, "unrouted", p, what, "", "Approved, but no rule matches. Add a route or change its type or labels"), p, eng, r)
+			}
+		case workTriaging:
+			if r.Decision.Stuck {
+				s.ticket(put(6, "council", p, what, "", r.reason()), p, eng, r)
 			}
 		case workUnapproved:
 			unapproved++
@@ -354,7 +359,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, judges: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?",
 			does: "approve to run " + to, to: "run " + to, run: func(ctx context.Context) (string, error) {
 				return "Approved " + t.ID, withSource(ctx, func(src ticket.Source) error {
-					return ticket.Approve(ctx, src, eng.Project, eng.Store.Verdict, t, r.Decision)
+					return ticket.Approve(ctx, src, eng.Project, server.Verdicts(eng.Store), t, r.Decision)
 				})
 			}})
 	}

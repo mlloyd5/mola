@@ -28,35 +28,57 @@ type Ticket struct {
 	Status      string
 	Assignee    string
 	Revision    string
-	// Council is the council's verdict: the fields it agreed on. It is nil
-	// until the council has judged this text (see Judge).
-	Council map[string]string
+	// Council is what the council made of this text. The zero value is a
+	// ticket it hasn't judged (see Judge).
+	Council Verdict
+}
+
+// Verdict is what the council has said about a ticket.
+type Verdict struct {
+	// Fields are those the council agreed on: none after a complete split,
+	// and nil when there is no verdict.
+	Fields map[string]string
+	// Note says why there is no verdict yet, when there is a reason.
+	Note string
+	// Stuck means that Mola won't run the council again by itself.
+	Stuck bool
 }
 
 // Verdicts looks up a verdict by CouncilKey.
-type Verdicts func(ctx context.Context, key string) (verdict map[string]string, ok bool, err error)
+type Verdicts func(ctx context.Context, key string) (Verdict, error)
 
-// CouncilKey names what the council judged: the ticket's text and the
-// council's own definition, not the revision, which approval, claims and
-// notes also move.
-func CouncilKey(p *config.Project, t Ticket) string {
-	c := p.Tickets.Council
-	b, _ := json.Marshal([]any{t.Title, t.Description, t.Acceptance, t.Type, t.Priority, c, p.Flows[c.Flow]})
+// CouncilKey names what the council judges: the ticket's text, and the
+// council's own definition as config.CouncilHash gives it. It leaves out the
+// revision, labels and status, which approval, claims and notes also change,
+// so the council isn't paid to judge the same text twice.
+func CouncilKey(council string, t Ticket) string {
+	b, _ := json.Marshal([]any{council, t.Title, t.Description, t.Acceptance, t.Type, t.Priority})
 	return fmt.Sprintf("%s@%x", t.ID, sha256.Sum256(b))
 }
 
+// CouncilEvent is what a council flow gets as its event, whose ID is id. It
+// holds only what CouncilKey covers, so a verdict can't depend on anything
+// that may change without the ticket being judged again.
+func (t Ticket) CouncilEvent(id string) event.Event {
+	return event.Event{ID: id, Data: map[string]any{
+		"id": id, config.TicketField: t.ID, "title": t.Title, "description": t.Description,
+		"acceptance": t.Acceptance, "type": t.Type, "priority": t.Priority,
+	}}
+}
+
+// Judge fills in the council's verdict on each of ts. Without verdicts, the
+// rules that need the council hold their tickets.
 func Judge(ctx context.Context, p *config.Project, verdicts Verdicts, ts []Ticket) error {
-	if p.Tickets.Council == nil || verdicts == nil {
+	if p.Tickets.Council == nil || verdicts == nil || len(ts) == 0 {
 		return nil
 	}
+	council, err := p.CouncilHash()
+	if err != nil {
+		return err
+	}
 	for i := range ts {
-		v, ok, err := verdicts(ctx, CouncilKey(p, ts[i]))
-		if err != nil {
+		if ts[i].Council, err = verdicts(ctx, CouncilKey(council, ts[i])); err != nil {
 			return err
-		}
-		ts[i].Council = nil
-		if ok {
-			ts[i].Council = v
 		}
 	}
 	return nil
@@ -114,7 +136,7 @@ func (t Ticket) Event(id string, d Decision) event.Event {
 		labels = []string{}
 	}
 	council := map[string]any{}
-	for k, v := range t.Council {
+	for k, v := range t.Council.Fields {
 		council[k] = v
 	}
 	return event.Event{ID: id, Data: map[string]any{
@@ -140,6 +162,9 @@ type Decision struct {
 	Flow  string `json:"flow,omitempty"`
 	Rule  int    `json:"rule,omitempty"` // 1-based position in routes
 	Why   string `json:"why"`
+	// Stuck marks a triaging ticket whose council failed and won't be run
+	// again until the operator asks.
+	Stuck bool `json:"stuck,omitempty"`
 }
 
 // Decide applies the project's routes to t. ready is the source's own answer
@@ -150,10 +175,13 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 		d.Why = "no routes in mola.yaml"
 	}
 	for i, r := range p.Routes {
-		miss := r.Match.Check(t.Type, t.Labels, t.Priority, t.Council)
+		miss := r.Match.Check(t.Type, t.Labels, t.Priority, t.Council.Fields)
 		if miss == config.CouncilPending {
 			// Later rules must not take a ticket this one may still claim.
-			d = Decision{State: Triaging, Rule: i + 1, Why: fmt.Sprintf("rule %d is %s", i+1, config.CouncilPending)}
+			d = Decision{State: Triaging, Rule: i + 1, Why: fmt.Sprintf("rule %d is %s", i+1, config.CouncilPending), Stuck: t.Council.Stuck}
+			if t.Council.Note != "" {
+				d.Why += ": " + t.Council.Note
+			}
 			break
 		}
 		if miss == "" {
@@ -185,6 +213,9 @@ const ClaimPrefix = "mola:"
 // reads as they saw it. The event ID moves with every change, labels, type
 // and priority included, so an unchanged ticket still has the route the
 // operator saw, and the label is guarded by the revision read here.
+//
+// The council may have judged the same text again, so the route is decided
+// again here too.
 func Approve(ctx context.Context, src Source, p *config.Project, verdicts Verdicts, t Ticket, seen Decision) error {
 	now, err := unchanged(ctx, src, t)
 	if err != nil {
@@ -194,8 +225,12 @@ func Approve(ctx context.Context, src Source, p *config.Project, verdicts Verdic
 	if err := Judge(ctx, p, verdicts, ts); err != nil {
 		return err
 	}
-	if d := Decide(p, ts[0], true); d.Flow != seen.Flow || d.Rule != seen.Rule {
-		return fmt.Errorf("%s is now routed by %s; check it again", t.ID, d.Why)
+	d := Decide(p, ts[0], true)
+	switch {
+	case d.Flow != seen.Flow && d.Flow != "":
+		return fmt.Errorf("%s now goes to %s; check it again", t.ID, d.Flow)
+	case d.Flow == "":
+		return fmt.Errorf("%s has no flow to approve it for: %s", t.ID, d.Why)
 	}
 	return src.AddLabel(ctx, t.ID, p.Tickets.ApproveLabel, Guard{Revision: now.Revision})
 }

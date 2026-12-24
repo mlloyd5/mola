@@ -93,7 +93,7 @@ func newNativeFiles(t *testing.T, files map[string]string, wrap func(ticket.Sour
 	src = wrap(src)
 	b.src = src
 	for name, fl := range p.Flows {
-		b.poll[name], err = trigger.For(p, fl, src, b.srv.Verdicts())
+		b.poll[name], err = trigger.For(p, fl, src, Verdicts(b.srv.Engine.Store))
 		b.check(err)
 	}
 	if b.run("fix") != 0 {

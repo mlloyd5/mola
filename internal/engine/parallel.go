@@ -447,11 +447,12 @@ func plurality(keys []string) (int, int) {
 // Vote is the result of voting on one field: the winning value, how many of
 // Total successful branches gave it, and that share as Agreement. A branch
 // whose output lacks the field, gives null or isn't a JSON object counts in
-// Total but votes for nothing.
+// Total but votes for nothing; Cast leaves those out.
 type Vote struct {
 	Value     any     `json:"value"`
 	Count     int     `json:"count"`
 	Total     int     `json:"total"`
+	Cast      int     `json:"cast"`
 	Agreement float64 `json:"agreement"`
 }
 
@@ -471,13 +472,15 @@ func voteFields(ok []BranchResult, fields []string, quorum int) (winner int, ver
 	winKeys := make([]string, len(fields))
 	for f, name := range fields {
 		keys[f] = make([]string, len(ok))
+		cast := 0
 		for i, o := range objs {
 			if v, has := o[name]; has && v != nil {
 				keys[f][i] = fieldKey(v)
+				cast++
 			}
 		}
 		i, n := plurality(keys[f])
-		vt := Vote{Count: n, Total: len(ok), Agreement: float64(n) / float64(len(ok))}
+		vt := Vote{Count: n, Total: len(ok), Cast: cast, Agreement: float64(n) / float64(len(ok))}
 		if i >= 0 {
 			winKeys[f] = keys[f][i]
 			vt.Value = spelling(objs, name, keys[f], winKeys[f])

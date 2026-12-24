@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,82 +17,275 @@ import (
 	"github.com/mlloyd5/mola/internal/ticket"
 )
 
-// Verdicts reads the council's verdicts from the engine's store.
-func (s *Server) Verdicts() ticket.Verdicts { return s.Engine.Store.Verdict }
+// councilRetries is how long to wait after each run in a row that gave no
+// verdict. After one more, the ticket waits for the operator: a broken prompt
+// must not cost a run on every poll.
+var councilRetries = []time.Duration{5 * time.Minute, time.Hour}
 
-// Triage runs the council on every open ticket that a rule holds for its
-// verdict, one at a time, and returns how many it judged.
-func (s *Server) Triage(ctx context.Context, src ticket.Source) (int, error) {
-	p := s.Engine.Project
-	if p.Tickets.Council == nil {
+// Verdicts reads the council's verdicts from st, for everything that decides
+// routes.
+func Verdicts(st *store.Store) ticket.Verdicts {
+	return func(ctx context.Context, key string) (ticket.Verdict, error) {
+		r, ok, err := st.Council(ctx, key)
+		if err != nil || !ok {
+			return ticket.Verdict{}, err
+		}
+		v := ticket.Verdict{Fields: r.Verdict}
+		switch {
+		case r.Verdict != nil:
+		case r.Judging:
+			v.Note = "it is judging the ticket now"
+		case r.Error == "": // interrupted
+		case r.RetryAt.IsZero():
+			v.Stuck = true
+			v.Note = fmt.Sprintf("it gave no verdict in %s, so Mola stopped trying; mola triage tries again (%s)", tries(r.Attempts), r.Error)
+		default:
+			v.Note = fmt.Sprintf("it gave no verdict in %s and tries again after %s (%s)", tries(r.Attempts), r.RetryAt.Format("Jan 2 15:04"), r.Error)
+		}
+		return v, nil
+	}
+}
+
+func tries(n int) string {
+	if n == 1 {
+		return "1 try"
+	}
+	return fmt.Sprintf("%d tries", n)
+}
+
+// NoVerdict is a council run that settled nothing, because too few agents
+// answered or because Mola refused to run it. It isn't a split: the ticket
+// goes on waiting for the council.
+type NoVerdict struct {
+	Ticket string
+	Run    *store.Run // nil if it never started
+	Reason string
+	// Down means that no agent answered, so the next ticket is likely to
+	// fail the same way.
+	Down bool
+}
+
+func (e *NoVerdict) Error() string {
+	return fmt.Sprintf("the council gave no verdict on %s: %s", e.Ticket, e.Reason)
+}
+
+// Triage runs the council on the open tickets that a rule holds for its
+// verdict, one at a time. It returns how many it judged, and an error that
+// joins a *NoVerdict for each it couldn't. With store.CouncilDue it leaves a
+// ticket whose council failed until the wait after that is over.
+func (s *Server) Triage(ctx context.Context, src ticket.Source, when store.CouncilWhen) (int, error) {
+	if s.Engine.Project.Tickets.Council == nil {
 		return 0, nil
 	}
 	open, err := src.List(ctx, "open")
 	if err == nil {
-		err = ticket.Judge(ctx, p, s.Verdicts(), open)
+		err = ticket.Judge(ctx, s.Engine.Project, Verdicts(s.Engine.Store), open)
 	}
 	if err != nil {
 		return 0, err
 	}
 	n := 0
+	var failed []error
 	for _, t := range open {
-		if ticket.Decide(p, t, true).State != ticket.Triaging {
+		if ticket.Decide(s.Engine.Project, t, true).State != ticket.Triaging {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return n, err
+		_, run, err := s.triageOne(ctx, src, t.ID, when)
+		if ctx.Err() != nil {
+			return n, ctx.Err()
 		}
-		if _, _, err := s.Judge(ctx, src, t); err != nil {
-			return n, err
+		var none *NoVerdict
+		switch {
+		case err == nil && run != nil:
+			n++
+		case err != nil:
+			failed = append(failed, err)
 		}
-		n++
+		if errors.As(err, &none) && none.Down {
+			break // don't use up every ticket's tries on one outage
+		}
 	}
-	return n, nil
+	return n, errors.Join(failed...)
 }
 
-// Judge runs the council on t's current revision and saves its verdict.
-// A run that fails before voting saves an empty verdict, like a split
-// council, so the ticket isn't judged again until it is edited.
-func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket) (map[string]string, *store.Run, error) {
-	p := s.Engine.Project
+// triageOne judges a ticket if it is still waiting for the council. An earlier
+// ticket's run may have taken long enough for it to have been edited, closed
+// or judged by another process since it was listed.
+func (s *Server) triageOne(ctx context.Context, src ticket.Source, id string, when store.CouncilWhen) (map[string]string, *store.Run, error) {
+	t, err := src.Show(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	ts := []ticket.Ticket{t}
+	if err := ticket.Judge(ctx, s.Engine.Project, Verdicts(s.Engine.Store), ts); err != nil {
+		return nil, nil, err
+	}
+	if t.Status != "open" || ticket.Decide(s.Engine.Project, ts[0], true).State != ticket.Triaging {
+		return nil, nil, nil
+	}
+	return s.Judge(ctx, src, t, when)
+}
+
+// Judge runs the council on t as it reads now and saves its verdict, unless
+// when doesn't allow it or another process is already judging t: then the
+// run is nil, and so is the error. A run that settles nothing returns a
+// *NoVerdict and leaves an earlier verdict as it was.
+func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, when store.CouncilWhen) (map[string]string, *store.Run, error) {
+	p, st := s.Engine.Project, s.Engine.Store
 	c := p.Tickets.Council
 	if c == nil {
-		return nil, nil, fmt.Errorf("no tickets.council in mola.yaml")
+		return nil, nil, errNoCouncil
 	}
-	fl := p.Flows[c.Flow]
-	t.Council = nil
-	run, state, err := s.Engine.RunStep(ctx, fl, t.Event(src.EventID(t), ticket.Decision{}), c.Step)
+	council, err := p.CouncilHash()
 	if err != nil {
-		return nil, run, err
+		return nil, nil, err
 	}
+	key, claim := ticket.CouncilKey(council, t), rand.Text()
+	attempts, ok, err := st.ClaimCouncil(ctx, key, t.ID, claim, when)
+	if err != nil || !ok {
+		return nil, nil, err
+	}
+	stop := s.renew(ctx, key, claim)
+	fl := p.Flows[c.Flow]
+	run, state, err := s.Engine.RunStep(ctx, fl, t.CouncilEvent(src.EventID(t)), c.Step)
+	stop()
+	// The outcome is recorded even if ctx ends meanwhile.
+	saveCtx := context.WithoutCancel(ctx)
 	if ctx.Err() != nil {
 		// An interrupted council hasn't judged anything.
-		return nil, run, ctx.Err()
+		return nil, run, errors.Join(ctx.Err(), st.ReleaseCouncil(saveCtx, key, claim))
 	}
-	verdict := Verdict(c, fl.Step(c.Step).Parallel, state)
-	if err := s.Engine.Store.SaveVerdict(context.WithoutCancel(ctx), ticket.CouncilKey(p, t), t.ID, run.ID, verdict); err != nil {
+	verdict, why := map[string]string(nil), ""
+	if err == nil {
+		verdict, why = Verdict(c, fl.Step(c.Step).Parallel, state)
+	} else {
+		why = err.Error()
+	}
+	if verdict == nil {
+		none, retry := s.noVerdict(t.ID, run, state, why, attempts)
+		id := ""
+		if run != nil {
+			id = run.ID
+		}
+		return nil, run, errors.Join(none, st.FailCouncil(saveCtx, key, claim, id, none.Reason, retry))
+	}
+	if err := st.SaveVerdict(saveCtx, key, claim, run.ID, verdict); err != nil {
 		return nil, run, err
 	}
 	s.Log.Info("council judged ticket", "ticket", t.ID, "run", run.ID, "status", run.Status, "verdict", verdict)
 	return verdict, run, nil
 }
 
-// Verdict keeps the fields where at least quorum branches (one, without a
-// quorum) agreed on one of the allowed values.
-func Verdict(c *config.Council, pa *config.Parallel, st *engine.StepState) map[string]string {
-	verdict := map[string]string{}
-	if st == nil {
-		return verdict
+// noVerdict explains a run that settled nothing, after attempts others that
+// didn't either, and says when to try again: never, if retry is zero.
+func (s *Server) noVerdict(id string, run *store.Run, state *engine.StepState, why string, attempts int) (none *NoVerdict, retry time.Time) {
+	none = &NoVerdict{Ticket: id, Run: run}
+	if attempts < len(councilRetries) {
+		retry = time.Now().Add(councilRetries[attempts])
 	}
-	for f, allowed := range c.Fields {
-		v, ok := st.Votes[f]
-		s, isStr := v.Value.(string)
-		s = strings.ToLower(strings.TrimSpace(s))
-		if ok && isStr && v.Count >= max(pa.Quorum, 1) && slices.Contains(allowed, s) {
-			verdict[f] = s
+	switch {
+	case run != nil && strings.Contains(run.Error, store.ErrBudget.Error()):
+		// Waiting doesn't raise a limit, and each refusal is one more run in
+		// the history.
+		retry = time.Time{}
+		why = run.Error + "; to go on judging this ticket, give the council's flow a new limits.objective_group"
+	case state != nil && state.Votes == nil:
+		none.Down = true
+		fallthrough
+	case state == nil && run != nil:
+		if run.Error != "" {
+			why = run.Error
+		}
+	case state != nil:
+		if i := slices.IndexFunc(state.Branches, func(b engine.BranchResult) bool { return b.Error != "" }); i >= 0 {
+			why += "; one failed with: " + state.Branches[i].Error
 		}
 	}
-	return verdict
+	none.Reason = oneLine(s.Engine.Store.Secrets.Redact(why))
+	return none, retry
+}
+
+var errNoCouncil = errors.New("no tickets.council in mola.yaml")
+
+// renew keeps claim until stop, so that a run may take as long as its limits
+// allow while a crash frees the ticket within a minute or so.
+func (s *Server) renew(ctx context.Context, key, claim string) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(store.HeartbeatInterval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if err := s.Engine.Store.RenewCouncil(ctx, key, claim); err != nil && ctx.Err() == nil {
+					s.Log.Warn("council claim", "err", err)
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+// oneLine shortens a run's error for a table or a list.
+func oneLine(s string) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return string(r)
+}
+
+// Verdict keeps the fields where a quorum of branches agreed on one of the
+// allowed values. It returns nil, and why, when the votes that are missing
+// could have changed the outcome: agents that failed or gave no usable answer
+// haven't split, they haven't voted.
+//
+// The run's own status doesn't matter. A split fails a step with no else, and
+// a cost limit can stop a run whose votes are all in.
+func Verdict(c *config.Council, pa *config.Parallel, st *engine.StepState) (verdict map[string]string, why string) {
+	if st == nil || st.Votes == nil {
+		return nil, "no agent answered"
+	}
+	verdict = map[string]string{}
+	n := len(pa.Resolved())
+	for _, f := range slices.Sorted(maps.Keys(c.Fields)) {
+		v := st.Votes[f]
+		if v.Count < pa.Quorum {
+			if v.Count+n-v.Cast >= pa.Quorum {
+				return nil, fmt.Sprintf("only %d of %d agents gave a value for %s", v.Cast, n, f)
+			}
+			continue // split
+		}
+		if a, ok := allowedValue(c.Fields[f], v.Value); ok {
+			verdict[f] = a
+		}
+	}
+	return verdict, ""
+}
+
+// allowedValue finds the allowed value that a vote gave. YAML reads values
+// like true and 1 as text, but agents answer with JSON's own types.
+func allowedValue(allowed []string, vote any) (string, bool) {
+	i := slices.IndexFunc(allowed, func(a string) bool {
+		switch v := vote.(type) {
+		case string:
+			return a == strings.ToLower(strings.TrimSpace(v))
+		case float64:
+			n, err := strconv.ParseFloat(a, 64)
+			return err == nil && n == v
+		case bool:
+			return a == strconv.FormatBool(v)
+		}
+		return false
+	})
+	if i < 0 {
+		return "", false
+	}
+	return allowed[i], true
 }
 
 func (s *Server) triageLoop(ctx context.Context, src ticket.Source) {
@@ -97,7 +294,7 @@ func (s *Server) triageLoop(ctx context.Context, src ticket.Source) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		if _, err := s.Triage(ctx, src); err != nil && ctx.Err() == nil {
+		if _, err := s.Triage(ctx, src, store.CouncilDue); err != nil && ctx.Err() == nil {
 			s.Log.Error("triage failed", "err", err)
 		}
 		select {

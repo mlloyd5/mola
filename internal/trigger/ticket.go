@@ -36,14 +36,15 @@ func For(p *config.Project, fl *config.Flow, src ticket.Source, verdicts ticket.
 	return &Tickets{Project: p, Source: src, Flow: fl.Name, Every: every, Verdicts: verdicts}, nil
 }
 
-// NeedsTickets reports whether any of p's flows reads tickets.
+// NeedsTickets reports whether any of p's flows, or its council, reads
+// tickets.
 func NeedsTickets(p *config.Project) bool {
 	for _, fl := range p.Flows {
 		if fl.Trigger.Type == config.TriggerTicket {
 			return true
 		}
 	}
-	return false
+	return p.Tickets.Council != nil
 }
 
 // Tickets emits the approved, ready tickets that the routes send to Flow.

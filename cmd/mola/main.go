@@ -248,9 +248,12 @@ func run(args []string) (result error) {
 			}
 			defer src.Close()
 		}
-		p, err := trigger.For(proj, fl, src, srv.Verdicts())
+		p, err := trigger.For(proj, fl, src, server.Verdicts(st))
 		if err != nil {
 			return err
+		}
+		if fl.Trigger.Type == config.TriggerCouncil {
+			return fmt.Errorf("flow %s judges tickets for routes; use mola triage", fl.Name)
 		}
 		if p == nil {
 			return fmt.Errorf("flow %s has a manual trigger; use mola run", fl.Name)
