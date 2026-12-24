@@ -24,10 +24,7 @@ type Source struct {
 func Resolve(ctx context.Context, dir string) (Source, error) {
 	var s Source
 	var err error
-	if s.Repo, err = command(ctx, dir, Git, "rev-parse", "--show-toplevel"); err != nil {
-		return Source{}, err
-	}
-	if s.Prefix, err = command(ctx, dir, Git, "rev-parse", "--show-prefix"); err != nil {
+	if s.Repo, s.Prefix, err = locate(ctx, dir); err != nil {
 		return Source{}, err
 	}
 	s.Commit, err = command(ctx, dir, Git, "rev-parse", "--verify", "HEAD^{commit}")

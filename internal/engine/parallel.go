@@ -85,6 +85,13 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
 		}
 	}
+	var sources []repoSource
+	if pa.Worktree {
+		var err error
+		if sources, err = e.repoSources(ctx, rs.ctx, pa.Repos); err != nil {
+			return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
+		}
+	}
 	for i, b := range specs {
 		results[i] = BranchResult{Index: i, Agent: b.Agent}
 		info := &BranchInfo{Index: i, Agent: b.Agent}
@@ -105,6 +112,11 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		}
 		info.Workdir = wd
 		if pa.Worktree {
+			repos, err := markMain(ctx, wd, sources)
+			if err != nil {
+				results[i].Error = err.Error()
+				continue
+			}
 			name := fmt.Sprintf("%s-%d", st.ID, i)
 			if visit > 1 {
 				name = fmt.Sprintf("%s-v%d-%d", st.ID, visit, i)
@@ -118,7 +130,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			results[i].Worktree, results[i].Branch, results[i].checkout = checkout.Root, checkout.Branch, checkout
 			if err := workspace.Apply(ctx, checkout.Root, patch); err != nil {
 				results[i].Error = err.Error()
-			} else if err := e.branchRepos(ctx, &batch, checkout, pa, rs.ctx, name, info, &results[i]); err != nil {
+			} else if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
 			}
 		}
@@ -252,21 +264,19 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 }
 
 // branchRepos isolates the branch's writable repos and records their paths.
-func (e *Engine) branchRepos(ctx context.Context, batch *workspace.Batch, main *workspace.Checkout, pa *config.Parallel,
+func branchRepos(ctx context.Context, batch *workspace.Batch, main *workspace.Checkout, repos []repoSource,
 	c *Context, name string, info *BranchInfo, r *BranchResult) error {
-	paths, extra, err := e.isolateRepos(ctx, batch, main, pa, c.Repos, c.RunDir, c.RunID, name)
+	paths, extra, err := isolateRepos(ctx, batch, main, repos, c, name)
 	r.extra = extra
 	if err != nil {
 		return err
 	}
 	info.repos = paths
-	for _, repo := range pa.Repos {
-		if paths[repo] != c.Repos[repo] {
-			if r.Repos == nil {
-				r.Repos = map[string]any{}
-			}
-			r.Repos[repo] = paths[repo]
+	for _, repo := range repos {
+		if r.Repos == nil {
+			r.Repos = map[string]any{}
 		}
+		r.Repos[repo.name] = paths[repo.name]
 	}
 	return nil
 }
