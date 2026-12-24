@@ -330,7 +330,7 @@ func (c *ticketCmd) importBeads(ctx context.Context, defType string, from []stri
 	if err != nil {
 		return err
 	}
-	recs, sum, err := ticketdb.FromBeads(c.options(), data, defType)
+	recs, sum, err := ticketdb.FromBeads(ctx, c.options(), data, defType)
 	if err != nil {
 		return err
 	}

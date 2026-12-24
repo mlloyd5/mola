@@ -119,7 +119,7 @@ func TestSourceForNativeBeforeFirstTicket(t *testing.T) {
 	if _, err := src.Show(ctx, "mo-1"); err == nil || !strings.Contains(err.Error(), "no tickets yet") {
 		t.Fatal("show:", err)
 	}
-	if err := src.AddLabel(ctx, "mo-1", "approved", ticket.Guard{}); err == nil || !strings.Contains(err.Error(), "no tickets yet") {
+	if err := src.Approve(ctx, "mo-1", "fix", ticket.Guard{}); err == nil || !strings.Contains(err.Error(), "no tickets yet") {
 		t.Fatal("label:", err)
 	}
 	if _, err := os.Stat(p.Settings.StateDir); !errors.Is(err, os.ErrNotExist) {
@@ -136,7 +136,7 @@ func TestSourceForNativeBeforeFirstTicket(t *testing.T) {
 	if err != nil || len(ready) != 1 || src.EventID(ready[0]) != a.ID+"@1" || !strings.HasPrefix(a.ID, "mo-") {
 		t.Fatal("the first ticket was not seen:", ready, err)
 	}
-	if err := src.AddLabel(ctx, a.ID, "approved", ticket.Guard{Revision: "1"}); err != nil {
+	if err := src.Approve(ctx, a.ID, "fix", ticket.Guard{Revision: "1"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -147,9 +147,9 @@ type racing struct {
 	meanwhile func()
 }
 
-func (r racing) AddLabel(ctx context.Context, id, label string, g ticket.Guard) error {
+func (r racing) Approve(ctx context.Context, id, flow string, g ticket.Guard) error {
 	r.meanwhile()
-	return r.Source.AddLabel(ctx, id, label, g)
+	return r.Source.Approve(ctx, id, flow, g)
 }
 
 // A label change while the operator approves wins: the approval is guarded
@@ -275,7 +275,7 @@ func TestSourceForNativeFollowsReplacedFile(t *testing.T) {
 	if got := titles(t, src); !slices.Equal(got, []string{"newer"}) {
 		t.Fatal("replaced file not read:", got)
 	}
-	if err := src.AddLabel(ctx, n.ID, "approved", ticket.Guard{Revision: "1"}); err != nil {
+	if err := src.Approve(ctx, n.ID, "fix", ticket.Guard{Revision: "1"}); err != nil {
 		t.Fatal("write into the current file:", err)
 	}
 	s, err := Open(Path(p), OptionsFor(p))

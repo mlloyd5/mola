@@ -16,9 +16,23 @@ import (
 // Path is where p's native tickets live.
 func Path(p *config.Project) string { return filepath.Join(p.Settings.StateDir, "tickets.db") }
 
-// OptionsFor are the store settings from p's mola.yaml.
+// OptionsFor are the store settings from p's mola.yaml. The store decides
+// routes with no council verdicts; to use them, set Decide to
+// Decider(p, verdicts).
 func OptionsFor(p *config.Project) Options {
-	return Options{Prefix: p.Tickets.Prefix, ApproveLabel: p.Tickets.ApproveLabel, Secrets: p.Secrets()}
+	return Options{Prefix: p.Tickets.Prefix, ApproveLabel: p.Tickets.ApproveLabel, Secrets: p.Secrets(), Decide: Decider(p, nil)}
+}
+
+// Decider applies p's routes for Options.Decide, with the council's verdicts
+// if there are any to read.
+func Decider(p *config.Project, verdicts ticket.Verdicts) func(context.Context, ticket.Ticket) (ticket.Decision, error) {
+	return func(ctx context.Context, t ticket.Ticket) (ticket.Decision, error) {
+		ts := []ticket.Ticket{t}
+		if err := ticket.Judge(ctx, p, verdicts, ts); err != nil {
+			return ticket.Decision{}, err
+		}
+		return ticket.Decide(p, ts[0], true), nil
+	}
 }
 
 // SourceFor returns p's ticket source. It lives here rather than in
@@ -185,12 +199,12 @@ func (l *lazy) Show(ctx context.Context, id string) (ticket.Ticket, error) {
 	return src.Show(ctx, id)
 }
 
-func (l *lazy) AddLabel(ctx context.Context, id, label string, g ticket.Guard) error {
+func (l *lazy) Approve(ctx context.Context, id, flow string, g ticket.Guard) error {
 	src, err := l.must()
 	if err != nil {
 		return err
 	}
-	return src.AddLabel(ctx, id, label, g)
+	return src.Approve(ctx, id, flow, g)
 }
 
 func (l *lazy) RemoveLabel(ctx context.Context, id, label string, g ticket.Guard) error {

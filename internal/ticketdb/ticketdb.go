@@ -151,6 +151,11 @@ type Ticket struct {
 	ClosedAt    string   `json:"closed_at,omitempty"`
 	Labels      []string `json:"labels"`
 	Links       []Link   `json:"links"` // links whose ticket_id is this ticket
+
+	// ApprovedFlow is the flow the last approval was for, read from the
+	// event that recorded it: "" if there was no route then, or if nothing
+	// was recorded. An export has it in that event.
+	ApprovedFlow string `json:"-"`
 }
 
 // Link is one of a ticket's links to another ticket.
@@ -189,6 +194,10 @@ type Options struct {
 	Prefix       string          // for new IDs; default "t"
 	ApproveLabel string          // a run may never set it; default "approved"
 	Secrets      *secret.Scanner // nil: the process environment and common key formats
+	// Decide says where a ticket goes now, so that an approval records the
+	// flow it is for and a claim can tell that it no longer holds. nil: no
+	// ticket has a route.
+	Decide func(context.Context, ticket.Ticket) (ticket.Decision, error)
 }
 
 // Store is a tickets.db. It is safe for concurrent use.
@@ -197,6 +206,7 @@ type Store struct {
 	prefix       string
 	approveLabel string
 	secrets      *secret.Scanner
+	decide       func(context.Context, ticket.Ticket) (ticket.Decision, error)
 }
 
 // ErrBusy reports that another writer held the lock for the whole busy
@@ -256,7 +266,12 @@ func settings(o Options) (*Store, error) {
 	if o.Secrets == nil {
 		o.Secrets = secret.New(os.Environ(), nil)
 	}
-	return &Store{prefix: o.Prefix, approveLabel: o.ApproveLabel, secrets: o.Secrets}, nil
+	if o.Decide == nil {
+		o.Decide = func(context.Context, ticket.Ticket) (ticket.Decision, error) {
+			return ticket.Decision{State: ticket.Unrouted}, nil
+		}
+	}
+	return &Store{prefix: o.Prefix, approveLabel: o.ApproveLabel, secrets: o.Secrets, decide: o.Decide}, nil
 }
 
 // createFile makes the file before SQLite does, which would make it 0666
@@ -372,7 +387,9 @@ const columns = `t.id, t.title, t.description, t.acceptance, t.type, t.priority,
 	(SELECT json_group_array(label) FROM
 		(SELECT label FROM ticket_labels WHERE ticket_id = t.id ORDER BY label)),
 	(SELECT json_group_array(json_object('kind', kind, 'other', other_id)) FROM
-		(SELECT kind, other_id FROM ticket_links WHERE ticket_id = t.id ORDER BY kind, other_id))`
+		(SELECT kind, other_id FROM ticket_links WHERE ticket_id = t.id ORDER BY kind, other_id)),
+	coalesce((SELECT json_extract(data, '$.approved_flow') FROM ticket_events
+		WHERE ticket_id = t.id AND json_type(data, '$.approved_flow') = 'text' ORDER BY revision DESC LIMIT 1), '')`
 
 // scanTicket reads the columns, then any extra ones the query added.
 func scanTicket(row interface{ Scan(...any) error }, extra ...any) (Ticket, error) {
@@ -380,7 +397,7 @@ func scanTicket(row interface{ Scan(...any) error }, extra ...any) (Ticket, erro
 	var labels, links string
 	err := row.Scan(append([]any{&t.ID, &t.Title, &t.Description, &t.Acceptance, &t.Type, &t.Priority, &t.Status,
 		&t.Assignee, &t.DeferUntil, &t.Revision, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt, &t.ClosedAt,
-		&labels, &links}, extra...)...)
+		&labels, &links, &t.ApprovedFlow}, extra...)...)
 	if err != nil {
 		return Ticket{}, err
 	}
