@@ -13,10 +13,11 @@ func TestExtraDirs(t *testing.T) {
 test "$*" = '-p --output-format json --add-dir /src/lib --add-dir /src/my docs --verbose' || exit 3
 echo '{"result":"ok","total_cost_usd":0}'
 `,
+		// Codex makes every --add-dir writable, so it only gets those.
 		"codex": `#!/bin/sh
 file=$3
 shift 3
-test "$1 $2 $3 $4 $5" = '--add-dir /src/lib --add-dir /src/my docs --verbose' || exit 3
+test "$1 $2 $3 $4" = '--add-dir /src/my docs --verbose -c' || exit 3
 echo ok > "$file"
 `,
 	}
@@ -26,7 +27,7 @@ echo ok > "$file"
 		}
 	}
 	t.Setenv("PATH", dir)
-	req := Request{Prompt: "x", Workdir: dir, Dirs: []string{"/src/lib", "/src/my docs"}, Args: []string{"--verbose"}}
+	req := Request{Prompt: "x", Workdir: dir, Dirs: []string{"/src/lib", "/src/my docs"}, WriteDirs: []string{"/src/my docs"}, Args: []string{"--verbose"}}
 	for _, h := range []Harness{ClaudeCode{}, Codex{}} {
 		if r, err := h.Run(t.Context(), req); err != nil || r.Text == "" {
 			t.Errorf("%T: %+v %v", h, r, err)

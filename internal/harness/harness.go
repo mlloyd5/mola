@@ -22,11 +22,13 @@ type Request struct {
 	Args    []string
 	Workdir string
 	// Dirs are extra directories outside Workdir the agent may use. Claude
-	// Code and Codex receive them as --add-dir; custom commands can use
-	// {{.Dirs}}.
-	Dirs    []string
-	Env     []string
-	Timeout time.Duration
+	// Code receives them as --add-dir; custom commands can use {{.Dirs}}.
+	Dirs []string
+	// WriteDirs are the Dirs the agent may change. Codex makes every
+	// --add-dir directory writable, so it only receives these.
+	WriteDirs []string
+	Env       []string
+	Timeout   time.Duration
 	// Redact, if set, cleans CLI output quoted in errors. It runs before the
 	// text is shortened, so a cut can't leave part of a secret behind.
 	Redact func(string) string
@@ -133,7 +135,7 @@ func (Codex) Run(ctx context.Context, req Request) (Result, error) {
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
-	args = append(args, addDirs(req.Dirs)...)
+	args = append(args, addDirs(req.WriteDirs)...)
 	args = append(args, req.Args...)
 	// Codex controls analytics separately from custom OTLP exporters.
 	args = append(args, "-c", "analytics.enabled=false", "-c", "feedback.enabled=false",

@@ -422,7 +422,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
-	dirs, err := e.repoDirs(tctx, repos, agent.Repos)
+	dirs, writeDirs, err := e.repoDirs(tctx, repos, agent.Repos)
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
@@ -468,7 +468,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		}
 		return harness.Result{}, agentName, err
 	}
-	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, Env: env, Timeout: timeout, Redact: e.Store.Secrets.Redact})
+	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, WriteDirs: writeDirs, Env: env, Timeout: timeout, Redact: e.Store.Secrets.Redact})
 	call.Cost, call.Known, call.Input, call.Output = r.CostUSD, r.CostKnown, r.InputTokens, r.OutputTokens
 	call.Outcome = "ok"
 	switch {
