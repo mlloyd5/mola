@@ -1,7 +1,9 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,6 +217,52 @@ func TestPurgePrompts(t *testing.T) {
 	}
 	if calls, err := s.Invocations(ctx, "r"); err != nil || len(calls) != 4 || calls[0].PromptHash != "old" {
 		t.Fatal("lost a hash", calls, err)
+	}
+}
+
+// Saving many prompts makes SQLite move rows between pages, which leaves old
+// copies in the unused parts of pages that a delete alone doesn't clear.
+func TestPurgeLeavesNoTextInUnusedSpace(t *testing.T) {
+	ctx := t.Context()
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	marker := func(i int) string { return fmt.Sprintf("marker-%04d ", i) }
+	for name, before := range map[string]time.Time{"all": {}, "before": day} {
+		for _, size := range []int{5, 25, 400} {
+			t.Run(fmt.Sprintf("%s/%d", name, size), func(t *testing.T) {
+				s, path := openT(t)
+				started(t, s, "r")
+				for i := range 200 {
+					hash := fmt.Sprintf("%x", sha256.Sum256([]byte(marker(i))))
+					text := strings.Repeat(marker(i), 1+i*7%size)
+					if err := s.StartInvocation(ctx, Invocation{RunID: "r", Seq: i, PromptHash: hash, Prompt: text}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := s.db.Exec("UPDATE invocations SET started_at=CASE seq%2 WHEN 0 THEN '2026-11-01T00:00:00Z' ELSE '2026-12-02T00:00:00Z' END"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.PurgePrompts(ctx, before); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := s.Prompts(ctx, "r")
+				if err != nil || (len(saved) == 100) != (name == "before") {
+					t.Fatal(len(saved), err)
+				}
+				var onDisk string
+				for _, file := range []string{path, path + "-wal"} {
+					b, err := os.ReadFile(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					onDisk += string(b)
+				}
+				for i := range 200 {
+					if purged := name == "all" || i%2 == 0; purged == strings.Contains(onDisk, marker(i)) {
+						t.Errorf("prompt %d: purged=%t, but on disk=%t", i, purged, purged)
+					}
+				}
+			})
+		}
 	}
 }
 

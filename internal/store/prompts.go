@@ -68,8 +68,8 @@ func (s *Store) CountPrompts(ctx context.Context, before time.Time) (n int, byte
 }
 
 // PurgePrompts deletes the text of prompts last used before the given time, or
-// of all prompts if it is zero. Calls keep their hashes. The text is also
-// overwritten on disk, since SQLite otherwise only marks the space as free.
+// of all prompts if it is zero. Calls keep their hashes. No copy of the text
+// stays in the file, where SQLite otherwise only marks its space as free.
 func (s *Store) PurgePrompts(ctx context.Context, before time.Time) (int64, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
@@ -88,13 +88,21 @@ func (s *Store) PurgePrompts(ctx context.Context, before time.Time) (int64, erro
 	if err != nil {
 		return 0, err
 	}
+	// secure_delete clears only the rows themselves. While prompts were being
+	// saved, SQLite also left old copies in the unused parts of pages. VACUUM
+	// writes the file again from its rows. It keeps their order, but SQLite
+	// doesn't promise to keep the rowid of a table without an INTEGER PRIMARY
+	// KEY, so nothing may store one.
+	if _, err := conn.ExecContext(ctx, "VACUUM"); err != nil {
+		return n, fmt.Errorf("deleted the text of %d prompts, but mola.db could not be rewritten and may still hold a copy; purge again: %w", n, err)
+	}
 	// The write-ahead log still holds the old pages until it is emptied.
 	var busy, frames, moved int
 	if err := conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &moved); err != nil {
 		return n, err
 	}
 	if busy != 0 {
-		return n, fmt.Errorf("deleted the text of %d prompts, but another Mola process is using the database, so mola.db-wal may still hold a copy; stop it and purge again", n)
+		return n, fmt.Errorf("deleted the text of %d prompts, but another Mola process is using the database, so mola.db or mola.db-wal may still hold a copy; stop it and purge again", n)
 	}
 	return n, nil
 }

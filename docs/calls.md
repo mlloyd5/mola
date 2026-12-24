@@ -52,7 +52,7 @@ mola purge -prompts -before 2026-12-01    # only those last used before that day
 mola purge -prompts -yes                  # for scripts
 ```
 
-The calls and their hashes stay, so you can still tell which runs used the same prompt. The text is overwritten in `mola.db`, not only marked as free. If another Mola process is using the database, a copy can remain in `mola.db-wal`; the command says so. Purging doesn't touch events, outputs, backups or the CLI's own transcripts.
+The calls and their hashes stay, so you can still tell which runs used the same prompt. Purging also rewrites `mola.db` without the unused space where SQLite can leave old copies. That briefly needs up to twice the file's size in free disk space, and running flows can't save while it happens, so purge a large database when nothing is running. If the rewrite fails, or another Mola process is reading the database, a copy can remain in `mola.db` or `mola.db-wal`; the command says so, and purging again removes it. Purging doesn't touch events, outputs, backups or the CLI's own transcripts.
 
 ## How Mola stops a call
 
