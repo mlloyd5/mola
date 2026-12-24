@@ -280,6 +280,8 @@ func TestWorkApprovesWhatWasRead(t *testing.T) {
 		t.Fatal(c.m.message, got.Labels)
 	}
 	c.refresh()
+	c.press("enter")
+	c.press("esc")
 	c.decide("a")
 	if got := c.get("web", draft.ID); !slices.Equal(got.Labels, []string{"approved"}) {
 		t.Fatal(got.Labels, c.m.message)
@@ -289,6 +291,75 @@ func TestWorkApprovesWhatWasRead(t *testing.T) {
 	}
 	c.decide("h")
 	if got := c.get("web", draft.ID); len(got.Labels) != 0 {
+		t.Fatal(got.Labels, c.m.message)
+	}
+}
+
+// The dashboard reads tickets every second, so an edit soon reaches the row,
+// but not the text the operator read. Approve and complete are refused until
+// they read it again, on either screen.
+func TestDecisionsNeedTheTextThatWasRead(t *testing.T) {
+	c := newConsole(t)
+	ctx := t.Context()
+	draft := c.create("web", ticketdb.New{Title: "Rotate logs", Type: "task", Description: "weekly"})
+	other := c.create("web", ticketdb.New{Title: "Other", Type: "task"})
+	done := c.create("api", ticketdb.New{Title: "Done one", Type: "bug", Labels: []string{"approved"}, Acceptance: "it works"})
+	_, err := c.store("api").Claim(ctx, ticketdb.Actor{Run: "ticket-run"}, done.ID, "1")
+	c.check(err)
+	c.finish(c.m.eng.Store, "ticket-run", done.ID+"@1", `{"issue":"`+done.ID+`"}`, store.StatusSucceeded, "")
+	read := func(id string) {
+		t.Helper()
+		c.choose(id)
+		c.press("enter")
+		if c.m.text == nil {
+			t.Fatal("no text for", id, c.text())
+		}
+		c.press("esc")
+	}
+	edit := func(project, id string, e ticketdb.Edit) {
+		t.Helper()
+		_, err := c.store(project).Edit(ctx, ticketdb.Operator, id, ticket.Guard{}, e)
+		c.check(err)
+	}
+	refused := func(id, key string) {
+		t.Helper()
+		c.refresh()
+		c.choose(id)
+		if c.press(key) != nil || c.m.confirm != nil || !strings.Contains(c.text(), id+" changed since you read it; press enter to read it again") {
+			t.Fatalf("%s on %s:\n%s", key, id, c.text())
+		}
+	}
+
+	c.m.tab = tabWork
+	c.refresh()
+	read(draft.ID)
+	read(done.ID)
+	read(other.ID) // reading another doesn't forget the first
+	text, more := "delete all logs", "and it is fast"
+	edit("web", draft.ID, ticketdb.Edit{Description: &text})
+	edit("api", done.ID, ticketdb.Edit{Acceptance: &more})
+	refused(draft.ID, "a")
+	refused(done.ID, "c")
+	// Attention lists the same ticket under another row.
+	c.m.tab = tabAttention
+	c.m.screen = snapshot{}
+	refused(done.ID, "c")
+	// Releasing doesn't depend on the text.
+	if c.press("r"); c.m.confirm == nil {
+		t.Fatal("release was refused:", c.text())
+	}
+	c.press("n")
+
+	read(done.ID)
+	c.decide("c")
+	if got := c.get("api", done.ID); got.Status != ticketdb.StatusClosed {
+		t.Fatal(got.Status, c.m.message)
+	}
+	c.m.tab = tabWork
+	c.refresh()
+	read(draft.ID)
+	c.decide("a")
+	if got := c.get("web", draft.ID); !slices.Contains(got.Labels, "approved") {
 		t.Fatal(got.Labels, c.m.message)
 	}
 }

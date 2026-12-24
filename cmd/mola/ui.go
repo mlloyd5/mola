@@ -39,6 +39,9 @@ type entry struct {
 	title              string
 	text               []string // a ticket to read
 	actions            []action
+	// ticket names the row's ticket, the same on every screen, and rev is
+	// the version of it that text and actions were made from.
+	ticket, rev string
 }
 
 type snapshot struct {
@@ -72,6 +75,7 @@ type dashboard struct {
 	title                   string
 	text                    []string // a patch or ticket, shown instead of rows
 	offset                  int
+	seen                    map[string]string // entry.ticket to the rev whose text was opened
 }
 
 func cmdUI(ctx context.Context, e *engine.Engine, temp bool, args []string) error {
@@ -188,6 +192,25 @@ func (m *dashboard) startReading() tea.Cmd {
 	return m.readBoard()
 }
 
+// changed reports whether the operator read r's ticket and it has changed
+// since. The row follows every refresh, so the ticket's own guard compares
+// with what is on the row now, not with what they read.
+func (m dashboard) changed(r entry) bool {
+	rev, ok := m.seen[r.ticket]
+	return ok && r.ticket != "" && rev != r.rev
+}
+
+// opened remembers which version of r's ticket the operator read.
+func (m *dashboard) opened(r entry) {
+	if r.ticket == "" {
+		return
+	}
+	if m.seen == nil {
+		m.seen = map[string]string{}
+	}
+	m.seen[r.ticket] = r.rev
+}
+
 // wrap fits lines to the screen for the text view.
 func (m dashboard) wrap(lines []string) []string {
 	return strings.Split(ansi.Wrap(displayLines(lines), max(20, m.width-2), ""), "\n")
@@ -300,6 +323,10 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if !m.busy {
 			if i := slices.IndexFunc(row.actions, func(a action) bool { return a.key == key }); i >= 0 {
+				if row.actions[i].judges && m.changed(row) {
+					m.message = row.title + " changed since you read it; press enter to read it again"
+					break
+				}
 				m.confirm = &row.actions[i]
 				if l := m.confirm.list; l != nil {
 					m.title, m.offset = m.confirm.verb, 0
@@ -341,6 +368,10 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case key == "enter" && row.text != nil:
 				m.title, m.offset = row.title, 0
 				m.text = m.wrap(row.text)
+				m.opened(row)
+				if !m.busy {
+					m.message = ""
+				}
 			case key == "enter" && row.tab != 0:
 				m.tab = row.tab
 				cmd = m.show()

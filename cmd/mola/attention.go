@@ -22,6 +22,7 @@ type action struct {
 	key, verb string
 	ask       string // what y will do, as a question
 	tickets   bool   // changes tickets, so the board must be read again
+	judges    bool   // accepts the ticket's text, so it must be the text last read
 	run       func(context.Context) (string, error)
 	// list is what y acts on when it is too long for the question. It opens
 	// as text, and y waits until all of it has been on screen.
@@ -237,7 +238,7 @@ func (s *snapshot) work() {
 func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	label, t := eng.Project.Tickets.ApproveLabel, r.t
 	scan := eng.Store.Secrets
-	e.title = r.Ticket
+	e.title, e.ticket, e.rev = r.Ticket, p.dir+"\x00"+r.Ticket, r.eid
 	orNone := func(s string) string {
 		if strings.TrimSpace(s) == "" {
 			return "(none)"
@@ -270,7 +271,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		return msg, err
 	}
 	if state == workReview || state == workFailed {
-		e.actions = append(e.actions, action{key: "c", verb: "complete", tickets: true, ask: "Accept the work and close " + t.ID + "?" + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
+		e.actions = append(e.actions, action{key: "c", verb: "complete", tickets: true, judges: true, ask: "Accept the work and close " + t.ID + "?" + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
 			return settle(ctx, "Closed "+t.ID, withSource(ctx, func(src ticket.Source) error {
 				return ticket.Complete(ctx, src, t, r.run.ID)
 			}))
@@ -292,7 +293,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		e.actions = append(e.actions, closeFiled(eng.Project, r.run.ID, r.filed))
 	}
 	if state == workUnapproved {
-		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?", run: func(ctx context.Context) (string, error) {
+		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, judges: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?", run: func(ctx context.Context) (string, error) {
 			return "Approved " + t.ID, withSource(ctx, func(src ticket.Source) error {
 				return ticket.Approve(ctx, src, eng.Project, t)
 			})
