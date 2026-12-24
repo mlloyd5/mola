@@ -53,18 +53,11 @@ func printPrompts(ctx context.Context, st *store.Store, run string, calls []stor
 		case !saved:
 			fmt.Fprint(out, "not saved: settings.log.prompts is off, it was purged, or an older Mola made this call\n\n")
 		default:
-			fmt.Fprintf(out, "%s\n\n", displayText(st.Secrets.RedactJSON(text)))
+			fmt.Fprintf(out, "%s\n\n", strings.TrimRight(displayText(st.Secrets.RedactJSON(text)), "\n"))
 		}
 		first[c.PromptHash] = name
 	}
 	return nil
-}
-
-// displayText makes text from an event or agent safe to print. It keeps line
-// breaks, including the \r\n that issue text often has.
-func displayText(s string) string {
-	s = strings.TrimRight(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	return displayLines(strings.Split(s, "\n"))
 }
 
 func callName(c store.Invocation) string {

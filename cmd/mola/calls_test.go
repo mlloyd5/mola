@@ -78,7 +78,7 @@ func TestPrintedPromptsAreSafeText(t *testing.T) {
 	if err := cmdCalls(ctx, st, []string{"-prompts", "r"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	want := "── 1. s?[8m · a  [sha256 h]\ntitle?]0;pwned?\n    if x {\n?[2J?8mhidden [REDACTED:env DEMO_PASSWORD]\n\n"
+	want := "── 1. s?[8m · a  [sha256 h]\ntitle?]0;pwned?\n\tif x {\n?[2J?8mhidden [REDACTED:env DEMO_PASSWORD]\n\n"
 	if got := out.String(); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -117,7 +117,7 @@ func TestShowPrintsSafeText(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(os.Stdout.Name())
-	if got := string(b); err != nil || strings.Contains(got, "\x1b") || strings.Count(got, "?[2J") != 8 || !strings.Contains(got, "   one\n       two?[2J") {
+	if got := string(b); err != nil || strings.Contains(got, "\x1b") || strings.Count(got, "?[2J") != 8 || !strings.Contains(got, "   one\n   \ttwo?[2J") {
 		t.Errorf("%v\n%q", err, got)
 	}
 }
