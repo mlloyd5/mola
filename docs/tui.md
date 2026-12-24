@@ -37,7 +37,7 @@ Plain text can't show color. In the terminal the open screen's tab and the selec
 
 Local state refreshes about once a second. While Attention or Work is open, tickets are read again on each refresh, at once after a decision about a ticket, and when you press `g`. The project line says `reading…` until the first reading arrives.
 
-The selection follows its row when a refresh reorders the list. Anything too wide is cut with `…`; there is no sideways scrolling. Control characters in names and text are shown as `?`.
+The selection follows its row when a refresh reorders the list. Anything too wide is cut with `…`; there is no sideways scrolling. Control characters, and characters a terminal would show as nothing, such as zero-width spaces and tag characters, are shown as `?` in names and text.
 
 A message stays until you press `Esc`, change screens or make another decision.
 

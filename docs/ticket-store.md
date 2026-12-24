@@ -574,14 +574,19 @@ Conventions:
   related}`: `ticket` as `show` gives it without
   notes, `blockers`, `parents` and `related` as briefs `{id, title, status}`,
   and `notes` as in `show`. Lists are `[]`, never `null`.
-- Plain output shows control characters, U+2028/2029 and bidi controls
-  (U+202A-202E, U+2066-2069) as `?`, like `displayName`; multi-line fields
+- Plain output shows control characters, U+2028/2029, bidi controls
+  (U+202A-202E, U+2066-2069) and characters a terminal shows as nothing (tag
+  characters, zero-width spaces, variation selectors above U+E0100) as `?`,
+  like `displayName` and the dashboard, so text an agent would read can't hide
+  from the operator who approves it. Zero-width joiners and an emoji's own
+  variation selector stay. Multi-line fields
   keep their newlines and tabs. Titles in `list` are cut to 80 characters
   (runes, which is what `tabwriter` counts), never inside a character. The
   flag package's errors repeat the argument, so they get the same treatment.
 - `context` is bounded: the five latest notes (and, when there are more, how
   many and the command that prints them), five related tickets (the
-  title's words, any of them, by bm25, the ticket itself left out), and open
+  title's words, any of them but common ones such as "the" and "add", by bm25,
+  the ticket itself left out), and open
   `waits_for` tickets and `parent`s, five of each with a count of the rest.
   Each part has its own byte cap and truncation mark (description 1600,
   acceptance 600, each note 500, titles 200 or 80), so a long description
