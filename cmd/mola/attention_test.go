@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -595,5 +596,95 @@ func TestFailedRunsOfOneEventMarkSeparately(t *testing.T) {
 	c.space()
 	if got := c.m.markCount(); got != 2 {
 		t.Fatal("marked", got, c.text())
+	}
+}
+
+// listed asks about a list from a row, so y must wait for its last line.
+func (c *console) listed(ask string, list ...string) {
+	c.m.confirm, c.m.text = nil, nil
+	c.m.screen = snapshot{rows: []entry{{key: "x", label: "x", actions: []action{{key: "f", ask: ask, list: list}}}}}
+	c.press("f")
+}
+
+// Whatever the size of the question and the screen, y works only once every
+// line of the list has been drawn.
+func TestListIsReadToTheEndAtAnySize(t *testing.T) {
+	c := newConsole(t)
+	var list []string
+	for i := range 12 {
+		list = append(list, fmt.Sprintf("line-%02d", i))
+	}
+	long := strings.TrimSpace(strings.Repeat("a rather long question ", 7)) + "?"
+	for _, width := range []int{40, 50, 100} {
+		for height := 4; height < 24; height++ {
+			c.m.width, c.m.height = width, height
+			c.listed(long, list...)
+			seen := c.text()
+			for range 2 * len(list) {
+				if c.m.textEnd() {
+					break
+				}
+				if c.press("y") != nil || c.m.confirm == nil {
+					t.Fatalf("%dx%d: y worked early", width, height)
+				}
+				c.press("j")
+				seen += c.text()
+			}
+			if !c.m.textEnd() {
+				if strings.Contains(seen, "line-") {
+					t.Fatalf("%dx%d: the end can't be reached:\n%s", width, height, seen)
+				}
+				if height > 10 {
+					t.Fatalf("%dx%d: no list:\n%s", width, height, seen)
+				}
+				continue // no room for any of it, so no y either
+			}
+			for _, l := range list {
+				if !strings.Contains(seen, l) {
+					t.Fatalf("%dx%d: y works, but %s was never on screen:\n%s", width, height, l, c.text())
+				}
+			}
+		}
+	}
+
+	// Made narrower, the list is wrapped again and read again.
+	c.m.width, c.m.height = 100, 24
+	c.listed("Sure?", strings.Repeat("x", 80)+" the end")
+	c.update(tea.WindowSizeMsg{Width: 40, Height: 24})
+	if got := c.text(); !strings.Contains(got, "the end") {
+		t.Fatal(got)
+	}
+}
+
+// Under seven rows the key hints go first, and the row they act on stays.
+func TestTinyTerminalKeepsTheSelectedRow(t *testing.T) {
+	c := newConsole(t)
+	c.m.screen = snapshot{rows: []entry{{key: "a", label: "first", detail: "why a"}, {key: "b", label: "second", detail: "why b"}}}
+	c.press("j")
+	for height, want := range map[int][]string{5: {"second", "why b"}, 6: {"second", "why b"}, 7: {"second", "why b", "quit"}} {
+		c.m.height = height
+		got := c.text()
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("height %d lacks %q:\n%s", height, w, got)
+			}
+		}
+		if n := len(strings.Split(got, "\n")); n != height {
+			t.Errorf("height %d drew %d lines", height, n)
+		}
+	}
+}
+
+// A long message wraps, so the end of it, often a log's path, can be read.
+func TestLongMessageWraps(t *testing.T) {
+	c := newConsole(t)
+	c.m.width = 60
+	c.m.message = strings.Repeat("reason ", 14) + "· log .mola/logs/x.log"
+	if got := c.text(); !strings.Contains(got, ".mola/logs/x.log") || len(strings.Split(got, "\n")) != 24 {
+		t.Fatal(got)
+	}
+	c.m.message = strings.Repeat("reason ", 90)
+	if got := c.text(); strings.Count(got, "reason") > 3*9 || !strings.Contains(got, "…") {
+		t.Fatal(got)
 	}
 }
