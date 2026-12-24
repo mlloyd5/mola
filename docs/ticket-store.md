@@ -658,6 +658,12 @@ it, and there is no setting to go back to.
      every level below, and copied links would do none of that. Hold such a
      child (remove the approval label, or `link <child> -blocked-by <x>`)
      before step 6;
+   - a direct child of a ticket deferred to a future date was held back by
+     Beads until that date and isn't natively. Remove its approval label or
+     run `mola ticket defer <child> -until <date>` before step 6;
+   - a `waits-for` ticket waits until its target closes. Beads released it
+     once the target's children closed, so one whose target has no open
+     children was ready there and is `waiting` here;
    - a ticket whose only blocker was a dropped link no longer waits.
 5. Replace the flows' `bd` calls with `mola ticket claim` and `note`.
 6. Start `serve`. Event IDs change form, so deliveries queued under Beads are
@@ -861,8 +867,12 @@ Agreed with the owner on 2026-12-18:
   `-default-type task` is given.
   - Amended in the phase 6 review: `conditional-blocks` becomes `waits_for`,
     not `related`. Beads holds such a ticket back until the other closes, so
-    `related` would let it run where Beads didn't; it is the one other kind
-    for which the mapping changes what runs.
+    `related` would let it run where Beads didn't.
+  - Amended before the store's first release: so does `waits-for`. `bd ready`
+    leaves such a ticket out while its target has open children (checked on
+    1.4.0). A `waits_for` link releases it when the target itself closes,
+    which is later but never early. `bd` accepts a `waits-for` that closes a
+    cycle with `blocks`; the import refuses it, naming the cycle.
 - The default ID prefix is `t`.
 - The new package is `internal/ticketdb`, not `internal/tickets`.
 - No limit on how many tickets a run files. New tickets can't start work

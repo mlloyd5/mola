@@ -184,6 +184,8 @@ func TestFromBeadsHoldsBack(t *testing.T) {
 		`{"id":"demo-b7","title":"Parked with Bob","status":"blocked","assignee":"bob",`+base+`}`,
 		`{"id":"demo-b8","title":"Links the wisp too","status":"open",`+base+`,"dependencies":[
 			{"issue_id":"demo-b8","depends_on_id":"demo-wisp-1","type":"related"}]}`,
+		`{"id":"demo-b9","title":"After the epic's children","status":"open","labels":["approved"],`+base+`,"dependencies":[
+			{"issue_id":"demo-b9","depends_on_id":"demo-a1","type":"waits-for"}]}`,
 	)
 	recs, sum, err := FromBeads(options(), data, "task")
 	if err != nil {
@@ -214,6 +216,11 @@ func TestFromBeadsHoldsBack(t *testing.T) {
 	if b4 := get("demo-b4"); !slices.Equal(b4.Links, []Link{{WaitsFor, "demo-a1"}}) {
 		t.Errorf("b4: %+v", b4)
 	}
+	// waits-for holds a ticket back in Beads while its target has open
+	// children; natively, until the target closes.
+	if b9 := get("demo-b9"); !slices.Equal(b9.Links, []Link{{WaitsFor, "demo-a1"}}) {
+		t.Errorf("b9: %+v", b9)
+	}
 	if want := map[[2]string]int{{"blocks", "external:other:cap"}: 1, {"related", "demo-wisp-1"}: 2}; !maps.Equal(sum.LinksDropped, want) {
 		t.Errorf("dropped: %v", sum.LinksDropped)
 	}
@@ -236,7 +243,7 @@ func TestFromBeadsHoldsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range ready {
-		if r.ID == "demo-b3" || r.ID == "demo-b4" {
+		if r.ID == "demo-b3" || r.ID == "demo-b4" || r.ID == "demo-b9" {
 			t.Errorf("%s is ready", r.ID)
 		}
 	}
