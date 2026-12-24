@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS ticket_links(
 CREATE INDEX IF NOT EXISTS ticket_links_other ON ticket_links(other_id, kind);
 -- A run's claimed ticket, looked up when it files one.
 CREATE INDEX IF NOT EXISTS tickets_claimed ON tickets(assignee) WHERE status = 'in_progress';
+-- What a run filed, looked up on each dashboard refresh.
+CREATE INDEX IF NOT EXISTS tickets_filed ON tickets(created_by);
 
 CREATE TABLE IF NOT EXISTS ticket_events(
   seq       INTEGER PRIMARY KEY,

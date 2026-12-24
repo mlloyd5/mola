@@ -517,11 +517,9 @@ func (s *Store) Import(ctx context.Context, recs []Record) error {
 		return busy(err)
 	}
 	defer tx.Rollback()
-	var has bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets)`).Scan(&has); err != nil {
+	if has, err := notEmpty(ctx, tx); err != nil {
 		return err
-	}
-	if has {
+	} else if has {
 		return ErrNotEmpty
 	}
 	for _, r := range recs {

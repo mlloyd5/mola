@@ -154,6 +154,8 @@ CREATE TABLE IF NOT EXISTS ticket_links(
 CREATE INDEX IF NOT EXISTS ticket_links_other ON ticket_links(other_id, kind);
 -- A run's claimed ticket, looked up when it files one.
 CREATE INDEX IF NOT EXISTS tickets_claimed ON tickets(assignee) WHERE status = 'in_progress';
+-- What a run filed, looked up on each dashboard refresh.
+CREATE INDEX IF NOT EXISTS tickets_filed ON tickets(created_by);
 
 -- Append-only history and memory. Every change writes one row in the same
 -- transaction as the change. Notes are events of kind 'note'.
@@ -225,7 +227,8 @@ Details the SQL leaves open:
   complete is one `close` event with the note "Operator accepted Mola run
   <id>". Every note gets a `ticket_search` row with field `note`.
 - **Search rows.** An edit deletes and re-inserts the rows of the fields it
-  changed. Note rows are only added.
+  changed. A field that had no text has no row, so nothing is deleted: the
+  delete scans the whole table. Note rows are only added.
 
 ## Write rules
 
@@ -245,9 +248,11 @@ type Actor struct{ Run string }
 ```
 
 In order: scan `text` (every new title, description, acceptance, note and
-label) and the actor's run ID before taking the lock; begin; `UPDATE tickets SET revision =
-revision + 1, updated_at = ? WHERE id = ? AND <guard> RETURNING ...`; run
-`fn`; insert the event; refresh search; commit. The guard is part of the
+label) and the actor's run ID before taking the lock, refusing likely secrets
+and invalid UTF-8; begin; `UPDATE tickets SET revision =
+revision + 1, updated_at = max(?, updated_at) WHERE id = ? AND <guard>
+RETURNING ...` (`updated_at` never goes back, even if the clock does, since
+import refuses a ticket updated before it was created); run `fn`; insert the event; refresh search; commit. The guard is part of the
 `UPDATE` itself, so two processes can't both pass it. No row back means
 `ticket.ErrChanged` if the ID exists and "no ticket <id>" otherwise. Creating
 a ticket is the same steps around an `INSERT`. `fn` changes the ticket in
@@ -273,7 +278,7 @@ Claiming is the important case:
 
 ```sql
 UPDATE tickets
-SET assignee = :owner, status = 'in_progress', revision = revision + 1, updated_at = :now
+SET assignee = :owner, status = 'in_progress', revision = revision + 1, updated_at = max(:now, updated_at)
 WHERE id = :id AND revision = :rev
   AND id IN (SELECT id FROM ready_tickets);
 ```
