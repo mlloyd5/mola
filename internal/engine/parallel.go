@@ -28,7 +28,7 @@ type BranchInfo struct {
 	Agent         string
 	Workdir       string
 	Branch        string // git branch name when worktree: true, else ""
-	repos         map[string]string
+	repos         map[string]any
 }
 
 // BranchResult records one branch of a parallel step. It is visible as
@@ -46,7 +46,7 @@ type BranchResult struct {
 	Patch       string   `json:"patch,omitempty"`
 	PatchSHA256 string   `json:"patch_sha256,omitempty"`
 	// Repos are the branch's own worktree paths of writable repos.
-	Repos      map[string]string `json:"repos,omitempty"`
+	Repos      map[string]any `json:"repos,omitempty"`
 	promptHash string
 	checkout   *workspace.Checkout
 	extra      []repoCheckout
@@ -263,7 +263,7 @@ func (e *Engine) branchRepos(ctx context.Context, batch *workspace.Batch, main *
 	for _, repo := range pa.Repos {
 		if paths[repo] != c.Repos[repo] {
 			if r.Repos == nil {
-				r.Repos = map[string]string{}
+				r.Repos = map[string]any{}
 			}
 			r.Repos[repo] = paths[repo]
 		}

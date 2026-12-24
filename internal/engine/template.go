@@ -57,6 +57,9 @@ func render(name, src string, data *Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := checkRepoRefs(t.Root, true, data.Repos); err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
 	var b bytes.Buffer
 	if err := t.Execute(&b, data); err != nil {
 		return "", err

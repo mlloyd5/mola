@@ -167,7 +167,7 @@ steps:
       repos: [lib, sdk]                    # writable ones get a worktree per branch
 ```
 
-- `.Repos.<name>` and `MOLA_REPO_<NAME>` hold every declared repo's path in all templates, scripts and agents. Paths are fixed in `mola.yaml`, not templates.
+- `.Repos.<name>` and `MOLA_REPO_<NAME>` hold every declared repo's path in all templates, scripts and agents. Paths are fixed in `mola.yaml`, not templates. A template that names an undeclared repo fails the step.
 - An agent gets access to the repos attached to it and to its step. Claude Code and Codex receive one `--add-dir` per repo; a custom harness can use `{{ .Dirs }}` in its command. Pi and OpenCode have no such flag, so they see the paths only through the prompt and environment. A missing directory fails the call.
 - In a parallel step with `worktree: true`, each branch gets its own worktree of every **writable** repo in `parallel.repos`, created from one commit pinned per repo and named `<branch worktree>.<repo>` with branch `mola/<run>/<step>-<i>.<repo>`. In that branch `.Repos.<name>` and `MOLA_REPO_<NAME>` point at the branch's copy. A repo inside the same Git repository as the main workdir uses the branch's main worktree instead. Later steps can use `.Steps.<id>.WinnerRepos.<name>` and each branch's `.Repos`.
 - `mola experiments` and run candidates list these worktrees under `repos`. Losing branches are retired, and `mola cleanup` removes them, only when the main worktree and every repo worktree are clean and unchanged. Otherwise all of them are kept together.

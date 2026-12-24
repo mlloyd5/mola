@@ -64,7 +64,7 @@ type StepState struct {
 	// vote field.
 	Agreement   float64
 	Votes       map[string]Vote
-	WinnerRepos map[string]string // the winner's paths for every repo
+	WinnerRepos map[string]any // the winner's paths for every repo
 }
 
 // String makes {{.Steps.foo}} print the output.
@@ -83,7 +83,9 @@ type Context struct {
 	Iteration int // steps executed so far in this run
 	// Repos maps each repo in mola.yaml to its path. Inside a parallel branch
 	// a writable repo it isolates points at that branch's worktree.
-	Repos map[string]string
+	// The values are strings, but a map[string]string would render a missing
+	// one as "", and an empty workdir means the project directory.
+	Repos map[string]any
 	Cost  float64
 	// Hill-climbing state (from score steps).
 	Scores  []float64
