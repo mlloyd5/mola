@@ -126,7 +126,7 @@ func TestFromBeadsApprovesForTheRoute(t *testing.T) {
 }
 
 // A run that picks its own ticket can't take one whose approval was for
-// another flow, and a council run can't take the ticket it is judging.
+// another flow, or that the council hasn't judged.
 func TestClaimNeedsApprovalForTheRoute(t *testing.T) {
 	ctx := t.Context()
 	s := openRouted(t)

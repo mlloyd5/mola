@@ -145,6 +145,7 @@ func (c *ticketCmd) options() ticketdb.Options {
 	o := ticketdb.OptionsFor(c.p)
 	o.Secrets = c.secrets
 	o.Decide = ticketdb.Decider(c.p, councilVerdicts(c.p))
+	o.Council = councilRuns(c.p)
 	return o
 }
 

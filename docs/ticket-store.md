@@ -311,7 +311,7 @@ never edits a ticket, and an edit that sends the ticket back restores the
 approval the operator gave. Labelling it again records the new flow, which
 is a new event and a new revision even though the label was there. `claim`
 makes the same check inside its transaction, and refuses a ticket that still
-waits for the council, so a council run can't take the ticket it is judging.
+waits for the council.
 Tickets approved before the flow was recorded need approving once more.
 
 Status only changes through these commands:
@@ -373,6 +373,12 @@ A run may only:
   (the one in progress and assigned to it), if it has one;
 - add `waits_for`, `related` or `discovered_from` links whose `ticket_id` is its
   claimed ticket or a ticket it created.
+
+A run of the flow that `tickets.council` names may do none of this, whatever
+state the ticket it judges is in. The council is run on every new ticket that
+needs it, so one that filed tickets could go on without end, and one that
+claimed its ticket would keep it from the flow it goes to. The CLI finds the
+run's flow in `mola.db`, not in the environment.
 
 Everything else is refused for a run: editing fields or labels, approving,
 closing, reopening, deferring, unlinking, and any write to another ticket. So

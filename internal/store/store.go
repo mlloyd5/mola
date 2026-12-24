@@ -344,6 +344,15 @@ func (s *Store) ListRuns(ctx context.Context, flow string, limit int) ([]Run, er
 	return out, rows.Err()
 }
 
+// RunFlow is the flow of the run with this full id, or "" if there is none.
+func (s *Store) RunFlow(ctx context.Context, id string) (flow string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT flow FROM runs WHERE id = ?`, id).Scan(&flow)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return flow, err
+}
+
 // LookupRun resolves a full id or unique prefix without loading step outputs.
 func (s *Store) LookupRun(ctx context.Context, id string) (*Run, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, flow, event_id, event, status, error, cost_usd, steps, started_at, finished_at

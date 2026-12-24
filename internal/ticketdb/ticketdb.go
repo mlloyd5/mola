@@ -198,6 +198,9 @@ type Options struct {
 	// flow it is for and a claim can tell that it no longer holds. nil: no
 	// ticket has a route.
 	Decide func(context.Context, ticket.Ticket) (ticket.Decision, error)
+	// Council reports whether run belongs to the council's flow, which only
+	// votes: it may claim and create nothing. nil: no run does.
+	Council func(ctx context.Context, run string) (bool, error)
 }
 
 // Store is a tickets.db. It is safe for concurrent use.
@@ -207,6 +210,7 @@ type Store struct {
 	approveLabel string
 	secrets      *secret.Scanner
 	decide       func(context.Context, ticket.Ticket) (ticket.Decision, error)
+	council      func(ctx context.Context, run string) (bool, error)
 }
 
 // ErrBusy reports that another writer held the lock for the whole busy
@@ -271,7 +275,10 @@ func settings(o Options) (*Store, error) {
 			return ticket.Decision{State: ticket.Unrouted}, nil
 		}
 	}
-	return &Store{prefix: o.Prefix, approveLabel: o.ApproveLabel, secrets: o.Secrets, decide: o.Decide}, nil
+	if o.Council == nil {
+		o.Council = func(context.Context, string) (bool, error) { return false, nil }
+	}
+	return &Store{prefix: o.Prefix, approveLabel: o.ApproveLabel, secrets: o.Secrets, decide: o.Decide, council: o.Council}, nil
 }
 
 // createFile makes the file before SQLite does, which would make it 0666

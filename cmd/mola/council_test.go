@@ -92,6 +92,77 @@ func TestTriageCommand(t *testing.T) {
 	refused("usage", "triage", "-force")
 }
 
+// A council reads tickets nobody approved. One that is talked into filing a
+// ticket would be run on that one too, without end, and one that claims the
+// ticket it judges takes it from the flow that should run it.
+func TestCouncilRunsChangeNoTickets(t *testing.T) {
+	dir, _ := councilDir(t)
+	t.Setenv("MOLA_TEST_MAIN", "1")
+	script := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "vote.sh"), []byte("cat >/dev/null\n"+body+"\ncat answer\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	triage := func(args ...string) {
+		t.Helper()
+		if out, err := mola(t, "", append([]string{"-C", dir, "triage"}, args...)...); err != nil {
+			t.Fatal(out, err)
+		}
+	}
+	refused := func(what string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, "log"))
+		if err != nil || strings.Count(string(b), "the council can't "+what) != 3 {
+			t.Fatalf("want three refusals to %s: %s, %v", what, b, err)
+		}
+		if err := os.Remove(filepath.Join(dir, "log")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// MOLA_FLOW is only what the environment says; the run's record decides.
+	script(`MOLA_FLOW=fix "$MOLA_BIN" ticket new copy 2>>log`)
+	id := ok(t, dir, "", "new", "a", "-type", "bug")
+	triage()
+	refused("file tickets")
+	if l := decode[[]jsonTicket](t, ok(t, dir, "", "list", "-json")); len(l) != 1 {
+		t.Fatal(l)
+	}
+	ok(t, dir, "", "label", id, "approved")
+
+	claim := func() {
+		t.Helper()
+		script(`"$MOLA_BIN" ticket claim ` + id + ` -rev ` + show(t, dir, id).Revision + ` 2>>log`)
+	}
+	// Judged and approved already, so its state doesn't stop a claim.
+	claim()
+	triage("-force", id)
+	refused("claim tickets")
+	// An earlier rule routes it without the council.
+	yaml := strings.Replace(councilYAML, "routes:\n", "routes:\n  - {match: {type: bug}, flow: fix}\n", 1)
+	if err := os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok(t, dir, "", "edit", id, "-title", "b") // not judged yet
+	claim()
+	triage(id)
+	refused("claim tickets")
+	if got := show(t, dir, id); got.Status != "open" || got.Assignee != "" {
+		t.Fatalf("%+v", got)
+	}
+	// The flow it goes to still can.
+	flow := "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 3}\nsteps:\n  s: {shell: '\"$MOLA_BIN\" ticket claim'}\n"
+	if err := os.WriteFile(filepath.Join(dir, "flows/fix.yaml"), []byte(flow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mola(t, "", "-C", dir, "poll", "fix"); err != nil {
+		t.Fatal(err)
+	}
+	if got := show(t, dir, id); got.Status != "in_progress" {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestDashboardShowsTheCouncil(t *testing.T) {
 	dir, answer := councilDir(t)
 	id := ok(t, dir, "", "new", "Judge me")
