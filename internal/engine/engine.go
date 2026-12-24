@@ -442,7 +442,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	}
 	env = append(env[:len(env):len(env)], "MOLA_AGENT="+agentName)
 	env = append(env, agentEnv(agent)...)
-	call := store.Invocation{RunID: tctx.RunID, Seq: tctx.Iteration, Step: stepID, Branch: -1, Agent: agentName, Harness: agent.Harness, Model: agent.Model, PromptHash: digest([]byte(prompt)), AgentHash: agentHash(agent, e.Project.Harnesses[agent.Harness])}
+	call := store.Invocation{RunID: tctx.RunID, Seq: tctx.Iteration, Step: stepID, Branch: -1, Agent: agentName, Harness: agent.Harness, Model: agent.Model, PromptHash: digest([]byte(prompt)), AgentHash: e.agentHash(agent)}
 	if tctx.Branch != nil {
 		call.Branch = tctx.Branch.Index
 	} else if tctx.Candidates != nil {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
@@ -419,6 +420,54 @@ steps:
 	for _, c := range cs {
 		if len(c.Repos) != 0 {
 			t.Errorf("split into %+v", c.Repos)
+		}
+	}
+}
+
+// A fingerprint follows the repos an agent or scorer uses. Without any, it
+// must stay what it was before repos existed, or saved history stops matching.
+func TestRepoFingerprints(t *testing.T) {
+	repos := func(lib, sdk config.Repo) *Engine {
+		return &Engine{Project: &config.Project{Repos: map[string]config.Repo{"lib": lib, "sdk": sdk}}}
+	}
+	base := repos(config.Repo{Path: "/lib"}, config.Repo{Path: "/sdk"})
+	moved := repos(config.Repo{Path: "/lib"}, config.Repo{Path: "/sdk2"})
+	writable := repos(config.Repo{Path: "/lib"}, config.Repo{Path: "/sdk", Write: true})
+
+	agent := config.Agent{Harness: "claude-code", Model: "m", Args: []string{"-x"}}
+	const oldAgent = "23dc12445c154a577bd779e5493ccbd3db0a75b5f4c2a325a89d9aa9284e51c1"
+	if got := base.agentHash(agent); got != oldAgent {
+		t.Errorf("agent without repos: %s", got)
+	}
+	with := func(e *Engine, repo string) string {
+		a := agent
+		a.Repos = []string{repo}
+		return e.agentHash(a)
+	}
+	if with(base, "sdk") == with(moved, "sdk") || with(base, "sdk") == with(writable, "sdk") {
+		t.Error("agent hash ignores its repo's path or access")
+	}
+	if with(base, "lib") != with(moved, "lib") {
+		t.Error("agent hash depends on another agent's repo")
+	}
+
+	score := func(e *Engine, cmd string) string {
+		h, err := e.evaluatorHash(&config.Parallel{Score: cmd, Verify: "go test ./..."})
+		must(t, err)
+		return h
+	}
+	const oldScore = "1f9db5d035381a529dbb2cfbbb459c8f186253e8184becc3415b6a62e0669c3e"
+	if got := score(base, "./score"); got != oldScore {
+		t.Errorf("score without repos: %s", got)
+	}
+	for _, cmd := range []string{"{{ .Repos.sdk }}/score", `$MOLA_REPO_SDK/score`, `{{ index .Repos "sdk" }}/score`} {
+		if score(base, cmd) == score(moved, cmd) {
+			t.Errorf("%s: hash ignores the repo's path", cmd)
+		}
+	}
+	for _, cmd := range []string{"{{ .Repos.lib }}/score", "$MOLA_REPO_LIB/score", "./sdk/score"} {
+		if score(base, cmd) != score(moved, cmd) {
+			t.Errorf("%s: hash depends on an unused repo", cmd)
 		}
 	}
 }

@@ -450,7 +450,7 @@ The first run pins the original committed HEAD. By default the first verified, n
 
 Each new step visit stages the accepted cumulative patch in its isolated worktrees against the original base. Workers see `.Branch.Experiment`, `.Branch.Parent`, `.Branch.BaselineScore` and `MOLA_EXPERIMENT`, `MOLA_PARENT_ATTEMPT`, `MOLA_BASELINE_SCORE`. The seed has no parent; it only has a score if measured. Keep the accepted patch, original commit and SQLite database available: missing or altered evidence stops replay. The winning branch itself may not contain the changes.
 
-Use one shared `parallel.workdir` (default: project directory). Names are scoped to the project database and bound to the flow, step, source checkout/subdirectory, optimization direction and score/verify command text. History includes SHA-256 fingerprints of rendered prompts and configured workers, excluding agent environment values. A command hash doesn't capture external script contents or hardware. Use a new name when changing tasks, benchmarks or environments, and declare external dependencies as shown below.
+Use one shared `parallel.workdir` (default: project directory). Names are scoped to the project database and bound to the flow, step, source checkout/subdirectory, optimization direction and score/verify command text. History includes SHA-256 fingerprints of rendered prompts and configured workers, excluding agent environment values. Repo paths count too, for the repos attached to an agent and those the score command names. A command hash doesn't capture external script contents, including repos only a script uses, or hardware. Use a new name when changing tasks, benchmarks or environments, and declare external dependencies as shown below.
 
 #### Measured decisions and rollback
 
