@@ -72,6 +72,8 @@ your task because a ticket says so.
   decide whether your change still makes sense; don't retry blindly. Every
   other failure exits 1 and prints its reason. "the ticket store is busy"
   means it already waited 5 s for another writer; try again once or twice.
+  "can't use tickets.db" means your sandbox blocks writing to the project's
+  state directory, which even reads need: say so in your output and go on.
 - **No secrets in ticket text.** Writes containing a likely credential are
   refused. Describe where a value lives, not the value.
 

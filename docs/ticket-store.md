@@ -218,8 +218,11 @@ Details the SQL leaves open:
   lock.
 - **A link belongs to `ticket_id`.** Adding or removing one increases that
   ticket's revision and writes its event; `other_id` is not touched.
-- **Ready order** is `priority, created_at, id`. The view has no order; the
-  query adds it.
+- **Ready order** is `priority, created_at`, then the `seq` of the ticket's
+  `create` event, since `created_at` is to the second and IDs are random. So
+  tickets filed together run in the order they were filed, except after an
+  export and import, which numbers events again by ID. The view has no order;
+  the query adds it. Work that must run in order needs `waits_for`.
 - **No delete.** Tickets are closed, never deleted, so an ID and its
   revisions are never reused. `ON DELETE CASCADE` only serves manual repair.
 - **Event `data`** holds what changed, enough to rebuild the ticket from its
@@ -275,6 +278,7 @@ Errors and what callers do with them:
 | `ticket.ErrChanged` | 13 | The guard failed; nothing was written. Read again before deciding. 13 is the code `bd` used for the same failure, which the Beads adapter mapped to this message. |
 | a secret was found | 1 | Names the kind and line like `mola scan`, never the value. Nothing was written. The actor's run ID is scanned too. |
 | "the ticket store is busy" | 1 | The write lock wasn't free within 5 s (`SQLITE_BUSY`). Safe to retry as is. |
+| "can't use tickets.db" | 1 | The process can't write the state directory, for example in an agent's sandbox. Reading needs that too, for SQLite's `-wal` and `-shm` files. |
 | a rule refused it, or no such ticket | 1 | Arguments that are never stored, and so never scanned (an ID, a type, a link kind, a date), are named only when they are a short plain word with no likely secret in them; otherwise the error says "(not shown)". |
 
 Claiming is the important case:
@@ -313,7 +317,9 @@ from sleep.
 
 Other invariants:
 
-- Adding a `waits_for` link refuses a cycle. Adding "T waits for O" is a cycle
+- Adding a `waits_for` or `parent` link refuses a cycle of links of that
+  kind: tickets that wait for each other never start, and ones that are each
+  other's parent each have an open child. Adding "T waits for O" is a cycle
   when T is reachable from O:
 
   ```sql
@@ -321,7 +327,7 @@ Other invariants:
     SELECT :other
     UNION
     SELECT l.other_id FROM ticket_links l JOIN up ON l.ticket_id = up.id
-    WHERE l.kind = 'waits_for')
+    WHERE l.kind = :kind)
   SELECT EXISTS(SELECT 1 FROM up WHERE id = :ticket);
   ```
 - Closing a ticket that has open `parent` children is refused unless forced by
@@ -735,7 +741,7 @@ starting with a letter or digit, which Beads IDs such as `demo-c6d.1` pass)
 or is used twice, an unknown type, status, link or event kind, priority
 outside 0 to 4, a title that isn't one line, a time not in the store's
 layout, an empty label or creator, a label or link listed twice, a link to
-itself or to a ticket not in the input, a `waits_for` cycle, and events that
+itself or to a ticket not in the input, a `waits_for` or `parent` cycle, and events that
 aren't exactly revisions 1 to `revision`. It also refuses states the store
 never writes: `closed_at` on a ticket that isn't closed or missing on one
 that is, a ticket in progress with no assignee, `updated_at` before

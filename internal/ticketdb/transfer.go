@@ -183,8 +183,10 @@ func (s *Store) check(recs []Record) error {
 	if len(errs) > 0 {
 		return Refused(errs)
 	}
-	if r, id := waitCycle(recs); r != nil {
-		return s.at(r, fmt.Errorf("its waits_for links form a cycle through %s", id))
+	for _, kind := range []string{WaitsFor, Parent} {
+		if r, id := linkCycle(recs, kind); r != nil {
+			return s.at(r, fmt.Errorf("its %s links form a cycle through %s", kind, id))
+		}
 	}
 	return nil
 }
@@ -459,15 +461,15 @@ func texts(v any) []string {
 	return nil
 }
 
-// waitCycle returns a record on a cycle of waits_for links and the ID where
+// linkCycle returns a record on a cycle of links of one kind and the ID where
 // the cycle closes, or nil.
-func waitCycle(recs []Record) (*Record, string) {
+func linkCycle(recs []Record, kind string) (*Record, string) {
 	next := map[string][]string{}
 	byID := map[string]*Record{}
 	for i := range recs {
 		byID[recs[i].ID] = &recs[i]
 		for _, l := range recs[i].Links {
-			if l.Kind == WaitsFor {
+			if l.Kind == kind {
 				next[recs[i].ID] = append(next[recs[i].ID], l.Other)
 			}
 		}
@@ -514,7 +516,7 @@ func (s *Store) Import(ctx context.Context, recs []Record) error {
 	slices.SortFunc(recs, func(a, b Record) int { return cmp.Compare(a.ID, b.ID) })
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return busy(err)
+		return dbError(err)
 	}
 	defer tx.Rollback()
 	if has, err := notEmpty(ctx, tx); err != nil {
@@ -529,7 +531,7 @@ func (s *Store) Import(ctx context.Context, recs []Record) error {
 			r.ID, r.Title, r.Description, r.Acceptance, r.Type, r.Priority, r.Status, r.Assignee,
 			r.DeferUntil, r.Revision, r.CreatedBy, r.CreatedAt, r.UpdatedAt, r.ClosedAt)
 		if err != nil {
-			return err
+			return dbError(err)
 		}
 	}
 	// Links need both tickets.

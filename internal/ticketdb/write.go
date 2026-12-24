@@ -35,7 +35,7 @@ func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Ticket{}, busy(err)
+		return Ticket{}, dbError(err)
 	}
 	defer tx.Rollback()
 	t, err := s.changeIn(ctx, tx, id, g, by, kind, fn)
@@ -64,7 +64,7 @@ func (s *Store) changeIn(ctx context.Context, tx *sql.Tx, id string, g ticket.Gu
 		return Ticket{}, s.missing(ctx, tx, id)
 	}
 	if err != nil {
-		return Ticket{}, err
+		return Ticket{}, dbError(err)
 	}
 	before, err := s.get(ctx, tx, id)
 	if err != nil {
@@ -251,7 +251,7 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, t Ticket, by Actor) (Tic
 			created_by, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
 			id, t.Title, t.Description, t.Acceptance, t.Type, t.Priority, t.CreatedBy, t.CreatedAt, t.UpdatedAt)
 		if err != nil {
-			return Ticket{}, err
+			return Ticket{}, dbError(err)
 		}
 		if n, err := res.RowsAffected(); err != nil {
 			return Ticket{}, err

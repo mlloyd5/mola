@@ -129,7 +129,7 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Ticket{}, busy(err)
+		return Ticket{}, dbError(err)
 	}
 	defer tx.Rollback()
 	if by.Run != "" && !slices.ContainsFunc(t.Links, func(l Link) bool { return l.Kind == DiscoveredFrom }) {
@@ -414,7 +414,7 @@ func (s *Store) checkLinkKind(by Actor, kind string) error {
 
 // Link adds (id, other, kind). The link belongs to id: only id's revision
 // moves. A run may link only from its claimed ticket or one it created. A
-// waits_for link that would close a cycle is refused.
+// waits_for or parent link that would close a cycle is refused.
 func (s *Store) Link(ctx context.Context, by Actor, id, kind, other string, g ticket.Guard) (Ticket, error) {
 	if err := s.checkLinkKind(by, kind); err != nil {
 		return Ticket{}, err
@@ -438,8 +438,8 @@ func (s *Store) link(ctx context.Context, by Actor, id, kind, other string) upda
 		if slices.Contains(t.Links, l) {
 			return nil, errNoop
 		}
-		if kind == WaitsFor {
-			if err := noCycle(ctx, tx, id, other); err != nil {
+		if kind == WaitsFor || kind == Parent {
+			if err := noCycle(ctx, tx, id, kind, other); err != nil {
 				return nil, err
 			}
 		}
@@ -448,18 +448,22 @@ func (s *Store) link(ctx context.Context, by Actor, id, kind, other string) upda
 	}
 }
 
-// noCycle refuses "id waits for other" when id is already reachable from
-// other through waits_for links.
-func noCycle(ctx context.Context, tx *sql.Tx, id, other string) error {
+// noCycle refuses a link from id to other when id is already reachable from
+// other through links of that kind. Tickets that wait for each other can never
+// start, and ones that are each other's parent can only be closed by force.
+func noCycle(ctx context.Context, tx *sql.Tx, id, kind, other string) error {
 	var cycle bool
 	err := tx.QueryRowContext(ctx, `WITH RECURSIVE up(id) AS (
 		SELECT ?
 		UNION
 		SELECT l.other_id FROM ticket_links l JOIN up ON l.ticket_id = up.id
-		WHERE l.kind = 'waits_for')
-		SELECT EXISTS(SELECT 1 FROM up WHERE id = ?)`, other, id).Scan(&cycle)
+		WHERE l.kind = ?)
+		SELECT EXISTS(SELECT 1 FROM up WHERE id = ?)`, other, kind, id).Scan(&cycle)
 	if err != nil {
 		return err
+	}
+	if cycle && kind == Parent {
+		return fmt.Errorf("%s is already part of %s, so %s can't be part of it", other, id, id)
 	}
 	if cycle {
 		return fmt.Errorf("%s already waits for %s, so %s can't wait for it", other, id, id)

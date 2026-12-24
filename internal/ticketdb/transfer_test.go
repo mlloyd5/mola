@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -144,6 +145,8 @@ func TestExportRoundTrip(t *testing.T) {
 		for _, r := range ready {
 			out = append(out, r.ID)
 		}
+		// An export doesn't keep the order of tickets filed in one second.
+		slices.Sort(out)
 		return strings.Join(out, " ")
 	}
 	if a, b := readyIDs(s), readyIDs(restored); a != b || strings.Count(a, " ") != 1 {
@@ -347,6 +350,23 @@ func TestImportRefusesCycle(t *testing.T) {
 		m["links"] = []any{map[string]any{"kind": "waits_for", "other": c.ID}}
 	})
 	if _, err := ReadExport(options(), bytes.NewReader(cyc)); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatal(err)
+	}
+	// b is part of a; a being part of b would keep both open for good. Each
+	// kind is judged alone, so parent and waits_for may cross.
+	kids := replaceLine(t, data, b.ID, func(m map[string]any) {
+		m["links"] = []any{map[string]any{"kind": "parent", "other": a.ID}}
+	})
+	loop := replaceLine(t, kids, a.ID, func(m map[string]any) {
+		m["links"] = []any{map[string]any{"kind": "parent", "other": b.ID}}
+	})
+	if _, err := ReadExport(options(), bytes.NewReader(loop)); err == nil || !strings.Contains(err.Error(), "parent links form a cycle") {
+		t.Fatal(err)
+	}
+	cross := replaceLine(t, kids, a.ID, func(m map[string]any) {
+		m["links"] = []any{map[string]any{"kind": "waits_for", "other": b.ID}}
+	})
+	if _, err := ReadExport(options(), bytes.NewReader(cross)); err != nil {
 		t.Fatal(err)
 	}
 	// Other kinds may go round.
