@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/harness"
 	"github.com/mlloyd5/mola/internal/proc"
 	"github.com/mlloyd5/mola/internal/store"
@@ -26,7 +27,6 @@ func onlyCall(t *testing.T, e *Engine, run string) store.Invocation {
 }
 
 func TestCallOutcome(t *testing.T) {
-	errStopped := errors.New("stopped by operator")
 	stopped, cancel := context.WithCancelCause(t.Context())
 	cancel(errStopped)
 	signalled, cancelAll := context.WithCancel(t.Context())
@@ -78,6 +78,42 @@ exit 1
 }
 
 const slowAgent = "agents: {a: {harness: slow}}\nharnesses: {slow: {command: [sleep, '30']}}\n"
+
+func TestOperatorStop(t *testing.T) {
+	old := heartbeat
+	heartbeat = 50 * time.Millisecond
+	t.Cleanup(func() { heartbeat = old })
+	e, fl := setupProject(t, slowAgent, "steps:\n x: {agent: a, prompt: hi, next: y}\n y: {shell: 'echo no'}\n")
+	ctx := t.Context()
+	must(t, e.Store.Enqueue(ctx, "f", "", "1", []event.Event{{ID: "ev"}}))
+	claim, err := e.Store.Claim(ctx, "f")
+	must(t, err)
+	asked := make(chan error, 1)
+	go func() {
+		// There is nothing to stop until the first step starts.
+		for range 500 {
+			if active, err := e.Store.Active(ctx); err == nil && len(active) == 1 && active[0].Step == "x" {
+				asked <- e.Store.RequestStop(ctx, active[0].RunID)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		asked <- errors.New("the run never started")
+	}()
+	r, err := e.RunClaim(ctx, fl, claim)
+	must(t, err)
+	must(t, <-asked)
+	if r.Status != store.StatusFailed || r.Error != "stopped by operator" || r.Steps != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if c := onlyCall(t, e, r.ID); c.Outcome != "cancelled" || c.Detail != "stopped by operator" {
+		t.Fatalf("%+v", c)
+	}
+	// Its effects are unknown, so the delivery waits for the operator.
+	if d, err := e.Store.Delivery(ctx, "f", "ev"); err != nil || d.State != "review" {
+		t.Fatalf("%+v %v", d, err)
+	}
+}
 
 func TestTimeoutAndMaxDurationAreToldApart(t *testing.T) {
 	e, fl := setupProject(t, slowAgent, "steps:\n x: {agent: a, prompt: hi, timeout: 300ms}\n")

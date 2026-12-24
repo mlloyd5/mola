@@ -110,6 +110,37 @@ func openT(t *testing.T) (*Store, string) {
 	return s, path
 }
 
+func TestStopRequestSurvivesTheNextStep(t *testing.T) {
+	ctx := t.Context()
+	s, _ := openT(t)
+	beat := func(want bool) {
+		t.Helper()
+		if stop, err := s.Heartbeat(ctx, "r"); err != nil || stop != want {
+			t.Fatal(stop, err)
+		}
+	}
+	beat(false) // not started
+	if err := s.RequestStop(ctx, "r"); err == nil {
+		t.Fatal("stopped a run that isn't there")
+	}
+	started(t, s, "r")
+	started(t, s, "other")
+	beat(false)
+	if err := s.RequestStop(ctx, "r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StartStep(ctx, "r", 2, "next", "shell", 1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	beat(true)
+	if stop, err := s.Heartbeat(ctx, "other"); err != nil || stop {
+		t.Fatal("stopped the wrong run", err)
+	}
+	if a, err := s.Active(ctx); err != nil || a[0].Seq != 2 || a[0].Step != "next" || a[0].Kind != "shell" {
+		t.Fatal(a, err)
+	}
+}
+
 func TestCallDetailsAreSavedRedacted(t *testing.T) {
 	ctx := t.Context()
 	s, _ := openT(t)

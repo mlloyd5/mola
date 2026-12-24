@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -43,9 +45,13 @@ type Activity struct {
 const HeartbeatInterval = 10 * time.Second
 
 func (s *Store) StartStep(ctx context.Context, id string, seq int, step, kind string, visit int, started time.Time) error {
-	res, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO run_activity(run_id,seq,step,kind,visit,started_at,heartbeat)
+	// Update rather than replace the row, or a stop requested during the last
+	// step would be forgotten.
+	res, err := s.db.ExecContext(ctx, `INSERT INTO run_activity(run_id,seq,step,kind,visit,started_at,heartbeat)
  SELECT id,?,?,?,?,?,? FROM runs WHERE id=? AND status='running'
- AND NOT EXISTS(SELECT 1 FROM inbox WHERE run_id=? AND state!='running')`, seq, step, kind, visit, started.UTC().Format(ts), started.Unix(), id, id)
+ AND NOT EXISTS(SELECT 1 FROM inbox WHERE run_id=? AND state!='running')
+ ON CONFLICT(run_id) DO UPDATE SET seq=excluded.seq,step=excluded.step,kind=excluded.kind,visit=excluded.visit,
+ started_at=excluded.started_at,heartbeat=excluded.heartbeat`, seq, step, kind, visit, started.UTC().Format(ts), started.Unix(), id, id)
 	if err != nil {
 		return err
 	}
@@ -76,12 +82,33 @@ func (s *Store) ReconcileManual(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *Store) Heartbeat(ctx context.Context, id string) error {
+// Heartbeat keeps a run's lease and reports whether the operator asked it to
+// stop. The worker reads the request here because it may own other runs too,
+// so a signal to its process would end them all.
+func (s *Store) Heartbeat(ctx context.Context, id string) (stop bool, err error) {
 	if _, err := s.db.ExecContext(ctx, "UPDATE inbox SET deadline=? WHERE run_id=? AND state='running'", time.Now().Add(lease).Unix(), id); err != nil {
+		return false, err
+	}
+	err = s.db.QueryRowContext(ctx, `UPDATE run_activity SET heartbeat=? WHERE run_id=? RETURNING stop_requested`, time.Now().Unix(), id).Scan(&stop)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil // no step has started
+	}
+	return stop, err
+}
+
+// RequestStop asks the worker of a run to stop it at its next heartbeat. It
+// can't tell whether that worker is still alive.
+func (s *Store) RequestStop(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, "UPDATE run_activity SET stop_requested=1 WHERE run_id=?", id)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE run_activity SET heartbeat=? WHERE run_id=?`, time.Now().Unix(), id)
-	return err
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return fmt.Errorf("run %s has no step in progress to stop; check it with mola show", id)
+	}
+	return nil
 }
 
 // Active lists all unfinished runs. Stale doesn't mean dead: a suspended

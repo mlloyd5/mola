@@ -10,6 +10,9 @@ import (
 	"github.com/mlloyd5/mola/internal/proc"
 )
 
+// errStopped is why a run ended when the operator asked for it.
+var errStopped = errors.New("stopped by operator")
+
 // callOutcome says how a call ended and why. When Mola stopped the call, that
 // is the answer, whatever the CLI printed on its way out. Otherwise the
 // adapter knows best, and an adapter that doesn't say is judged by its error.

@@ -29,6 +29,8 @@ import (
 
 const defaultStepTimeout = 30 * time.Minute
 
+var heartbeat = store.HeartbeatInterval // shorter in tests
+
 type Engine struct {
 	Project *config.Project
 	Store   *store.Store
@@ -168,10 +170,11 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 		noImprov: map[string]int{},
 	}
 
-	runCtx := ctx
+	runCtx, stopRun := context.WithCancelCause(ctx)
+	defer stopRun(nil)
 	if d := fl.Limits.MaxDuration.D(); d > 0 {
 		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeoutCause(ctx, d, fmt.Errorf("max_duration %s exceeded", d))
+		runCtx, cancel = context.WithTimeoutCause(runCtx, d, fmt.Errorf("max_duration %s exceeded", d))
 		defer cancel()
 	}
 
@@ -179,15 +182,19 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
-		tick := time.NewTicker(store.HeartbeatInterval)
+		tick := time.NewTicker(heartbeat)
 		defer tick.Stop()
 		for {
 			select {
 			case <-monitorCtx.Done():
 				return
 			case <-tick.C:
-				if err := e.Store.Heartbeat(monitorCtx, run.ID); err != nil && monitorCtx.Err() == nil {
+				stop, err := e.Store.Heartbeat(monitorCtx, run.ID)
+				if err != nil && monitorCtx.Err() == nil {
 					log.Warn("heartbeat", "err", err)
+				}
+				if stop {
+					stopRun(errStopped)
 				}
 			}
 		}
@@ -206,6 +213,9 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	}
 	if runErr != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		status, runErr = store.StatusLimit, fmt.Errorf("max_duration %s exceeded", fl.Limits.MaxDuration.D())
+	}
+	if errors.Is(context.Cause(runCtx), errStopped) {
+		status, runErr = store.StatusFailed, errStopped
 	}
 	interrupted := runCtx.Err() != nil || errors.Is(runErr, proc.ErrTimeout) || rs.timedOut.Load()
 	if interrupted && status == store.StatusSucceeded {
