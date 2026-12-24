@@ -774,7 +774,10 @@ func section(out, heading string) string {
 func TestTicketControlCharacters(t *testing.T) {
 	ticketEnv(t)
 	dir := ticketProject(t, "")
-	nasty := "esc\x1b[31m bidi‮ sep  bel\a"
+	// The last three show as nothing at all, but a model reads them: tag
+	// characters spell out ASCII, and variation selectors carry bytes.
+	hidden := "\U000E0041\u200b\U000E0101"
+	nasty := hidden + "esc\x1b[31m bidi‮ sep  bel\a"
 	id := ok(t, dir, nasty, "new", "Plain", "-d", "-")
 	ok(t, dir, nasty, "note", id, "-")
 	ok(t, dir, "", "label", id, nasty)
@@ -788,9 +791,42 @@ func TestTicketControlCharacters(t *testing.T) {
 	}
 	db.Close()
 	for _, args := range [][]string{{"show", id}, {"list"}, {"context", id}} {
-		if out := ok(t, dir, "", args...); strings.ContainsAny(out, "\x1b‮ \a") {
+		if out := ok(t, dir, "", args...); strings.ContainsAny(out, hidden+"\x1b‮ \a") {
 			t.Errorf("%v: %q", args, out)
 		}
+	}
+}
+
+// What a script needs to be shown whole stays: joiners, which shape letters
+// and emoji, and an emoji's variation selector.
+func TestDisplayNameKeepsVisibleText(t *testing.T) {
+	for _, s := range []string{"\U0001F469\u200d\U0001F4BB", "می\u200cخواهم", "❤\ufe0f", "naïve 日本語", "\u0600 number sign"} {
+		if got := displayName(s); got != s {
+			t.Errorf("%q shown as %q", s, got)
+		}
+	}
+}
+
+// Related leaves out the words every backlog is full of.
+func TestTicketContextRelatedWords(t *testing.T) {
+	ticketEnv(t)
+	dir := ticketProject(t, "")
+	id := ok(t, dir, "", "new", "Add the retry button")
+	for _, title := range []string{"Add export", "Fix the logs", "Add dark mode"} {
+		ok(t, dir, "", "new", title)
+	}
+	want := ok(t, dir, "", "new", "Retry failed uploads")
+	related := func(id string) string {
+		t.Helper()
+		return ids(decode[struct {
+			Related []jsonTicket `json:"related"`
+		}](t, ok(t, dir, "", "context", id, "-json")).Related)
+	}
+	if got := related(id); got != want {
+		t.Errorf("related: %q, want %s", got, want)
+	}
+	if got := related(ok(t, dir, "", "new", "Fix the add")); got != "" {
+		t.Errorf("a title of common words: %q", got)
 	}
 }
 

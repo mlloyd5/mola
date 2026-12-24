@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mattn/go-isatty"
@@ -654,7 +655,7 @@ func gatherContext(ctx context.Context, s *ticketdb.Store, id string) (ticketCon
 		return ticketContext{}, err
 	}
 	// Any word of the title: requiring all of them finds little else.
-	hits, err := s.Search(ctx, t.Title, ticketdb.AnyWord, relatedHits+1)
+	hits, err := s.Search(ctx, relatedWords(t.Title), ticketdb.AnyWord, relatedHits+1)
 	if err != nil {
 		return ticketContext{}, err
 	}
@@ -664,6 +665,17 @@ func gatherContext(ctx context.Context, s *ticketdb.Store, id string) (ticketCon
 		}
 	}
 	return tc, nil
+}
+
+// commonWords are in the titles of tickets that have nothing else in common.
+var commonWords = strings.Fields("a an and at by for from in is it not of on or the to when with add change fix make remove update use")
+
+// relatedWords is title without commonWords, "" if that is all it has.
+func relatedWords(title string) string {
+	return strings.Join(slices.DeleteFunc(strings.Fields(title), func(w string) bool {
+		w = strings.TrimFunc(strings.ToLower(w), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+		return slices.Contains(commonWords, w)
+	}), " ")
 }
 
 // contextHeader tells an agent without the skill which lines are ticket text.
