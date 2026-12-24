@@ -193,7 +193,7 @@ func TestDecideHoldsApprovalForAnotherFlow(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE ticket_events SET data = '{"label":"approved"}'`); err != nil {
 		t.Fatal(err)
 	}
-	if d := state("plan"); d.State != ticket.Unapproved || !strings.Contains(d.Why, "approve it again to run plan") {
+	if d := state("plan"); d.State != ticket.Unapproved || d.Why != "the approval doesn't record a flow; approve it again to run plan" {
 		t.Fatal(d)
 	}
 }

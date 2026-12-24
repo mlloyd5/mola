@@ -189,7 +189,7 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 		miss := r.Match.Check(t.Type, t.Labels, t.Priority, t.Council.Fields)
 		if miss == config.CouncilPending {
 			// Later rules must not take a ticket this one may still claim.
-			d = Decision{State: Triaging, Rule: i + 1, Why: fmt.Sprintf("rule %d is %s", i+1, config.CouncilPending), Stuck: t.Council.Stuck}
+			d = Decision{State: Triaging, Rule: i + 1, Why: fmt.Sprintf("rule %d is %s", i+1, config.CouncilPending)}
 			if t.Council.Note != "" {
 				d.Why += ": " + t.Council.Note
 			}
@@ -201,9 +201,12 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 		}
 	}
 	switch {
-	case d.State == Unrouted, d.State == Triaging:
+	case d.State == Unrouted:
 	case t.Status != "" && t.Status != "open":
 		d.State, d.Why = Waiting, "status is "+t.Status
+	case d.State == Triaging:
+		// The council judges open tickets, blocked and assigned ones too.
+		d.Stuck = t.Council.Stuck
 	case t.Assignee != "":
 		d.State, d.Why = Waiting, "assigned to "+t.Assignee
 	case !ready:
@@ -211,7 +214,7 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 	case !slices.Contains(t.Labels, p.Tickets.ApproveLabel):
 		d.State, d.Why = Unapproved, "needs label "+p.Tickets.ApproveLabel
 	case t.ApprovedFlow == "":
-		d.State, d.Why = Unapproved, "approved before it had a route; approve it again to run "+d.Flow
+		d.State, d.Why = Unapproved, "the approval doesn't record a flow; approve it again to run "+d.Flow
 	case t.ApprovedFlow != d.Flow:
 		d.State, d.Why = Unapproved, fmt.Sprintf("approved to run %s, but now goes to %s; approve it again", t.ApprovedFlow, d.Flow)
 	}

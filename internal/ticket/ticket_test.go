@@ -90,6 +90,30 @@ func TestApprove(t *testing.T) {
 	}
 }
 
+// Only open tickets wait for the council; it never judges the others.
+func TestDecideWaitsForTheCouncilOnlyWhileOpen(t *testing.T) {
+	p := project()
+	p.Routes[1].Match.Council = map[string]config.List[string]{"effort": {"easy"}}
+	for _, c := range []struct {
+		t     Ticket
+		ready bool
+		state string
+		why   string
+	}{
+		{Ticket{Status: "open"}, true, Triaging, "rule 2 is waiting for the council"},
+		{Ticket{Status: "open"}, false, Triaging, "rule 2 is waiting for the council"}, // blocked
+		{Ticket{Status: "open", Assignee: "someone"}, false, Triaging, "rule 2 is waiting for the council"},
+		{Ticket{Status: "deferred"}, false, Waiting, "status is deferred"},
+		{Ticket{Status: "in_progress", Assignee: "mola:r1"}, false, Waiting, "status is in_progress"},
+		{Ticket{Status: "closed"}, false, Waiting, "status is closed"},
+	} {
+		c.t.Council.Stuck = true
+		if d := Decide(p, c.t, c.ready); d.State != c.state || d.Why != c.why || d.Flow != "" || d.Stuck != (c.state == Triaging) {
+			t.Errorf("%+v: %+v", c.t, d)
+		}
+	}
+}
+
 func TestCompleteCloseReleaseHold(t *testing.T) {
 	ctx := t.Context()
 	seen := Ticket{ID: "w-1", Title: "T", Status: "in_progress", Assignee: "mola:r1"}

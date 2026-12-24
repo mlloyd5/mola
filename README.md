@@ -312,7 +312,7 @@ mola route -all            # the same view across all listed projects
 | `unapproved (fix)` | would go to `fix` once approved for it |
 | `waiting (fix)` | blocked, deferred or assigned |
 | `unrouted` | no rule matches |
-| `triaging` | a rule needs the [council](#routing-by-council)'s verdict first |
+| `triaging` | open, but a rule needs the [council](#routing-by-council)'s verdict first |
 | `queued (fix)`, `done (fix)`, … | this version of the ticket is already in that flow's inbox |
 
 Claimed tickets are no longer open, so they leave this list. Each project keeps its own tickets and rules. The project list is `~/.config/mola/projects.yaml` (`$XDG_CONFIG_HOME` is respected; `MOLA_PROJECTS` overrides the path), and `serve` still runs one project at a time.
