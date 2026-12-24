@@ -181,3 +181,25 @@ func TestMissingRepoPathIsNotEmpty(t *testing.T) {
 		}
 	}
 }
+
+// Codex's --add-dir grants write access, so read-only repos must not get it.
+func TestCodexWritesOnlyWritableRepos(t *testing.T) {
+	bin, lib, sdk := t.TempDir(), t.TempDir(), t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho \"$MOLA_REPO_LIB $*\" > \"$3\"\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	e, fl := setupProject(t, `
+repos:
+  lib: `+lib+`
+  sdk: {path: `+sdk+`, write: true}
+agents: {coder: {harness: codex, repos: [lib]}}
+`, `
+steps:
+  s: {agent: coder, prompt: hi, repos: [sdk]}
+`)
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	out := steps[0].Output
+	if !strings.HasPrefix(out, lib+" ") || !strings.Contains(out, "--add-dir "+sdk) || strings.Contains(out, "--add-dir "+lib) {
+		t.Fatal(out)
+	}
+}

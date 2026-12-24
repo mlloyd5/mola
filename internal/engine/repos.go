@@ -35,8 +35,9 @@ func repoEnv(paths map[string]any) []string {
 }
 
 // repoDirs returns the directories of the step's and the agent's repos, as
-// the template context sees them, checking that each exists.
-func (e *Engine) repoDirs(tctx *Context, lists ...[]string) ([]string, error) {
+// the template context sees them, checking that each exists. write holds
+// those the agent may change.
+func (e *Engine) repoDirs(tctx *Context, lists ...[]string) (dirs, write []string, err error) {
 	var names []string
 	for _, l := range lists {
 		for _, n := range l {
@@ -45,15 +46,17 @@ func (e *Engine) repoDirs(tctx *Context, lists ...[]string) ([]string, error) {
 			}
 		}
 	}
-	dirs := make([]string, 0, len(names))
 	for _, n := range names {
 		dir := repoPath(tctx.Repos, n)
 		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-			return nil, fmt.Errorf("repo %s: %s is not a directory", n, dir)
+			return nil, nil, fmt.Errorf("repo %s: %s is not a directory", n, dir)
 		}
 		dirs = append(dirs, dir)
+		if e.Project.Repos[n].Write {
+			write = append(write, dir)
+		}
 	}
-	return dirs, nil
+	return dirs, write, nil
 }
 
 // isolateRepos gives a branch its own worktree of each writable repo in
