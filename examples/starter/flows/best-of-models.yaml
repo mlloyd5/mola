@@ -16,9 +16,10 @@ steps:
       judge: quick-opus
     next: report
   report:
+    # quote: model output must never become shell code. A heredoc isn't enough,
+    # because a reply can contain its end marker.
     shell: |
-      cat <<'MOLA_EOF'
-      {{ range .Steps.answers.Branches }}[{{ .Index }}] {{ .Agent }} (${{ printf "%.4f" .Cost }}): {{ trim .Output }}
+      {{ range .Steps.answers.Branches }}
+      printf '%s\n' {{ printf "[%d] %s ($%.4f): %s" .Index .Agent .Cost (trim .Output) | quote }}
       {{ end }}
-      winner: {{ .Steps.answers.Winner }}
-      MOLA_EOF
+      echo "winner: {{ .Steps.answers.Winner }}"

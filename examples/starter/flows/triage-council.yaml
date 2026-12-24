@@ -21,8 +21,9 @@ steps:
     next: report
     else: split                  # the council disagreed on some field
   report:
+    # quote: model output must never become shell code.
     shell: |
-      echo "effort {{ .Steps.triage.JSON.effort }}, scope {{ .Steps.triage.JSON.scope }}, agreement {{ printf "%.2f" .Steps.triage.Agreement }}"
+      printf '%s\n' {{ printf "effort %v, scope %v, agreement %.2f" .Steps.triage.JSON.effort .Steps.triage.JSON.scope .Steps.triage.Agreement | quote }}
   split:
     shell: |
       echo "no majority: {{ range $f, $v := .Steps.triage.Votes }}{{ $f }} {{ $v.Count }}/{{ $v.Total }} {{ end }}"
