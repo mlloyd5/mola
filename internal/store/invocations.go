@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -52,8 +54,40 @@ type Invocation struct {
 	Outcome    string    `json:"outcome"`
 	Cost       float64   `json:"cost_usd"`
 	Known      bool      `json:"cost_known"`
+	Estimated  bool      `json:"cost_estimated,omitempty"` // Mola's own estimate, not the CLI's report
 	Input      int64     `json:"input_tokens,omitempty"`
 	Output     int64     `json:"output_tokens,omitempty"`
+	CacheRead  int64     `json:"cache_read_tokens,omitempty"`
+	SessionID  string    `json:"session_id,omitempty"`
+	Turns      int       `json:"turns,omitempty"`
+	Detail     string    `json:"detail,omitempty"`  // why, when the outcome isn't ok
+	Denials    []string  `json:"denials,omitempty"` // tool calls the CLI refused
+	Prompt     string    `json:"-"`                 // saved at the start, unless empty
+}
+
+// maxDetail bounds what one call's explanation can add to the log.
+const maxDetail = 2000
+
+func (s *Store) detail(text string) string {
+	text = s.Secrets.Redact(text)
+	if len(text) > maxDetail {
+		text = strings.ToValidUTF8(text[:maxDetail], "") + "…"
+	}
+	return text
+}
+
+// denials redacts each entry on its own. Redacting the array could replace it
+// with a marker, which isn't a list.
+func (s *Store) denials(list []string) (string, error) {
+	if len(list) == 0 {
+		return "", nil
+	}
+	clean := make([]string, len(list))
+	for i, d := range list {
+		clean[i] = s.Secrets.Redact(d)
+	}
+	b, err := json.Marshal(clean)
+	return string(b), err
 }
 
 func (s *Store) StartInvocation(ctx context.Context, i Invocation) error {
@@ -72,6 +106,11 @@ func (s *Store) StartInvocation(ctx context.Context, i Invocation) error {
 			return err
 		}
 	}
+	if i.Prompt != "" {
+		if err = s.savePrompt(ctx, tx, i.PromptHash, i.Prompt); err != nil {
+			return err
+		}
+	}
 	b, err := readBudget(ctx, tx, i.RunID)
 	if err != nil {
 		return err
@@ -83,13 +122,19 @@ func (s *Store) StartInvocation(ctx context.Context, i Invocation) error {
 }
 
 func (s *Store) EndInvocation(ctx context.Context, i Invocation) error {
+	denials, err := s.denials(i.Denials)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE invocations SET finished_at=?,outcome=?,cost_usd=?,cost_known=?,input_tokens=?,output_tokens=?
- WHERE run_id=? AND seq=? AND branch_index=? AND outcome='running'`, now(), i.Outcome, i.Cost, i.Known, i.Input, i.Output, i.RunID, i.Seq, i.Branch)
+	res, err := tx.ExecContext(ctx, `UPDATE invocations SET finished_at=?,outcome=?,cost_usd=?,cost_known=?,input_tokens=?,output_tokens=?,
+ cost_estimated=?,cache_read=?,session_id=?,turns=?,detail=?,denials=?
+ WHERE run_id=? AND seq=? AND branch_index=? AND outcome='running'`, now(), i.Outcome, i.Cost, i.Known, i.Input, i.Output,
+		i.Estimated, i.CacheRead, i.SessionID, i.Turns, s.detail(i.Detail), denials, i.RunID, i.Seq, i.Branch)
 	if err != nil {
 		return err
 	}
@@ -107,7 +152,8 @@ func (s *Store) EndInvocation(ctx context.Context, i Invocation) error {
 }
 
 func (s *Store) Invocations(ctx context.Context, run string) ([]Invocation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id,seq,branch_index,step,agent,harness,model,prompt_sha256,agent_sha256,coalesce(pull_id,0),reward_mode,started_at,finished_at,outcome,cost_usd,cost_known,input_tokens,output_tokens
+	rows, err := s.db.QueryContext(ctx, `SELECT run_id,seq,branch_index,step,agent,harness,model,prompt_sha256,agent_sha256,coalesce(pull_id,0),reward_mode,started_at,finished_at,outcome,cost_usd,cost_known,input_tokens,output_tokens,
+ cost_estimated,cache_read,session_id,turns,detail,denials
  FROM invocations WHERE run_id=? ORDER BY seq,started_at,branch_index`, run)
 	if err != nil {
 		return nil, err
@@ -116,8 +162,15 @@ func (s *Store) Invocations(ctx context.Context, run string) ([]Invocation, erro
 	out := []Invocation{}
 	for rows.Next() {
 		var i Invocation
-		if err = rows.Scan(&i.RunID, &i.Seq, &i.Branch, &i.Step, &i.Agent, &i.Harness, &i.Model, &i.PromptHash, &i.AgentHash, &i.PullID, &i.RewardMode, &i.Started, &i.Finished, &i.Outcome, &i.Cost, &i.Known, &i.Input, &i.Output); err != nil {
+		var denials string
+		if err = rows.Scan(&i.RunID, &i.Seq, &i.Branch, &i.Step, &i.Agent, &i.Harness, &i.Model, &i.PromptHash, &i.AgentHash, &i.PullID, &i.RewardMode, &i.Started, &i.Finished, &i.Outcome, &i.Cost, &i.Known, &i.Input, &i.Output,
+			&i.Estimated, &i.CacheRead, &i.SessionID, &i.Turns, &i.Detail, &denials); err != nil {
 			return nil, err
+		}
+		if denials != "" {
+			if err = json.Unmarshal([]byte(denials), &i.Denials); err != nil {
+				return nil, fmt.Errorf("denials of call %d in run %s: %w", i.Seq, i.RunID, err)
+			}
 		}
 		out = append(out, i)
 	}

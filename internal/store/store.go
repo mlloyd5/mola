@@ -144,6 +144,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrate(db, migrations); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, Secrets: secret.New(os.Environ(), nil)}, nil
 }
 
