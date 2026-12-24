@@ -14,6 +14,7 @@ steps:
       concurrency: 2
     next: report
   report:
+    # quote: model output must never become shell code.
     shell: |
       echo "winner: branch {{ .Steps.attempts.Winner }} ({{ (index .Steps.attempts.Branches .Steps.attempts.Winner).Agent }}), score {{ .Steps.attempts.Score }}"
-      echo "output: {{ .Steps.attempts.Output }}"
+      printf 'output: %s\n' {{ quote .Steps.attempts.Output }}
