@@ -87,9 +87,9 @@ type BeadsSummary struct {
 }
 
 // FromBeads turns bd export output into records: blocked becomes deferred,
-// deferred with a date open with that date, blocks and conditional-blocks
-// waits_for, parent-child parent, discovered-from discovered_from and any
-// other dependency related. A dependency on a ticket bd export left out is
+// deferred with a date open with that date, blocks, conditional-blocks and
+// waits-for waits_for, parent-child parent, discovered-from discovered_from
+// and any other dependency related. A dependency on a ticket bd export left out is
 // dropped and counted. A type the store lacks is refused unless defaultType
 // is given. Notes become one note event and each comment another; design
 // text and a close reason other than bd's default become notes too, all in
@@ -193,10 +193,12 @@ var beadsStatuses = map[string]string{
 
 // beadsLink maps a Beads dependency kind. conditional-blocks (run only if
 // the other fails) holds a ticket back until the other closes, as blocks
-// does; the other kinds don't hold anything back in Beads.
+// does. waits-for holds it back while the other has open children, which a
+// link can't say; waiting for the other to close is the nearest that doesn't
+// start work early. The other kinds don't hold anything back in Beads.
 func beadsLink(kind string) string {
 	switch kind {
-	case "blocks", "conditional-blocks":
+	case "blocks", "conditional-blocks", "waits-for":
 		return WaitsFor
 	case "parent-child":
 		return Parent
