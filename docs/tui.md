@@ -213,6 +213,7 @@ What needs you, across the current project and every project in `mola projects`.
 | `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
 | `review` | A run finished a ticket and its result needs checking | `c` complete, `r` release, `f` close filed, `x` close |
 | `unrouted` | An approved ticket that no route matches | `h` hold, `x` close |
+| `council` | A ticket whose [council](../README.md#routing-by-council) gave no verdict, and that Mola stopped trying. The detail line says why; `mola triage` tries again. | `h` hold if approved, `x` close |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |
 
 Rows appear in that order, with `interrupted` and `quarantined` together. A ticket whose run failed appears once, as `failed`, with the decisions for a `review` ticket. Tickets that still have the approval label also offer `h` hold.
@@ -258,11 +259,12 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 | `queued` | In its flow's inbox | `h` hold, `n` run now, `x` close |
 | `routed` | Approved; its flow picks it up at the next poll | `h` hold, `n` run now, `x` close |
 | `unrouted` | No route matches its type, labels and priority | `h` hold if approved, `x` close |
-| `unapproved` | Ready, but missing the approval label | `a` approve, `x` close |
+| `triaging` | A route needs the [council](../README.md#routing-by-council)'s verdict first; the detail line says if it failed | `h` hold if approved, `x` close |
+| `unapproved` | Ready, but not approved, or approved for a flow it no longer goes to | `a` approve, `h` hold if it has the label, `x` close |
 | `in progress` | Started, but not by a run that this project knows | `h` hold if approved |
 | `waiting` | Blocked, deferred (with or without a date) or assigned to someone | `h` hold if approved, `x` close |
 
-- **Approve** adds the approval label. If you opened the ticket's text with `Enter` and the ticket has changed since, in any way, `a` asks nothing and says `… changed since you read it; press enter to read it again`, on Work and Attention alike. If you never opened it, what counts is the row as shown when you pressed `a`. A change while the question is open fails the approval, so you can't approve text or a flow you haven't seen.
+- **Approve** adds the approval label for the flow in the question. If the ticket later goes to another flow, it is `unapproved` again. If you opened the ticket's text with `Enter` and the ticket has changed since, in any way, `a` asks nothing and says `… changed since you read it; press enter to read it again`, on Work and Attention alike. If you never opened it, what counts is the row as shown when you pressed `a`. A change while the question is open fails the approval, so you can't approve text or a flow you haven't seen.
 - **Hold** removes the label. It doesn't stop a run that has started.
 - **Complete** closes the ticket and notes the accepted run. It follows the same rule as approve. Approving a ticket, and a run claiming or noting it, change it too, so if you read it before the run, read it again before completing it.
 - **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.

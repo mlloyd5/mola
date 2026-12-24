@@ -227,7 +227,8 @@ Details the SQL leaves open:
   revisions are never reused. `ON DELETE CASCADE` only serves manual repair.
 - **Event `data`** holds what changed, enough to rebuild the ticket from its
   events: `create` the initial fields, labels and links; `edit` the changed
-  fields with their new values; `label`/`unlabel` `{"label"}`; `link`/`unlink`
+  fields with their new values; `label`/`unlabel` `{"label"}`, and a `label`
+  or `create` that approves the ticket also `"approved_flow"`; `link`/`unlink`
   `{"kind","other"}`; `claim` `{"owner"}`; `release` `{"from"}`; `defer`
   `{"until"}` or `{}`. Any kind may also carry `"note"`: the dashboard's
   complete is one `close` event with the note "Operator accepted Mola run
@@ -300,11 +301,24 @@ and removing the label changes the revision, but a run whose event names no
 ticket picks its own. That refusal is a plain error, not `ErrChanged`:
 reading the ticket again wouldn't help.
 
+**An approval is for one flow.** The event that approves a ticket records
+where the ticket went at that moment as `approved_flow` (`""` when no route
+took it). Reads take the value from the latest event that has one, so this
+needs no column and no new kind of event, and an export carries it. Routing
+compares it with the ticket's flow now, and a ticket that goes elsewhere is
+unapproved. Nothing is written when that happens: the label stays, a poll
+never edits a ticket, and an edit that sends the ticket back restores the
+approval the operator gave. Labelling it again records the new flow, which
+is a new event and a new revision even though the label was there. `claim`
+makes the same check inside its transaction, and refuses a ticket that still
+waits for the council, so a council run can't take the ticket it is judging.
+Tickets approved before the flow was recorded need approving once more.
+
 Status only changes through these commands:
 
 | Command | Requires | Result |
 |---|---|---|
-| `claim` | ready, approved, and the revision given | `in_progress`, assigned to `mola:<run-id>` |
+| `claim` | ready, approved for the flow it goes to now, and the revision given | `in_progress`, assigned to `mola:<run-id>` |
 | `release` | `in_progress`; or, by the operator, `open` or `deferred` with an assignee (as Beads allows and an import keeps) | `open`, unassigned; the status of an `open` or `deferred` ticket stays |
 | `close` | not closed; no open `parent` children unless forced | `closed`, `closed_at` set, assignee kept |
 | `reopen` | `closed` or `deferred` | `open`, unassigned, `closed_at` and `defer_until` cleared |
@@ -420,7 +434,9 @@ type Source interface {
 	// List, Ready and Show all set Revision.
 	Show(ctx context.Context, id string) (Ticket, error)
 
-	AddLabel(ctx context.Context, id, label string, g Guard) error
+	// Approve adds the approval label and records that it is for flow,
+	// also when the label is already there.
+	Approve(ctx context.Context, id, flow string, g Guard) error
 	RemoveLabel(ctx context.Context, id, label string, g Guard) error
 	Update(ctx context.Context, id string, g Guard, c Change) error
 
@@ -771,7 +787,9 @@ descriptions and notes.
 
 Labels, actors, assignees and claims are taken as written, the approval
 label included: import is the operator's command, and a file that says a
-ticket is approved is the operator's say-so. `import` prints how many
+ticket is approved is the operator's say-so. The flow it was approved for is
+in its events; approvals from Beads, which has none, are recorded for the
+flow the project's routes give at the import. `import` prints how many
 imported tickets are approved and ready, which `serve` may start on when it
 starts, and, as `-from-beads` does, the open or deferred tickets with an
 assignee, which wait for it. Treat a committed export like code: review what changes in it.
