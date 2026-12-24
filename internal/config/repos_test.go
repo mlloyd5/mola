@@ -57,6 +57,9 @@ func TestRepoValidation(t *testing.T) {
 		"pool":            {repoAgents + "  pool: {pool: [a], repos: [lib]}\n", "steps:\n  s: {shell: 'true'}\n"},
 		"unlisted write":  {repoAgents, "steps:\n  s: {parallel: {count: 2, agent: writer, prompt: hi, worktree: true}}\n"},
 		"pool write":      {repoAgents + "  pool: {pool: [a, writer]}\n", "steps:\n  s: {parallel: {count: 2, agent: pool, prompt: hi, worktree: true}}\n"},
+		"lock":            {"repos: {lock: /x}\n", "steps:\n  s: {shell: 'true'}\n"},
+		"lock case":       {"repos: {Lock: /x}\n", "steps:\n  s: {shell: 'true'}\n"},
+		"verify":          {repoAgents, "steps:\n  s: {parallel: {count: 2, agent: a, prompt: hi, worktree: true, checkpoint: tracked, select: best, score: 'true', experiment: x, verify: 'test -n \"$MOLA_REPO_LIB\"'}}\n"},
 		"checkpoint":      {repoAgents, "steps:\n  s: {parallel: {count: 2, agent: a, prompt: hi, worktree: true, checkpoint: tracked, repos: [sdk]}}\n"},
 	}
 	want := map[string]string{
@@ -64,7 +67,8 @@ func TestRepoValidation(t *testing.T) {
 		"unknown field": "mode", "env clash": "MOLA_REPO_LIB", "unknown on step": `unknown repo "nope"`,
 		"twice": "listed twice", "shell step": "only apply to prompt steps", "unknown agent": "agent bad: unknown repo",
 		"pool": "pool cannot set", "unlisted write": "list it in parallel.repos", "pool write": "list it in parallel.repos",
-		"checkpoint": "not supported here yet",
+		"checkpoint": "not supported here yet", "lock": "Git reserves", "lock case": "Git reserves",
+		"verify": "verify does not receive MOLA_REPO_",
 	}
 	for name, c := range cases {
 		_, err := loadWith(t, c[0], c[1])
@@ -80,6 +84,55 @@ func TestRepoValidation(t *testing.T) {
 	} {
 		if _, err := loadWith(t, repoAgents, flow); err != nil {
 			t.Errorf("%q: %v", flow, err)
+		}
+	}
+}
+
+func TestRepoHomeDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p, err := loadWith(t, "repos: {home: '~', sdk: ~/sdk}\n", "steps:\n  s: {shell: 'true'}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Repos["home"].Path; got != home {
+		t.Errorf("~: %s", got)
+	}
+	if got := p.Repos["sdk"].Path; got != filepath.Join(home, "sdk") {
+		t.Errorf("~/sdk: %s", got)
+	}
+}
+
+// Branches would share a writable repo's original through a read-only repo
+// that covers the same files.
+func TestReadOnlyRepoOverlapsWritable(t *testing.T) {
+	src := t.TempDir()
+	sdk, link := filepath.Join(src, "sdk"), filepath.Join(t.TempDir(), "link")
+	if err := os.MkdirAll(filepath.Join(sdk, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sdk, link); err != nil {
+		t.Fatal(err)
+	}
+	const parallel = "steps:\n  s: {parallel: {count: 2, agent: a, prompt: hi, worktree: true, repos: [sdk, other]}}\n"
+	load := func(other, flow string) error {
+		_, err := loadWith(t, "repos:\n  sdk: {path: "+sdk+", write: true}\n  other: "+other+"\nagents:\n  a: {harness: echo}\n  r: {harness: echo, repos: [other]}\n", flow)
+		return err
+	}
+	for _, other := range []string{sdk, src, filepath.Join(sdk, "docs"), link} {
+		if err := load(other, parallel); err == nil || !strings.Contains(err.Error(), "overlaps writable repo sdk") {
+			t.Errorf("%s: %v", other, err)
+		}
+	}
+	if err := load(sdk, "steps:\n  s: {parallel: {count: 2, agent: r, prompt: hi, worktree: true, repos: [sdk]}}\n"); err == nil {
+		t.Error("accepted an overlap through the agent's repos")
+	}
+	for other, flow := range map[string]string{
+		sdk + "-docs": parallel, // shares only a name prefix
+		src:           "steps:\n  s: {agent: a, prompt: hi, repos: [sdk, other]}\n",
+	} {
+		if err := load(other, flow); err != nil {
+			t.Errorf("%s: %v", other, err)
 		}
 	}
 }
