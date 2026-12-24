@@ -43,10 +43,11 @@ func (s *Store) FiledBy(ctx context.Context, run string) ([]Ticket, error) {
 	if run == "" {
 		return nil, errors.New("a run ID is needed; an empty one would select the operator's tickets")
 	}
-	return list(ctx, s.db, `SELECT `+columns+` FROM tickets t
-		WHERE t.created_by = ? AND t.status IN ('open', 'deferred') AND t.assignee = '' ORDER BY t.id`,
-		Actor{run}.String())
+	return list(ctx, s.db, filedBy, Actor{run}.String())
 }
+
+const filedBy = `SELECT ` + columns + ` FROM tickets t
+	WHERE t.created_by = ? AND t.status IN ('open', 'deferred') AND t.assignee = '' ORDER BY t.id`
 
 // Match says how many of a search's words a ticket must hold.
 type Match int

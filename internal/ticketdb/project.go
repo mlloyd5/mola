@@ -53,7 +53,7 @@ func CheckMoved(p *config.Project) error {
 	if beads == "" {
 		return nil
 	}
-	if n, err := ticketCount(p); err != nil || n > 0 {
+	if has, err := hasTickets(p); err != nil || has {
 		return err
 	}
 	return fmt.Errorf("found Beads tickets in %s but none in %s: Mola no longer reads Beads. "+
@@ -84,18 +84,23 @@ func beadsDir(dir string) string {
 	return ""
 }
 
-// ticketCount is how many tickets p's store holds; 0 without one.
-func ticketCount(p *config.Project) (int, error) {
+// hasTickets reports whether p has a store with a ticket in it. The
+// dashboard asks on every refresh, so it doesn't read them all.
+func hasTickets(p *config.Project) (bool, error) {
 	s, err := OpenExisting(Path(p), OptionsFor(p))
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return false, nil
 	}
 	if err != nil {
-		return 0, err
+		return false, err
 	}
 	defer s.Close()
-	ts, err := s.List(context.Background())
-	return len(ts), err
+	return notEmpty(context.Background(), s.db)
+}
+
+func notEmpty(ctx context.Context, q querier) (has bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets)`).Scan(&has)
+	return has, err
 }
 
 // lazy opens the store on first use once the file exists, so a long-running

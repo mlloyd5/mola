@@ -457,3 +457,21 @@ func TestRefusedShowsTwenty(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A clock set back between creating a ticket and changing it must not put
+// updated_at before created_at, which import refuses: one such ticket would
+// block restoring the whole export.
+func TestClockSetBackStillRestores(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	a := mustCreate(t, s, Operator, New{Title: "a"})
+	const later = "2999-01-01T00:00:00Z"
+	if _, err := s.db.Exec(`UPDATE tickets SET created_at = ?1, updated_at = ?1; UPDATE ticket_events SET at = ?1`, later); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.AddLabel(ctx, Operator, a.ID, "x", ticket.Guard{})
+	if err != nil || got.UpdatedAt != later {
+		t.Fatal(got.UpdatedAt, err)
+	}
+	importInto(t, export(t, s))
+}

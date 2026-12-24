@@ -1057,3 +1057,80 @@ func TestReleaseKeepsClosedAssignee(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 }
+
+// FiledBy runs once per finished run on every dashboard refresh, so it must
+// not scan the backlog.
+func TestFiledByUsesIndex(t *testing.T) {
+	s := openTest(t)
+	rows, err := s.db.Query(`EXPLAIN QUERY PLAN `+filedBy, run1.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if got := strings.Join(plan, "\n"); !strings.Contains(got, "SEARCH t USING INDEX tickets_filed (created_by=?)") {
+		t.Fatal(got)
+	}
+}
+
+// Deleting search rows scans the whole search table, so writing a field that
+// had no text must not: an import would take time quadratic in its tickets.
+// The planted row, which nothing else could make, shows whether it did.
+func TestSearchRowsNotDeletedForNewText(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	a := mustCreate(t, s, Operator, New{Title: "a"})
+	if _, err := s.db.Exec(`INSERT INTO ticket_search(ticket_id, field, body) VALUES(?, 'acceptance', 'planted')`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	count := func() (n int) {
+		if err := s.db.QueryRow(`SELECT count(*) FROM ticket_search WHERE ticket_id = ? AND field = 'acceptance'`, a.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if _, err := s.Edit(ctx, Operator, a.ID, ticket.Guard{}, Edit{Acceptance: ptr("first")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 2 {
+		t.Fatal("scanned for rows that can't exist:", n)
+	}
+	if _, err := s.Edit(ctx, Operator, a.ID, ticket.Guard{}, Edit{Acceptance: ptr("second")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(); n != 1 {
+		t.Fatal("old text kept:", n)
+	}
+}
+
+// Invalid UTF-8 reads back changed, so a label holding it could never be
+// removed. Every text is refused, and nothing is stored.
+func TestInvalidUTF8Refused(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	a := mustCreate(t, s, Operator, New{Title: "a"})
+	const bad = "\xe9t\xe9"
+	before := snapshot(t, s)
+	for name, err := range map[string]error{
+		"title":     second(s.Create(ctx, Operator, New{Title: bad})),
+		"new label": second(s.Create(ctx, Operator, New{Title: "ok", Labels: []string{bad}})),
+		"label":     second(s.AddLabel(ctx, Operator, a.ID, bad, ticket.Guard{})),
+		"note":      second(s.Note(ctx, Operator, a.ID, bad)),
+		"edit":      second(s.Edit(ctx, Operator, a.ID, ticket.Guard{}, Edit{Description: ptr(bad)})),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "isn't valid UTF-8") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if after := snapshot(t, s); after != before {
+		t.Fatal("stored:\n", after)
+	}
+}

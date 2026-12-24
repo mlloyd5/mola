@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/mlloyd5/mola/internal/ticket"
 )
@@ -54,8 +55,10 @@ func (s *Store) changeIn(ctx context.Context, tx *sql.Tx, id string, g ticket.Gu
 	at := now()
 	where, args := guard(g)
 	// The guard is part of the UPDATE, so two writers can't both pass it.
+	// updated_at never goes back, even if the clock does: import refuses a
+	// ticket updated before it was created. Times compare as text.
 	var rev int64
-	err := tx.QueryRowContext(ctx, `UPDATE tickets SET revision = revision + 1, updated_at = ? WHERE id = ?`+where+` RETURNING revision`,
+	err := tx.QueryRowContext(ctx, `UPDATE tickets SET revision = revision + 1, updated_at = max(?, updated_at) WHERE id = ?`+where+` RETURNING revision`,
 		append([]any{at, id}, args...)...).Scan(&rev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Ticket{}, s.missing(ctx, tx, id)
@@ -123,8 +126,14 @@ func (s *Store) missing(ctx context.Context, q querier, id string) error {
 	return s.noTicket(id)
 }
 
+// scan refuses text that must not be stored.
 func (s *Store) scan(text ...string) error {
 	for _, t := range text {
+		// It would read back with U+FFFD in its place, so a label couldn't
+		// be found again to remove it.
+		if !utf8.ValidString(t) {
+			return errors.New("the text isn't valid UTF-8; nothing was written")
+		}
 		if f := s.secrets.First(t); f != nil {
 			return fmt.Errorf("refusing to store a likely secret (%s on line %d of the text); nothing was written", f.Kind, f.Line)
 		}
@@ -202,8 +211,13 @@ func refreshSearch(ctx context.Context, tx *sql.Tx, before, after Ticket, data m
 		if f.old == f.new {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM ticket_search WHERE ticket_id = ? AND field = ?`, after.ID, f.name); err != nil {
-			return err
+		// The delete scans the whole table, since FTS5 can't index these
+		// columns; skipping it when there is no old row keeps an import's
+		// time linear in its tickets.
+		if f.old != "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM ticket_search WHERE ticket_id = ? AND field = ?`, after.ID, f.name); err != nil {
+				return err
+			}
 		}
 		if err := index(ctx, tx, after.ID, f.name, f.new); err != nil {
 			return err
