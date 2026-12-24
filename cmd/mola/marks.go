@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
 // mark is a row chosen with space: its name, and the version of it that was
@@ -355,22 +357,40 @@ type failure struct {
 	err error
 }
 
-// do carries out each item in turn.
+// do carries out each item in turn. A parent ticket can't close before its
+// children, which are often listed after it, so those refused for that are
+// tried again for as long as something else got done.
 func (p prompt) do(ctx context.Context) decision {
 	var done []string
 	var failed []failure
 	started := map[string]bool{}
-	for _, it := range p.items {
-		if it.worker != "" && started[it.worker] {
-			continue
+	for left := p.items; len(left) > 0; {
+		var parents []failure
+		before := len(done)
+		for _, it := range left {
+			if it.worker != "" && started[it.worker] {
+				continue
+			}
+			started[it.worker] = true
+			msg, err := it.do(ctx, p.text)
+			var open *ticketdb.OpenChildrenError
+			switch {
+			case err == nil:
+				done = append(done, msg)
+			case errors.As(err, &open):
+				parents = append(parents, failure{it, err})
+			default:
+				failed = append(failed, failure{it, err})
+			}
 		}
-		started[it.worker] = true
-		msg, err := it.do(ctx, p.text)
-		if err != nil {
-			failed = append(failed, failure{it, err})
-			continue
+		left = nil
+		if len(done) == before {
+			failed = append(failed, parents...)
+			break
 		}
-		done = append(done, msg)
+		for _, f := range parents {
+			left = append(left, f.item)
+		}
 	}
 	return p.report(done, failed)
 }

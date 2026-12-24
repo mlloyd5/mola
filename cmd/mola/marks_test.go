@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -341,5 +342,57 @@ func TestBatchCloseFiledListsEveryTicket(t *testing.T) {
 		if got := c.get("api", f.ID); got.Status != ticketdb.StatusClosed {
 			t.Fatal(got, c.m.message)
 		}
+	}
+}
+
+// A planning run's epic is often listed above its children, and a parent
+// can't close before them. One decision still closes them all.
+func TestBatchClosesParentsAfterChildren(t *testing.T) {
+	c := newConsole(t)
+	file := func(title, parent string) ticketdb.Ticket {
+		t.Helper()
+		n := ticketdb.New{Title: title, Type: "task"}
+		if parent != "" {
+			n.Links = []ticketdb.Link{{Kind: ticketdb.Parent, Other: parent}}
+		}
+		return c.create("web", n)
+	}
+	epic := file("Epic", "")
+	story := file("Story", epic.ID)
+	file("Task one", story.ID)
+	file("Task two", epic.ID)
+	other := file("Other epic", "")
+	started := file("Started", other.ID)
+	_, err := c.store("web").Claim(t.Context(), ticketdb.Actor{Run: "elsewhere"}, started.ID, "1")
+	if err == nil {
+		t.Fatal("claimed without approval")
+	}
+	_, err = c.store("web").AddLabel(t.Context(), ticketdb.Operator, started.ID, "approved", ticket.Guard{})
+	c.check(err)
+	_, err = c.store("web").Claim(t.Context(), ticketdb.Actor{Run: "elsewhere"}, started.ID, "2")
+	c.check(err)
+
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("web   ·")
+	c.space()
+	c.press("x")
+	items := c.m.confirm.items
+	if len(items) != 5 {
+		t.Fatal(c.text())
+	}
+	// IDs are random, so put parents first: the worst order.
+	depth := []string{"Other epic", "Epic", "Story", "Task one", "Task two"}
+	slices.SortFunc(items, func(a, b item) int { return slices.Index(depth, a.title) - slices.Index(depth, b.title) })
+	c.update(c.press("enter")())
+	if want := "Close: 4 done, 1 failed and still marked. First: " + other.ID; !strings.HasPrefix(c.m.message, want) {
+		t.Fatal(c.m.message)
+	}
+	c.refresh()
+	if rows := c.m.markedRows(); len(rows) != 1 || rows[0].name() != other.ID {
+		t.Fatal(rows)
+	}
+	if got := c.get("web", epic.ID); got.Status != ticketdb.StatusClosed {
+		t.Fatal(got)
 	}
 }
