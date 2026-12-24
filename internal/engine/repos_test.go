@@ -346,3 +346,79 @@ steps:
 		t.Fatalf("%q", kept)
 	}
 }
+
+// Failed runs keep their worktrees, so a setup that can't work must fail
+// before creating any.
+func TestRepoSetupFailsBeforeWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	app, plain, empty := gitRepo(t), t.TempDir(), t.TempDir()
+	gitT(t, empty, "init", "-q")
+	release := filepath.Join(t.TempDir(), "release")
+	gitT(t, app, "worktree", "add", "-q", "-b", "release", release)
+	gitT(t, release, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "only on release")
+	for path, want := range map[string]string{
+		plain:                        "not a git repository",
+		empty:                        "HEAD",
+		filepath.Join(plain, "gone"): "is not a directory",
+		release:                      "another worktree of the main workdir's repository",
+	} {
+		e, fl := setupProject(t, `
+repos:
+  x: {path: `+path+`, write: true}
+agents: {dry: {harness: echo}}
+`, `
+steps:
+  s: {parallel: {count: 3, agent: dry, prompt: hi, workdir: `+app+`, worktree: true, repos: [x]}}
+`)
+		r, _ := runFlow(t, e, fl, nil)
+		if r.Status != store.StatusFailed || !strings.Contains(r.Error, "repo x: ") || !strings.Contains(r.Error, want) {
+			t.Errorf("%s: %s %q", want, r.Status, r.Error)
+		}
+		if b := gitT(t, app, "branch", "--list", "mola/*"); b != "" {
+			t.Errorf("%s: created %s", want, b)
+			for _, name := range strings.Fields(strings.ReplaceAll(b, "+", "")) {
+				gitT(t, app, "update-ref", "-d", "refs/heads/"+name)
+			}
+		}
+	}
+}
+
+// A repo inside the main workdir's Git repository must use the branch's main
+// worktree, even if the two paths are in different worktrees of it. A second
+// step on the winner is one such case.
+func TestRepoSharesLinkedWorktree(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	app := gitRepo(t, "vendor/inner/x")
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitT(t, app, "worktree", "add", "-q", "-b", "feature", linked)
+	e, fl := setupProject(t, `
+repos:
+  inner: {path: `+filepath.Join(app, "vendor", "inner")+`, write: true}
+agents: {sh: {harness: sh}}
+harnesses:
+  sh: {command: [sh, -ec, 'read p || true; test "$MOLA_REPO_INNER" -ef vendor/inner; cat vendor/inner/x; if test "$p" = first; then echo improved > vendor/inner/x; git -c user.name=t -c user.email=t@t commit -qam improve; fi']}
+`, `
+steps:
+  a:
+    parallel: {count: 1, agent: sh, prompt: first, workdir: `+linked+`, worktree: true, repos: [inner], select: vote}
+    next: b
+  b:
+    parallel: {count: 2, agent: sh, prompt: second, workdir: '{{ .Steps.a.WinnerWorkdir }}', worktree: true, repos: [inner], select: vote}
+`)
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	if steps[1].Output != "improved\n" {
+		t.Errorf("b read %q", steps[1].Output)
+	}
+	cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+	must(t, err)
+	for _, c := range cs {
+		if len(c.Repos) != 0 {
+			t.Errorf("split into %+v", c.Repos)
+		}
+	}
+}

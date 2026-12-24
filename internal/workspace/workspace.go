@@ -33,7 +33,7 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if filepath.Base(name) != name || name == "." || name == ".." {
 		return nil, fmt.Errorf("invalid workspace name %q", name)
 	}
-	repo, prefix, err := Locate(ctx, dir)
+	repo, prefix, err := locate(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -82,14 +82,30 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	return w, nil
 }
 
-// Locate returns the Git top-level directory containing dir and dir's
+// locate returns the Git top-level directory containing dir and dir's
 // path relative to it ("" or ending in a slash).
-func Locate(ctx context.Context, dir string) (repo, prefix string, err error) {
+func locate(ctx context.Context, dir string) (repo, prefix string, err error) {
 	if repo, err = command(ctx, dir, Git, "rev-parse", "--show-toplevel"); err != nil {
 		return "", "", err
 	}
 	prefix, err = command(ctx, dir, Git, "rev-parse", "--show-prefix")
 	return repo, prefix, err
+}
+
+// CommonDir returns the Git directory shared by every worktree of the
+// repository containing dir.
+func CommonDir(ctx context.Context, dir string) (string, error) {
+	common, err := command(ctx, dir, Git, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(common)
+}
+
+// Contains reports whether commit's history includes ancestor.
+func Contains(ctx context.Context, repo, commit, ancestor string) (bool, error) {
+	missing, err := command(ctx, repo, Git, "rev-list", "--max-count=1", ancestor, "^"+commit)
+	return missing == "", err
 }
 
 func (w *Checkout) head(ctx context.Context) (string, error) {

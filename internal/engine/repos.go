@@ -59,32 +59,96 @@ func (e *Engine) repoDirs(tctx *Context, lists ...[]string) (dirs, write []strin
 	return dirs, write, nil
 }
 
-// isolateRepos gives a branch its own worktree of each writable repo in
-// parallel.repos. A repo inside a Git repository the branch already has a
-// worktree of reuses that worktree. It returns the branch's repo paths and
-// the worktrees it created, which may be set even when err is not nil.
-func (e *Engine) isolateRepos(ctx context.Context, batch *workspace.Batch, main *workspace.Checkout, pa *config.Parallel,
-	paths map[string]any, runDir, runID, name string) (map[string]any, []repoCheckout, error) {
-	out := maps.Clone(paths)
-	have := map[string]*workspace.Checkout{main.Repo: main}
-	var created []repoCheckout
-	for _, repo := range pa.Repos {
-		if !e.Project.Repos[repo].Write {
+// repoSource is a writable repo of a parallel step.
+type repoSource struct {
+	name   string
+	src    workspace.Source
+	common string // Git directory shared by all worktrees of its repository
+	inMain bool   // in the same Git repository as the branch's workdir
+}
+
+// repoSources looks up the step's repos before any worktree exists, because a
+// failed run keeps its worktrees.
+func (e *Engine) repoSources(ctx context.Context, tctx *Context, names []string) ([]repoSource, error) {
+	if _, _, err := e.repoDirs(tctx, names); err != nil {
+		return nil, err
+	}
+	var out []repoSource
+	for _, name := range names {
+		if !e.Project.Repos[name].Write {
 			continue
 		}
-		top, prefix, err := workspace.Locate(ctx, repoPath(paths, repo))
+		src, err := workspace.Resolve(ctx, repoPath(tctx.Repos, name))
 		if err != nil {
-			return out, created, fmt.Errorf("repo %s: %w", repo, err)
+			return nil, fmt.Errorf("repo %s: %w", name, err)
 		}
-		w := have[top]
-		if w == nil {
-			if w, err = batch.Create(ctx, repoPath(paths, repo), runDir, runID, name+"."+repo); err != nil {
-				return out, created, fmt.Errorf("repo %s: %w", repo, err)
+		common, err := workspace.CommonDir(ctx, src.Repo)
+		if err != nil {
+			return nil, fmt.Errorf("repo %s: %w", name, err)
+		}
+		out = append(out, repoSource{name: name, src: src, common: common})
+	}
+	return out, nil
+}
+
+// markMain finds the repos in workdir's Git repository, which will use the
+// branch's main worktree. A repo can be in another worktree of it, such as the
+// original checkout when workdir is an earlier winner's. That only works if
+// workdir has the repo's commits; the branch would silently miss them.
+func markMain(ctx context.Context, workdir string, repos []repoSource) ([]repoSource, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	main, err := workspace.Resolve(ctx, workdir)
+	if err != nil {
+		return nil, err
+	}
+	common, err := workspace.CommonDir(ctx, main.Repo)
+	if err != nil {
+		return nil, err
+	}
+	repos = slices.Clone(repos)
+	for i, r := range repos {
+		if r.common != common {
+			continue
+		}
+		if r.src.Repo != main.Repo {
+			ok, err := workspace.Contains(ctx, main.Repo, main.Commit, r.src.Commit)
+			if err != nil {
+				return nil, fmt.Errorf("repo %s: %w", r.name, err)
 			}
-			have[top] = w
-			created = append(created, repoCheckout{repo, w})
+			if !ok {
+				return nil, fmt.Errorf("repo %s: %s is another worktree of the main workdir's repository, with commits that %s doesn't have", r.name, r.src.Repo, main.Repo)
+			}
 		}
-		out[repo] = filepath.Join(w.Root, prefix)
+		repos[i].inMain = true
+	}
+	return repos, nil
+}
+
+// isolateRepos gives a branch its own worktree of each writable repo. A repo
+// inside a Git repository the branch already has a worktree of reuses that
+// worktree. It returns the branch's repo paths and the worktrees it created,
+// which may be set even when err is not nil.
+func isolateRepos(ctx context.Context, batch *workspace.Batch, main *workspace.Checkout, repos []repoSource,
+	c *Context, name string) (map[string]any, []repoCheckout, error) {
+	out := maps.Clone(c.Repos)
+	have := map[string]*workspace.Checkout{}
+	var created []repoCheckout
+	for _, r := range repos {
+		w := have[r.src.Repo]
+		if r.inMain {
+			w = main
+		}
+		if w == nil {
+			var err error
+			if w, err = batch.Create(ctx, r.src.Repo, c.RunDir, c.RunID, name+"."+r.name); err != nil {
+				return out, created, fmt.Errorf("repo %s: %w", r.name, err)
+			}
+			have[r.src.Repo] = w
+			created = append(created, repoCheckout{r.name, w})
+		}
+		out[r.name] = filepath.Join(w.Root, r.src.Prefix)
 	}
 	return out, created, nil
 }
