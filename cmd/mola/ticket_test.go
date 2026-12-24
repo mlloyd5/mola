@@ -883,6 +883,68 @@ func TestTicketListAndNotes(t *testing.T) {
 	}
 }
 
+// A note that search finds can be read: search shows where the words are, and
+// show and context say how many notes they leave out and how to see them.
+func TestTicketSearchFindsOldNote(t *testing.T) {
+	ticketEnv(t)
+	dir := ticketProject(t, "")
+	id := ok(t, dir, "", "new", "Slow start")
+	other := ok(t, dir, "", "new", "Zanzibar office")
+	ok(t, dir, "", "note", id, "Root cause:\nthe zanzibar mirror times out")
+	hint := "mola ticket show " + id + " -notes 0"
+	if out := ok(t, dir, "", "show", id) + ok(t, dir, "", "context", id); strings.Contains(out, hint) {
+		t.Fatalf("nothing is left out yet:\n%s", out)
+	}
+	for i := range 6 {
+		ok(t, dir, "", "note", id, fmt.Sprint("attempt ", i))
+	}
+
+	out := ok(t, dir, "", "search", "zanzibar")
+	if !strings.Contains(out, "note: Root cause: the zanzibar mirror times out") || !strings.Contains(out, "mola ticket show <id> -notes 0") {
+		t.Fatalf("search:\n%s", out)
+	}
+	type hit struct {
+		ID    string `json:"id"`
+		Match struct {
+			Field string `json:"field"`
+			Text  string `json:"text"`
+		} `json:"match"`
+	}
+	hits := decode[[]hit](t, ok(t, dir, "", "search", "zanzibar", "-json"))
+	if len(hits) != 2 {
+		t.Fatal(hits)
+	}
+	for _, h := range hits {
+		if want := map[string]string{id: "note", other: "title"}[h.ID]; h.Match.Field != want || !strings.Contains(strings.ToLower(h.Match.Text), "zanzibar") {
+			t.Errorf("%+v, want field %s", h, want)
+		}
+	}
+	// The title is listed anyway, so a match elsewhere is the one to show.
+	if hits := decode[[]hit](t, ok(t, dir, "", "search", "slow zanzibar", "-json")); len(hits) != 1 || hits[0].Match.Field != "note" {
+		t.Fatalf("%+v", hits)
+	}
+	if out := ok(t, dir, "", "search", "nowhere", "-json"); out != "[]" {
+		t.Fatal(out)
+	}
+
+	for _, cmd := range []string{"show", "context"} {
+		if out := ok(t, dir, "", cmd, id); !strings.Contains(out, "\n2 older notes not shown: "+hint+"\n") {
+			t.Errorf("%s:\n%s", cmd, out)
+		}
+		if n := decode[struct {
+			Older int `json:"older_notes"`
+		}](t, ok(t, dir, "", cmd, id, "-json")).Older; n != 2 {
+			t.Errorf("%s -json: %d", cmd, n)
+		}
+	}
+	if out := ok(t, dir, "", "show", id, "-notes", "6"); !strings.Contains(out, "\n1 older note not shown: ") {
+		t.Error(out)
+	}
+	if out := ok(t, dir, "", "show", id, "-notes", "0"); !strings.Contains(out, "zanzibar") || strings.Contains(out, "not shown") {
+		t.Error(out)
+	}
+}
+
 func TestTicketClaimNumericRevision(t *testing.T) {
 	ticketEnv(t)
 	dir := ticketProject(t, "")

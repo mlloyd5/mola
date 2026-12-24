@@ -30,7 +30,7 @@ Reads (-json for JSON; a project with no tickets yet reads as empty):
   list [-status S] [-label L] [-type T] [-all]
                               repeatable; every status but closed by default
   ready                       unblocked, unassigned tickets in run order
-  search <words> [-limit N]   tickets holding every word, best first
+  search <words> [-limit N]   tickets holding every word, best first, and where
   context <id>                a short summary for an agent's prompt
 
 Writes (-rev N refuses a ticket changed since revision N, with exit 13;
@@ -314,6 +314,7 @@ func (c *ticketCmd) firstStore(n ticketdb.New) (*ticketdb.Store, error) {
 type ticketView struct {
 	ticketdb.Ticket
 	Notes []ticketNote `json:"notes"`
+	Older int          `json:"older_notes"` // how many Notes leaves out
 }
 
 type ticketNote struct {
@@ -323,13 +324,14 @@ type ticketNote struct {
 }
 
 // notes returns the last n notes on id, or all of them for 0, oldest
-// first. Any event may carry one, such as the dashboard's close.
-func notes(ctx context.Context, s *ticketdb.Store, id string, n int) ([]ticketNote, error) {
+// first, and how many older ones there are. Any event may carry a note, such
+// as the dashboard's close.
+func notes(ctx context.Context, s *ticketdb.Store, id string, n int) (out []ticketNote, older int, err error) {
 	events, err := s.Events(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	out := []ticketNote{}
+	out = []ticketNote{}
 	for _, e := range events {
 		var d struct {
 			Note string `json:"note"`
@@ -339,9 +341,20 @@ func notes(ctx context.Context, s *ticketdb.Store, id string, n int) ([]ticketNo
 		}
 	}
 	if n > 0 {
-		out = out[max(0, len(out)-n):]
+		older = max(0, len(out)-n)
 	}
-	return out, nil
+	return out[older:], older, nil
+}
+
+// olderNotes says that notes were left out and how to read them, or "".
+func olderNotes(id string, n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("1 older note not shown: mola ticket show %s -notes 0\n", id)
+	}
+	return fmt.Sprintf("%d older notes not shown: mola ticket show %s -notes 0\n", n, id)
 }
 
 func (c *ticketCmd) show(ctx context.Context, args []string) error {
@@ -365,7 +378,7 @@ func (c *ticketCmd) show(ctx context.Context, args []string) error {
 		return err
 	}
 	v := ticketView{Ticket: t}
-	if v.Notes, err = notes(ctx, s, id, *n); err != nil {
+	if v.Notes, v.Older, err = notes(ctx, s, id, *n); err != nil {
 		return err
 	}
 	if *asJSON {
@@ -398,7 +411,7 @@ func printTicket(w io.Writer, v ticketView) {
 		}
 	}
 	if len(v.Notes) > 0 {
-		fmt.Fprintln(w, "\nnotes:")
+		fmt.Fprintf(w, "\nnotes:\n%s", olderNotes(t.ID, v.Older))
 	}
 	for _, n := range v.Notes {
 		fmt.Fprintf(w, "%s %s:\n%s\n", n.At, displayName(n.Actor), indent(displayText(n.Text)))
@@ -492,13 +505,57 @@ func (c *ticketCmd) search(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	hits := []ticketHit{}
 	ts, err := c.read(func(s *ticketdb.Store) ([]ticketdb.Ticket, error) {
-		return s.Search(ctx, query, ticketdb.AllWords, *limit)
+		ts, err := s.Search(ctx, query, ticketdb.AllWords, *limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range ts {
+			m, err := s.MatchIn(ctx, query, t.ID)
+			if err != nil {
+				return nil, err
+			}
+			hits = append(hits, ticketHit{t, m})
+		}
+		return ts, nil
 	})
 	if err != nil {
 		return err
 	}
-	return c.printList(ts, *asJSON)
+	if *asJSON {
+		return writeJSON(c.out, hits)
+	}
+	if len(ts) == 0 {
+		return c.printList(ts, false)
+	}
+	return c.printHits(hits)
+}
+
+// ticketHit is a ticket search found and where its words are.
+type ticketHit struct {
+	ticketdb.Ticket
+	Match ticketdb.Match `json:"match"`
+}
+
+func (c *ticketCmd) printHits(hits []ticketHit) error {
+	w := tabwriter.NewWriter(c.out, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSTATUS\tP\tTYPE\tTITLE\tMATCH")
+	inNote := false
+	for _, h := range hits {
+		match := h.Match.Field
+		if match != "title" {
+			// One line: the text may span several.
+			match += ": " + strings.Join(strings.Fields(h.Match.Text), " ")
+		}
+		inNote = inNote || h.Match.Field == "note"
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\n", h.ID, h.Status, h.Priority, h.Type, displayName(truncate(h.Title, 80)), displayName(truncate(match, 120)))
+	}
+	if err := w.Flush(); err != nil || !inNote {
+		return err
+	}
+	_, err := fmt.Fprintln(c.out, "\nmola ticket show <id> -notes 0 prints every note.")
+	return err
 }
 
 // read runs fn on the store; no store is no tickets.
@@ -537,6 +594,7 @@ type ticketContext struct {
 	Blockers []ticketBrief   `json:"blockers"` // open tickets it waits for
 	Parents  []ticketBrief   `json:"parents"`
 	Notes    []ticketNote    `json:"notes"`
+	Older    int             `json:"older_notes"` // how many Notes leaves out
 	Related  []ticketBrief   `json:"related"`
 }
 
@@ -592,7 +650,7 @@ func gatherContext(ctx context.Context, s *ticketdb.Store, id string) (ticketCon
 			tc.Blockers = append(tc.Blockers, brief(o))
 		}
 	}
-	if tc.Notes, err = notes(ctx, s, id, recentNotes); err != nil {
+	if tc.Notes, tc.Older, err = notes(ctx, s, id, recentNotes); err != nil {
 		return ticketContext{}, err
 	}
 	// Any word of the title: requiring all of them finds little else.
@@ -654,7 +712,7 @@ func formatContext(tc ticketContext) string {
 	briefs("Waiting for", tc.Blockers)
 	briefs("Part of", tc.Parents)
 	if len(tc.Notes) > 0 {
-		b.WriteString("\n## Recent notes\n\n")
+		b.WriteString("\n## Recent notes\n\n" + olderNotes(t.ID, tc.Older))
 	}
 	for _, n := range tc.Notes {
 		fmt.Fprintf(&b, "- %s, %s:\n%s\n", n.At, displayName(clip(n.Actor, briefTitleBytes)), capText(indent(displayText(n.Text)), noteBytes))
