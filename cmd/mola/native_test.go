@@ -316,6 +316,23 @@ func TestTicketRefusedWithTicketsLeftInBeads(t *testing.T) {
 	}
 	ok(t, dir, "", "list")
 
+	// A project that reads no tickets has nothing to move: validate accepts
+	// it, as serve does. mola ticket still refuses it.
+	cron := ticketProject(t, "")
+	if err := os.Mkdir(filepath.Join(cron, "flows"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cron, "flows", "tidy.yaml"), []byte("trigger: {type: cron, schedule: '@daily'}\nsteps:\n  s: {shell: 'true'}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(cron, ".beads"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := mola(t, "", "-C", cron, "validate"); err != nil || !strings.Contains(out, "1 flows") {
+		t.Fatal(out, err)
+	}
+	fails(t, cron, "found Beads tickets", "new", "x")
+
 	beads := ticketProject(t, "tickets: {source: beads}\n")
 	for _, args := range [][]string{{"ticket", "list"}, {"ticket", "import", "-from-beads"}, {"route"}} {
 		if _, err := mola(t, "", append([]string{"-C", beads}, args...)...); err == nil || !strings.Contains(err.Error(), "tickets.source: beads is no longer supported") {
