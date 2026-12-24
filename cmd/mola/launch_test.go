@@ -97,10 +97,15 @@ func TestStartingSeveralFlows(t *testing.T) {
 	c.m.eng.Project, _ = config.Load(filepath.Join(c.root, "api"))
 	c.m.tab = tabFlows
 	token := "ghp_" + strings.Repeat("a", 36)
+	quiet := true
 	fakeLaunch(t, func(p *config.Project, args []string) *worker {
 		switch args[1] {
 		case "a-cron":
 			return ended(t, "no new events\n", nil)
+		case "c-script":
+			if quiet {
+				return ended(t, "", nil)
+			}
 		case "b-script":
 			return ended(t, "one\nmola: trigger script exited 1: "+token+"\n", errors.New("exit status 1"))
 		}
@@ -121,6 +126,13 @@ func TestStartingSeveralFlows(t *testing.T) {
 	if got := c.m.message; !strings.HasPrefix(got, "Poll b-script in api failed: mola: trigger script exited 1: [REDACTED") || strings.Contains(got, token) {
 		t.Fatal(got)
 	}
+
+	c.choose("c-script   ·")
+	c.update(c.decideBatch("n")())
+	if got := c.m.message; !strings.HasPrefix(got, "Poll c-script in api finished: it printed nothing · log ") {
+		t.Fatal(got)
+	}
+	quiet = false
 
 	c.mark("a-cron   ·", "b-script   ·", "c-script   ·")
 	c.press("n")
