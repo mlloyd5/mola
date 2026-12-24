@@ -43,13 +43,13 @@ func (c *console) approved(project, id string) bool {
 }
 
 // interrupted leaves a delivery whose worker stopped without reporting back.
-func (c *console) interrupted(id string) {
+func (c *console) interrupted(id, runID string) {
 	c.t.Helper()
 	ctx, db := c.t.Context(), c.m.eng.Store
 	c.check(db.Enqueue(ctx, "fix", "", "", []event.Event{{ID: id}}))
 	claim, err := db.Claim(ctx, "fix")
 	c.check(err)
-	run := &store.Run{ID: id + "-run", Flow: "fix", EventID: id, Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}
+	run := &store.Run{ID: runID, Flow: "fix", EventID: id, Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}
 	c.check(db.StartRun(ctx, run, claim.Token))
 	fin := time.Now()
 	run.Status, run.Error, run.FinishedAt = store.StatusFailed, "timed out", &fin
@@ -100,6 +100,21 @@ func TestMarksDropWhenTheRowChanges(t *testing.T) {
 	c.marks(0)
 }
 
+// A delivery keeps its number when it is retried. If the retry is interrupted
+// as well, that is another worker to check.
+func TestMarkDropsWhenRetryIsInterrupted(t *testing.T) {
+	c := newConsole(t)
+	c.interrupted("e1", "run-one")
+	c.refresh()
+	c.mark("#1")
+	c.check(c.m.eng.Store.Resolve(t.Context(), 1, "retry"))
+	c.interrupted("e1", "run-two")
+	if got := c.refresh(); !strings.Contains(got, "#1 changed and was unmarked") {
+		t.Fatal(got)
+	}
+	c.marks(0)
+}
+
 // A change after the question opened is refused for that ticket alone, which
 // stays marked until the next reading shows the change.
 func TestBatchRefusesATicketThatJustChanged(t *testing.T) {
@@ -118,6 +133,45 @@ func TestBatchRefusesATicketThatJustChanged(t *testing.T) {
 	// The result stays readable when the change arrives.
 	c.refresh()
 	if c.marks(0); !strings.Contains(c.m.message, want) || !strings.Contains(c.m.message, "was unmarked") {
+		t.Fatal(c.m.message)
+	}
+}
+
+// A result that arrives after another list was opened marks nothing there.
+func TestFailuresAreMarkedOnTheirOwnList(t *testing.T) {
+	c, tk := onWork(t, "One", "Two")
+	c.mark(tk[0].ID, tk[1].ID)
+	c.press("a")
+	c.edit("web", tk[0].ID, "delete everything")
+	cmd := c.press("y")
+	c.press("1")
+	c.update(cmd())
+	if len(c.m.marked) != 0 || !strings.Contains(c.m.message, "1 failed") {
+		t.Fatal(c.m.marked, c.m.message)
+	}
+}
+
+// Enter waits for the end of the list like y, and arrows scroll while typing.
+func TestBatchCloseIsReadToTheEnd(t *testing.T) {
+	var titles []string
+	for i := range 30 {
+		titles = append(titles, fmt.Sprintf("Idea %d", i))
+	}
+	c, _ := onWork(t, titles...)
+	c.press("*")
+	c.press("x")
+	c.typeText("jk")
+	for !c.m.textEnd() {
+		if c.press("enter") != nil || c.m.confirm == nil || !strings.Contains(c.text(), "read the rest, then enter") {
+			t.Fatal("enter worked before the list was read:", c.text())
+		}
+		c.update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	if got := c.text(); !strings.Contains(got, "reason, optional: jk█") {
+		t.Fatal(got)
+	}
+	c.update(c.press("enter")())
+	if c.m.message != "Close: 30 done" {
 		t.Fatal(c.m.message)
 	}
 }
@@ -192,8 +246,8 @@ func TestBatchListsEveryTicketAndItsFlow(t *testing.T) {
 // Mola can't tell whether an old worker has stopped, so a batch must ask too.
 func TestBatchRetryAsksAboutWorkers(t *testing.T) {
 	c := newConsole(t)
-	c.interrupted("e1")
-	c.interrupted("e2")
+	c.interrupted("e1", "e1-run")
+	c.interrupted("e2", "e2-run")
 	c.refresh()
 	c.press("r")
 	if got := c.m.confirm.ask; got != "Worker stopped and effects checked? Run #1 again from the start?" {
@@ -254,6 +308,18 @@ func TestMarksAreClearedByKeys(t *testing.T) {
 	c.marks(2)
 	c.choose("web   ·")
 	c.space()
+	c.marks(0)
+	// A second * also unmarks a row that offers nothing, marked by hand.
+	theirs := c.create("web", ticketdb.New{Title: "Started", Type: "task", Labels: []string{"approved"}})
+	_, err := c.store("web").Claim(t.Context(), ticketdb.Actor{Run: "elsewhere"}, theirs.ID, "1")
+	c.check(err)
+	_, err = c.store("web").RemoveLabel(t.Context(), ticketdb.Operator, theirs.ID, "approved", ticket.Guard{})
+	c.check(err)
+	c.refresh()
+	c.mark(theirs.ID)
+	c.press("*")
+	c.marks(3)
+	c.press("*")
 	c.marks(0)
 	for name, press := range map[string]func(){
 		"esc":    func() { c.press("esc") },
