@@ -254,12 +254,13 @@ type Actor struct{ Run string }
 ```
 
 In order: scan `text` (every new title, description, acceptance, note and
-label) and the actor's run ID before taking the lock, refusing likely secrets
-and invalid UTF-8; begin; `UPDATE tickets SET revision =
-revision + 1, updated_at = max(?, updated_at) WHERE id = ? AND <guard>
-RETURNING ...` (`updated_at` never goes back, even if the clock does, since
-import refuses a ticket updated before it was created); run `fn`; insert the event; refresh search; commit. The guard is part of the
-`UPDATE` itself, so two processes can't both pass it. No row back means
+label) and the actor's run ID before taking the lock, refusing likely
+secrets and invalid UTF-8; begin; `UPDATE tickets SET revision = revision +
+1, updated_at = max(?, updated_at) WHERE id = ? AND <guard> RETURNING ...`
+(`updated_at` never goes back, even if the clock does, since import refuses
+a ticket updated before it was created); run `fn`; insert the event; refresh
+search; commit. The guard is part of the `UPDATE` itself, so two processes
+can't both pass it. No row back means
 `ticket.ErrChanged` if the ID exists and "no ticket <id>" otherwise. Creating
 a ticket is the same steps around an `INSERT`. `fn` changes the ticket in
 memory and may query `tx` to check a rule; `change` writes the fields, labels
@@ -563,7 +564,8 @@ Conventions:
   Each field and note is its own search row, so "every word" intersects one
   `MATCH` per word; results are ranked by the ticket's best row for any of
   the words. A word with no letter or digit (`&`, `-`) is ignored, since it
-  matches no row, and more than 100 different words are refused. `context` uses the any-word mode (`ticketdb.AnyWord`).
+  matches no row, and more than 100 different words are refused. `context`
+  uses the any-word mode (`ticketdb.AnyWord`).
 - `-json` uses the event's field names (`type`, `acceptance`, `labels`,
   `revision` as a string), not Beads' (`issue_type`, `acceptance_criteria`).
   A ticket's string fields are always present, `""` when empty, except
@@ -579,15 +581,14 @@ Conventions:
   characters, zero-width spaces, variation selectors above U+E0100) as `?`,
   like `displayName` and the dashboard, so text an agent would read can't hide
   from the operator who approves it. Zero-width joiners and an emoji's own
-  variation selector stay. Multi-line fields
-  keep their newlines and tabs. Titles in `list` are cut to 80 characters
-  (runes, which is what `tabwriter` counts), never inside a character. The
+  variation selector stay. Multi-line fields keep their newlines and tabs.
+  Titles in `list` and `search` are cut to 80 characters (runes, which is what `tabwriter` counts), never inside a character. The
   flag package's errors repeat the argument, so they get the same treatment.
 - `context` is bounded: the five latest notes (and, when there are more, how
   many and the command that prints them), five related tickets (the
-  title's words, any of them but common ones such as "the" and "add", by bm25,
-  the ticket itself left out), and open
-  `waits_for` tickets and `parent`s, five of each with a count of the rest.
+  title's words, any of them but common ones such as "the" and "add", by
+  bm25, the ticket itself left out), and open `waits_for` tickets and
+  `parent`s, five of each with a count of the rest.
   Each part has its own byte cap and truncation mark (description 1600,
   acceptance 600, each note 500, titles 200 or 80), so a long description
   can't push the notes out; together they keep the output under 8 KB, and a
