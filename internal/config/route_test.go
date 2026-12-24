@@ -233,6 +233,11 @@ func TestCouncilValidation(t *testing.T) {
 		{councilYAML + route, flows(strings.Replace(councilFlow, "count: 3", "count: 4", 1)), "needs quorum: 3 or more"},
 		{councilYAML + route, flows(strings.Replace(councilFlow, councilLimits, "", 1)), "council flows need limits.objective_fields: [issue]"},
 		{councilYAML + route, flows(strings.Replace(councilFlow, "[issue]", "[id]", 1)), "council flows need limits.objective_fields: [issue]"},
+		// A failed call has no price, so one outage would use up a cost limit.
+		{councilYAML + route, flows(strings.Replace(councilFlow, "max_objective_runs: 5", "max_objective_cost_usd: 1, reserve_usd: 0.1", 1)), "can't use max_objective_cost_usd"},
+		{councilYAML + route, flows(strings.Replace(councilFlow, "max_objective_runs: 5", "max_objective_runs: 5, max_objective_cost_usd: 1, reserve_usd: 0.1", 1)), "can't use max_objective_cost_usd"},
+		{councilYAML + "settings: {limits: {objective_fields: [issue], max_objective_cost_usd: 1, reserve_usd: 0.1}}\n" + route, flows(councilFlow), "settings.limits"},
+		{councilYAML + route, flows(strings.Replace(councilFlow, "max_objective_runs: 5", "max_objective_runs: 3", 1)), "needs max_objective_runs: 4 or more"},
 		{councilYAML + "routes: [{match: {council: {}}, flow: f}]\n", flows(councilFlow), "council must not be empty"},
 	} {
 		_, err := Load(routeProject(t, c.yaml, c.flows))

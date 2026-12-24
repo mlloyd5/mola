@@ -327,6 +327,26 @@ func TestCouncilStopsTrying(t *testing.T) {
 	}
 }
 
+// The smallest run limit a project may set still outlasts an outage.
+func TestCouncilRecoversWithinItsRunLimit(t *testing.T) {
+	was := councilRetries
+	councilRetries = []time.Duration{-time.Second, -time.Second} // due at once
+	defer func() { councilRetries = was }()
+	c := newCouncil(t, map[string]string{"flows/triage.yaml": strings.Replace(councilFlow,
+		"max_objective_runs: 4", fmt.Sprint("max_objective_runs: ", config.MinCouncilRuns), 1)})
+	id := c.create("a")
+	c.votes("down", "down", "down")
+	for range len(councilRetries) + 1 {
+		c.fail(store.CouncilDue, "rate limited")
+	}
+	c.triage(0) // it has stopped trying
+	c.votes("easy", "easy", "easy")
+	if n, err := c.srv.Triage(t.Context(), c.src, store.CouncilNow); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	c.want(id, ticket.Unapproved, "fix")
+}
+
 // The council's own limit holds the ticket: it is neither a split nor tried
 // again on every poll.
 func TestCouncilRunsPerTicketAreBounded(t *testing.T) {

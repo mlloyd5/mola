@@ -352,7 +352,7 @@ routes:
     flow: plan                 # also catches tickets the council split on
 ```
 
-The council flow has `trigger: {type: council}`, a limit on runs or cost per ticket like any ticket flow, and a [parallel vote](#parallel) whose `vote_fields` list every field:
+The council flow has `trigger: {type: council}`, a limit on runs per ticket, and a [parallel vote](#parallel) whose `vote_fields` list every field:
 
 ```yaml
 # flows/triage.yaml
@@ -380,6 +380,7 @@ A field's verdict counts when the `quorum` agreed on one of the listed values, c
 - **A verdict is for what was judged**: the ticket's title, description, acceptance, type and priority, and the council itself (`tickets.council`, the flow file, its prompt files and the agents and custom harnesses it uses). Approving, labelling, claiming or noting a ticket doesn't pay for another run; editing its text does. Changing the council judges every open ticket that needs it again, and pays for that. The flow's event holds only these ticket fields and `.issue`, not labels.
 - A rule that needs a verdict the ticket doesn't have yet holds the ticket as `triaging`. Later rules can't take it in the meantime, so a catch-all never runs work the council hasn't seen. Other conditions are checked first, so a `type: bug` rule doesn't wait for the council on a task.
 - **An outage is not a split.** If too few agents gave a usable answer to settle a field, there is no verdict and the ticket stays `triaging`. `serve` tries again after 5 minutes and then after an hour; after the third failure it stops, and the ticket is listed on the Attention screen. `mola triage` tries them all right away. If no agent answers at all, the sweep ends with that ticket rather than using up a try on every other one. `mola route <ticket>` shows the reason. A failed `-force` leaves the earlier verdict in place.
+- **The limit per ticket is on runs**, `max_objective_runs`, and must be at least 4, because runs that fail in an outage count. `max_objective_cost_usd` is refused here: a failed call reports no price, and that limit then blocks every later run for its ticket. `max_cost_usd` still caps each run.
 - **When a ticket reaches the flow's run limit** it stays `triaging`, and trying again doesn't help. Raising the limit alone doesn't either, because a limit is fixed by a ticket's first run: give the flow a new `limits.objective_group` name, which starts the count, and all judging, again.
 - An approval is for one flow. If you edit an approved ticket and the new verdict sends it elsewhere, it is `unapproved` until you approve the new flow; the same goes for `-force`. If the flow stays the same, so does the approval.
 - The verdict reaches ticket flows as `.Event.council.<field>`, holding only the fields the council agreed on.
