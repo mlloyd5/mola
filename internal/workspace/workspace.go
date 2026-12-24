@@ -128,15 +128,71 @@ func (w *Checkout) Inspect(ctx context.Context) (head string, dirty bool, err er
 	return head, status != "", err
 }
 
-// Remove only retires an unchanged, clean checkout. Neither backend may
-// force-remove files or delete the candidate branch.
-func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
+// CheckRemovable fails if the checkout changed since recordedHead was
+// recorded, or if Git would refuse to remove it. Git only says so when asked
+// to remove it, which is too late for a branch with several worktrees.
+func (w *Checkout) CheckRemovable(ctx context.Context, recordedHead string) error {
 	head, dirty, err := w.Inspect(ctx)
 	if err != nil {
 		return err
 	}
 	if dirty || head != recordedHead {
-		return fmt.Errorf("workspace changed since evaluation")
+		return fmt.Errorf("workspace changed")
+	}
+	if locked, err := w.gitPathExists(ctx, "locked"); err != nil {
+		return err
+	} else if locked {
+		return fmt.Errorf("worktree is locked")
+	}
+	sub, err := w.hasSubmodule(ctx)
+	if err != nil {
+		return err
+	}
+	if sub {
+		return fmt.Errorf("worktree has an initialized submodule")
+	}
+	return nil
+}
+
+// hasSubmodule makes the same checks as git worktree remove: a modules
+// directory from git submodule update, or a repository at a submodule's path.
+func (w *Checkout) hasSubmodule(ctx context.Context) (bool, error) {
+	if found, err := w.gitPathExists(ctx, "modules"); err != nil || found {
+		return found, err
+	}
+	files, err := command(ctx, w.Root, Git, "ls-files", "--stage", "-z")
+	if err != nil {
+		return false, err
+	}
+	for _, f := range strings.Split(files, "\x00") {
+		info, path, _ := strings.Cut(f, "\t")
+		if !strings.HasPrefix(info, "160000 ") {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(w.Root, path, ".git")); err == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (w *Checkout) gitPathExists(ctx context.Context, name string) (bool, error) {
+	path, err := command(ctx, w.Root, Git, "rev-parse", "--path-format=absolute", "--git-path", name)
+	if err != nil {
+		return false, err
+	}
+	if _, err = os.Lstat(path); os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Remove only retires an unchanged, clean checkout. Neither backend may
+// force-remove files or delete the candidate branch.
+func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
+	err := w.CheckRemovable(ctx, recordedHead)
+	if err != nil {
+		return err
 	}
 	if w.Backend == Worktrunk {
 		_, err = command(ctx, w.Repo, "wt", "remove", "--no-delete-branch", "--foreground", "--no-hooks", w.Root)
