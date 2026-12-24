@@ -132,6 +132,9 @@ func (p *Project) validateParallel(st *Step) error {
 		if pa.Checkpoint != "tracked" || pa.SelectMode() != SelectBest || strings.TrimSpace(pa.Verify) == "" {
 			return fmt.Errorf("step %s: experiments require worktree: true, checkpoint: tracked, select: best and verify", st.ID)
 		}
+		if strings.Contains(pa.Verify, "MOLA_REPO_") {
+			return fmt.Errorf("step %s: verify does not receive MOLA_REPO_ variables", st.ID)
+		}
 		for _, b := range pa.Branches {
 			if b.Workdir != "" {
 				return fmt.Errorf("step %s: set one shared parallel.workdir for an experiment", st.ID)
