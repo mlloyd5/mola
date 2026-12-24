@@ -579,3 +579,21 @@ func TestParseSets(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+// Two runs of one event fail the same way but are decided separately.
+func TestFailedRunsOfOneEventMarkSeparately(t *testing.T) {
+	c := newConsole(t)
+	db := c.m.eng.Store
+	c.finish(db, "run-one", "manual:1", "{}", store.StatusFailed, "broke")
+	c.finish(db, "run-two", "manual:1", "{}", store.StatusFailed, "broke")
+	c.refresh()
+	c.m.selectRow(0)
+	c.space()
+	if got := c.m.markCount(); got != 1 || c.m.pos != 1 {
+		t.Fatal("marked", got, "at", c.m.pos, c.text())
+	}
+	c.space()
+	if got := c.m.markCount(); got != 2 {
+		t.Fatal("marked", got, c.text())
+	}
+}
