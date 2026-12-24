@@ -195,7 +195,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			res.output = string(b)
 		} else {
 			var count int
-			winner, count = vote(ok)
+			winner, count = vote(ok, st.Output == "json")
 			state.Agreement = float64(count) / float64(len(ok))
 			if count < pa.Quorum {
 				short = fmt.Sprintf("%d of %d branches agree", count, len(ok))
@@ -368,11 +368,12 @@ func (e *Engine) judge(ctx context.Context, rs *runState, st *config.Step, c *Co
 
 // vote returns the index of the most common output (JSON outputs compare
 // structurally) and how many branches gave it; ties go to the group with the
-// lowest branch index.
-func vote(ok []BranchResult) (int, int) {
+// lowest branch index. With wrapped, JSON inside a fence or prose counts as
+// that JSON.
+func vote(ok []BranchResult, wrapped bool) (int, int) {
 	keys := make([]string, len(ok))
 	for i, r := range ok {
-		keys[i] = voteKey(r.Output)
+		keys[i] = voteKey(r.Output, wrapped)
 	}
 	i, n := plurality(keys)
 	return ok[i].Index, n
@@ -494,10 +495,14 @@ func fieldKey(v any) string {
 	return string(b)
 }
 
-func voteKey(out string) string {
+func voteKey(out string, wrapped bool) string {
 	t := strings.TrimSpace(out)
 	var v any
-	if json.Unmarshal([]byte(t), &v) == nil {
+	err := json.Unmarshal([]byte(t), &v)
+	if err != nil && wrapped {
+		v, err = extractJSON(t)
+	}
+	if err == nil {
 		if b, err := json.Marshal(v); err == nil {
 			return "json:" + string(b)
 		}

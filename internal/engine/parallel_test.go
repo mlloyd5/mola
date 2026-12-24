@@ -395,6 +395,27 @@ func TestVoteFieldsSpelling(t *testing.T) {
 	}
 }
 
+// With output: json, a fence or prose around the same JSON isn't a different
+// answer. Without it, replies are compared as text.
+func TestParallelVoteWrappedJSON(t *testing.T) {
+	replies := []string{"none", "```json\n{\"e\": \"easy\", \"n\": 1}\n```", `Sure: {"n": 1, "e": "easy"}`, `{"e":"easy","n":1}`}
+	check := `
+  check:
+    gate: test '{{ .Steps.v.Winner }} {{ .Steps.v.JSON.e }} {{ .Steps.v.Agreement }}' = '1 easy 0.75'
+    then: done
+    else: fail
+`
+	e, fl := setup(t, voteStep(replies, "quorum: 3", "output: json\nnext: check")+check)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+
+	e, fl = setup(t, voteStep(replies, "quorum: 3", "next: done"))
+	r, _ = runFlow(t, e, fl, nil)
+	if want := "quorum 3 not met: 1 of 4 branches agree"; !strings.Contains(r.Error, want) {
+		t.Fatalf("err=%q, want %q", r.Error, want)
+	}
+}
+
 func TestParallelPartialFailure(t *testing.T) {
 	e, fl := setupProject(t, `
 agents:
