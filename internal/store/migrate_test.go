@@ -266,6 +266,25 @@ func TestPurgeLeavesNoTextInUnusedSpace(t *testing.T) {
 	}
 }
 
+// One run may know a secret that another doesn't. Whichever saves a prompt
+// first, the shared text must hide what either of them knows.
+func TestSavedPromptHidesSecretsLearnedLater(t *testing.T) {
+	ctx := t.Context()
+	s, _ := openT(t)
+	started(t, s, "r")
+	text := "use first-canary-value and second-canary-value"
+	for i, env := range [][]string{nil, {"FIRST_PASSWORD=first-canary-value"}, {"SECOND_PASSWORD=second-canary-value"}, nil} {
+		s.Secrets = secret.New(env, nil)
+		if err := s.StartInvocation(ctx, Invocation{RunID: "r", Seq: i, PromptHash: "h", Prompt: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err := s.Prompts(ctx, "r")
+	if want := "use [REDACTED:env FIRST_PASSWORD] and [REDACTED:env SECOND_PASSWORD]"; err != nil || saved["h"] != want {
+		t.Fatalf("%q %v", saved["h"], err)
+	}
+}
+
 func TestPurgeReportsACopyItCouldNotReach(t *testing.T) {
 	ctx := t.Context()
 	s, path := openT(t)

@@ -34,7 +34,7 @@ Mola doesn't copy the CLI's transcript. Use `session_id` with the CLI itself, su
 
 ## Saved prompts
 
-Mola saves each prompt as the agent received it, after the template was filled in. The same text is stored once, however many calls used it. Likely secrets are replaced first, as in [other saved data](../README.md#secrets-in-saved-data), and with the same gaps. A prompt can contain anything the event, earlier outputs or `.Vars` put in it.
+Mola saves each prompt as the agent received it, after the template was filled in. The same text is stored once, however many calls used it. Likely secrets are replaced first, as in [other saved data](../README.md#secrets-in-saved-data), and with the same gaps. If a later run uses the same prompt and knows of another secret in it, such as a newly set variable, that is replaced in the saved copy too. A prompt can contain anything the event, earlier outputs or `.Vars` put in it.
 
 To save only a hash of each prompt:
 

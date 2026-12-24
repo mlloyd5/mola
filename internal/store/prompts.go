@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -22,8 +23,22 @@ CREATE TABLE prompts(hash TEXT PRIMARY KEY, text TEXT NOT NULL, created_at TEXT 
 CREATE INDEX invocation_prompt ON invocations(prompt_sha256);
 `
 
+// savePrompt adds a prompt, or hides in the saved copy any secret that wasn't
+// known when it was saved. It never replaces that copy with this run's own
+// version, which may show a secret that only an earlier run knew.
 func (s *Store) savePrompt(ctx context.Context, tx *sql.Tx, hash, text string) error {
-	_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO prompts(hash,text,created_at) VALUES(?,?,?)", hash, s.Secrets.RedactJSON(text), now())
+	var saved string
+	err := tx.QueryRowContext(ctx, "SELECT text FROM prompts WHERE hash=?", hash).Scan(&saved)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, err = tx.ExecContext(ctx, "INSERT INTO prompts(hash,text,created_at) VALUES(?,?,?)", hash, s.Secrets.RedactJSON(text), now())
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if clean := s.Secrets.RedactJSON(saved); clean != saved {
+		_, err = tx.ExecContext(ctx, "UPDATE prompts SET text=? WHERE hash=?", clean, hash)
+	}
 	return err
 }
 
