@@ -487,7 +487,7 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.message = ""
 				}
 			case key == "enter" && row.tab != 0:
-				m.tab = row.tab
+				m.tab, m.marked = row.tab, nil
 				cmd = m.show()
 			case row.run != "":
 				if row.eng != nil {
@@ -593,6 +593,9 @@ func (m dashboard) View() tea.View {
 		}
 	default:
 		marks := m.markedRows()
+		if len(marks) == 0 && m.run == "" && slices.ContainsFunc(m.screen.rows, func(r entry) bool { return r.markable() }) {
+			footer = " space/* mark  " + footer
+		}
 		start := max(0, min(m.pos-page/2, len(m.screen.rows)-page))
 		for i := start; i < min(len(m.screen.rows), start+page); i++ {
 			row := m.screen.rows[i]
@@ -615,9 +618,6 @@ func (m dashboard) View() tea.View {
 			} else {
 				add("   " + label)
 			}
-		}
-		if len(marks) == 0 && m.run == "" && slices.ContainsFunc(m.screen.rows, func(r entry) bool { return r.markable() }) {
-			footer += "   space mark"
 		}
 	}
 	bottom := m.below()
