@@ -202,8 +202,14 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			}
 		}
 		if short != "" {
+			// No branch won: none is rewarded or kept over the others.
+			winner = -1
+			if len(pa.VoteFields) == 0 {
+				// Every reply, as in select: all, so it's JSON even if they aren't.
+				b, _ := json.Marshal(results)
+				res.output = string(b)
+			}
 			if st.Else == "" {
-				state.Winner = winner
 				return fail(fmt.Errorf("quorum %d not met: %s", pa.Quorum, short))
 			}
 			res.next = st.Else

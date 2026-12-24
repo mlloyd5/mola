@@ -254,6 +254,98 @@ steps:
 	}
 }
 
+// voteStep is a vote over replies given by the dry agent, with extra parallel
+// keys and step keys as YAML lines.
+func voteStep(replies []string, parallel, step string) string {
+	s := "steps:\n  v:\n    parallel:\n      agent: dry\n      select: vote\n      branches:\n"
+	for _, r := range replies {
+		b, _ := json.Marshal(r) // a JSON string is a YAML string
+		s += "        - {prompt: " + string(b) + "}\n"
+	}
+	for _, line := range strings.Split(parallel, "\n") {
+		s += "      " + line + "\n"
+	}
+	for _, line := range strings.Split(step, "\n") {
+		s += "    " + line + "\n"
+	}
+	return s
+}
+
+// Whichever reply comes first, a split takes else: the output is every reply,
+// so output: json can't fail on one that isn't JSON.
+func TestParallelQuorumMissWithJSONOutput(t *testing.T) {
+	for _, replies := range [][]string{
+		{"plain text", `{"a": 1}`, `{"a": 2}`},
+		{`{"a": 1}`, "plain text", `{"a": 2}`},
+	} {
+		e, fl := setup(t, voteStep(replies, "quorum: 2", "output: json\nnext: fail\nelse: esc")+`
+  esc:
+    gate: |
+      test '{{ .Steps.v.Winner }} {{ len .Steps.v.JSON }} {{ (index .Steps.v.JSON 2).output }}' = '-1 3 {"a": 2}'
+    then: done
+    else: fail
+`)
+		r, _ := runFlow(t, e, fl, nil)
+		wantSucceeded(t, r)
+	}
+}
+
+func TestParallelQuorumMissPaysNoWinner(t *testing.T) {
+	replies := []string{`{"e": "x"}`, `{"e": "y"}`, `{"e": "z"}`}
+	for _, parallel := range []string{"quorum: 2", "quorum: 2\nvote_fields: [e]"} {
+		for _, step := range []string{"else: done", "next: done"} {
+			flow := strings.Replace(voteStep(replies, parallel, step), "agent: dry", "agent: p", 1)
+			e, fl := setupPool(t, "{pool: [a, b], reward: winner}", flow)
+			r, _ := runFlow(t, e, fl, nil)
+			if missed := step == "next: done"; missed != (r.Status == store.StatusFailed) {
+				t.Fatalf("%s %s: status=%s err=%s", parallel, step, r.Status, r.Error)
+			}
+			cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+			must(t, err)
+			ps := pulls(t, e, r.ID)
+			if len(cs) != 3 || len(ps) != 3 {
+				t.Fatalf("%d candidates, %d pulls", len(cs), len(ps))
+			}
+			for i := range 3 {
+				if cs[i].Winner {
+					t.Errorf("%s %s: candidate %d won a rejected vote", parallel, step, i)
+				}
+				if ps[i].Reward == nil || *ps[i].Reward != 0 {
+					t.Errorf("%s %s: pull %d was rewarded: %+v", parallel, step, i, ps[i])
+				}
+			}
+		}
+	}
+}
+
+func TestParallelQuorumMissKeepsWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	gitT(t, repo, "init", "-q")
+	must(t, os.WriteFile(filepath.Join(repo, "README"), []byte("hi\n"), 0o644))
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+	for _, step := range []string{"else: check", "next: check"} {
+		e, fl := setup(t, voteStep([]string{"x", "y", "z"}, "quorum: 2\nworktree: true\nworkdir: "+repo, step)+`
+  check:
+    gate: test '{{ .Steps.v.Winner }}{{ .Steps.v.WinnerWorkdir }}{{ .Steps.v.WinnerBranch }}' = -1
+    then: done
+    else: fail
+`)
+		r, _ := runFlow(t, e, fl, nil)
+		if step == "else: check" && r.Status != store.StatusSucceeded {
+			t.Errorf("rejected vote still names a winner: %s", r.Error)
+		}
+		for _, dir := range []string{"v-0", "v-1", "v-2"} {
+			if _, err := os.Stat(filepath.Join(e.Project.Settings.StateDir, "runs", r.ID, "worktrees", dir)); err != nil {
+				t.Errorf("%s: %v", step, err)
+			}
+		}
+	}
+}
+
 func TestParallelPartialFailure(t *testing.T) {
 	e, fl := setupProject(t, `
 agents:
