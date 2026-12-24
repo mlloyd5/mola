@@ -242,7 +242,7 @@ func question(items []item, skipped int) *prompt {
 			p.ask = "Workers stopped and effects checked? " + p.ask
 		}
 		if n := len(workers); n > 0 {
-			p.ask += fmt.Sprintf(" Starts %d worker(s), one per flow, which keep going if you quit.", n)
+			p.ask += fmt.Sprintf(" Starts %s, one per flow, that keep going if you quit.", plural(n, "worker"))
 		}
 	}
 	switch {
@@ -295,6 +295,13 @@ func counts(items []item, of func(item) string, format, sep string) string {
 	return strings.Join(groups, sep)
 }
 
+func plural(n int, thing string) string {
+	if n == 1 {
+		return "1 " + thing
+	}
+	return fmt.Sprintf("%d %ss", n, thing)
+}
+
 func capitalize(s string) string {
 	if s == "" {
 		return s
@@ -329,7 +336,12 @@ func (m *dashboard) carryOut(p prompt) tea.Cmd {
 	}
 	ctx, tab, eng := m.ctx, m.tab, m.eng
 	return func() tea.Msg {
-		d := p.do(ctx)
+		var d decision
+		if p.items[0].start != nil {
+			d = p.start() // only n starts workers, and it does nothing else
+		} else {
+			d = p.do(ctx)
+		}
 		d.tab, d.eng = tab, eng
 		return d
 	}
@@ -363,15 +375,10 @@ type failure struct {
 func (p prompt) do(ctx context.Context) decision {
 	var done []string
 	var failed []failure
-	started := map[string]bool{}
 	for left := p.items; len(left) > 0; {
 		var parents []failure
 		before := len(done)
 		for _, it := range left {
-			if it.worker != "" && started[it.worker] {
-				continue
-			}
-			started[it.worker] = true
 			msg, err := it.do(ctx, p.text)
 			var open *ticketdb.OpenChildrenError
 			switch {

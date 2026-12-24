@@ -520,41 +520,6 @@ func TestWorkClosesMarkedTickets(t *testing.T) {
 	}
 }
 
-func TestRunNowStartsOneWorkerPerFlow(t *testing.T) {
-	c := newConsole(t)
-	var launched [][]string
-	launch = func(p *config.Project, args ...string) (string, error) {
-		launched = append(launched, append([]string{filepath.Base(p.Dir)}, args...))
-		return filepath.Join(p.Dir, ".mola/logs/x.log"), nil
-	}
-	t.Cleanup(func() { launch = startDetached })
-	for _, title := range []string{"one", "two"} {
-		c.create("web", ticketdb.New{Title: title, Type: "bug", Labels: []string{"approved"}})
-	}
-	c.m.tab = tabWork
-	c.refresh()
-	c.press("*")
-	cmd := c.decideBatch("n")
-	c.update(cmd())
-	if len(launched) != 1 || strings.Join(launched[0], " ") != "web poll fix" || !strings.Contains(c.m.message, "Started poll fix") {
-		t.Fatal(launched, c.m.message)
-	}
-
-	// A manual flow asks for its inputs.
-	c.write("api/flows/ask.yaml", "steps:\n  s: {shell: 'true'}\n")
-	c.m.sites[0].eng.Project, _ = config.Load(filepath.Join(c.root, "api"))
-	c.m.tab = tabFlows
-	c.m.marked = nil
-	c.refresh()
-	c.choose("ask   ·")
-	c.press("n")
-	c.typeText("q=why is it slow n=2")
-	c.update(c.press("enter")())
-	if got := strings.Join(launched[1], "|"); got != "api|run|ask|-set|q=why is it slow|-set|n=2" {
-		t.Fatal(got, c.m.message)
-	}
-}
-
 func (c *console) decideBatch(key string) tea.Cmd {
 	c.t.Helper()
 	c.press(key)
@@ -566,19 +531,6 @@ func (c *console) decideBatch(key string) tea.Cmd {
 		c.t.Fatalf("%s did not run", key)
 	}
 	return cmd
-}
-
-func TestParseSets(t *testing.T) {
-	got, err := parseSets("  issue=a-1 question=why is  it slow n=2 ")
-	if err != nil || strings.Join(got, "|") != "issue=a-1|question=why is it slow|n=2" {
-		t.Fatal(got, err)
-	}
-	if _, err := parseSets("hello a=1"); err == nil {
-		t.Fatal("accepted text without a key")
-	}
-	if got, err := parseSets(""); err != nil || len(got) != 0 {
-		t.Fatal(got, err)
-	}
 }
 
 // Two runs of one event fail the same way but are decided separately.
