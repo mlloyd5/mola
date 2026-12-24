@@ -68,7 +68,7 @@ Press `y` to go ahead. Any other key cancels, except `q` and `Ctrl-C`, which qui
 
 A question about a list too long for one line, such as `f` close filed, shows the list in place of the rows. `↑`/`↓` scroll it, and `y` works only once its last line has been on screen.
 
-While a decision is being carried out, the message line says `Working:` and the decision's name. You can change screens, but other decisions and `d` do nothing until it finishes, although their hints stay visible. Most decisions are checked again at that point: if the item has since changed, the decision fails with a reason and changes nothing. [Approving a ticket](#2-work) has one small gap, described there.
+While a decision is being carried out, the message line says `Working:` and the decision's name. You can change screens, but other decisions and `d` do nothing until it finishes, although their hints stay visible. Most decisions are checked again at that point: if the item has since changed, the decision fails with a reason and changes nothing.
 
 ## 1 Attention
 
@@ -156,9 +156,9 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 | `in progress` | Started, but not by a run that this project knows | `h` hold if approved |
 | `waiting` | Blocked, deferred (with or without a date) or assigned to someone | `h` hold if approved |
 
-- **Approve** adds the approval label. It fails if the ticket was edited after it was last read, or if a label change now sends it to a different flow, so you can't approve text or a flow you haven't seen. The label is added only if the ticket is still at the revision that check read, so an edit in between fails it too.
+- **Approve** adds the approval label. If you opened the ticket's text with `Enter` and the ticket has changed since, in any way, `a` asks nothing and says `… changed since you read it; press enter to read it again`, on Work and Attention alike. If you never opened it, what counts is the row as shown when you pressed `a`. A change while the question is open fails the approval, so you can't approve text or a flow you haven't seen.
 - **Hold** removes the label. It doesn't stop a run that has started.
-- **Complete** closes the ticket and notes the accepted run. It fails if the ticket was edited after it was last read.
+- **Complete** closes the ticket and notes the accepted run. It follows the same rule as approve. Approving a ticket, and a run claiming or noting it, change it too, so if you read it before the run, read it again before completing it.
 - **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.
 - **Close filed** is offered when the run filed open tickets no one has claimed. It lists them, one `ID  title` line each, and closes exactly those; one claimed or edited since stays open. Complete and release say how many filed tickets will stay open, since their row, and with it `f`, goes away: after that, `mola ticket close -filed-by <run>` closes them.
 
@@ -487,7 +487,7 @@ Press `Enter` on a ticket in Attention or Work.
  ↑↓ scroll   esc close api-opz   q quit
 ```
 
-It shows the title, type, priority, status, labels, routing state, description and acceptance criteria. Long lines wrap. Likely secrets are redacted. The text is as of the last ticket refresh.
+It shows the title, type, priority, status, labels, routing state, description and acceptance criteria. Long lines wrap. Likely secrets are redacted. The text is as of the last ticket refresh before you opened it, and stays as it was while it is open.
 
 **Keys:** `↑`/`↓` scroll one line at a time. `Esc` or `Enter` closes it. Decisions are made from the list, not from here.
 
