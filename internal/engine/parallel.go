@@ -412,8 +412,8 @@ type Vote struct {
 }
 
 // voteFields votes on each field independently. Strings compare trimmed and
-// case-insensitively; the winning value is reported as the first branch that
-// gave it wrote it. The winner is the lowest-index branch that matches every
+// case-insensitively; the verdict is the most common trimmed spelling among
+// the branches that agree. The winner is the lowest-index branch that matches every
 // field's verdict, or -1. short describes the first field
 // that is under quorum or has no votes at all.
 func voteFields(ok []BranchResult, fields []string, quorum int) (winner int, verdict map[string]any, votes map[string]Vote, short string) {
@@ -435,7 +435,8 @@ func voteFields(ok []BranchResult, fields []string, quorum int) (winner int, ver
 		i, n := plurality(keys[f])
 		vt := Vote{Count: n, Total: len(ok), Agreement: float64(n) / float64(len(ok))}
 		if i >= 0 {
-			vt.Value, winKeys[f] = objs[i][name], keys[f][i]
+			winKeys[f] = keys[f][i]
+			vt.Value = spelling(objs, name, keys[f], winKeys[f])
 			verdict[name] = vt.Value
 		}
 		votes[name] = vt
@@ -462,9 +463,32 @@ func voteFields(ok []BranchResult, fields []string, quorum int) (winner int, ver
 	return winner, verdict, votes, short
 }
 
-func fieldKey(v any) string {
+// spelling returns the most common way, spaces trimmed, that the branches whose
+// key is win wrote the field; ties go to the first. Case is kept because it can
+// matter, as in a file name.
+func spelling(objs []map[string]any, name string, keys []string, win string) any {
+	written := make([]string, len(objs))
+	for i, o := range objs {
+		if keys[i] == win {
+			b, _ := json.Marshal(trimmed(o[name]))
+			written[i] = string(b)
+		}
+	}
+	i, _ := plurality(written)
+	return trimmed(objs[i][name])
+}
+
+func trimmed(v any) any {
 	if s, isStr := v.(string); isStr {
-		v = strings.ToLower(strings.TrimSpace(s))
+		return strings.TrimSpace(s)
+	}
+	return v
+}
+
+func fieldKey(v any) string {
+	v = trimmed(v)
+	if s, isStr := v.(string); isStr {
+		v = strings.ToLower(s)
 	}
 	b, _ := json.Marshal(v)
 	return string(b)

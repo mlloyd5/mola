@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -366,6 +367,30 @@ func TestParallelVoteFieldsNull(t *testing.T) {
 		r, _ := runFlow(t, e, fl, nil)
 		if r.Status != store.StatusFailed || r.Error != want {
 			t.Errorf("status=%s err=%q, want %q", r.Status, r.Error, want)
+		}
+	}
+}
+
+// Votes ignore case and outer space, but gates compare exactly, so the verdict
+// is the spelling most of the winning branches used.
+func TestVoteFieldsSpelling(t *testing.T) {
+	for _, c := range []struct {
+		values []string
+		want   any
+	}{
+		{[]string{`" EASY "`, `"easy"`, `"easy"`}, "easy"},
+		{[]string{`" Easy "`, `"easy"`, `"hard"`}, "Easy"},
+		{[]string{`"hard"`, `"easy"`, `" Easy"`, `"Easy "`}, "Easy"},
+		{[]string{`["A "]`, `["a"]`, `["A "]`}, []any{"A "}},
+		{[]string{`" "`, `""`, `1`}, ""},
+	} {
+		var ok []BranchResult
+		for i, v := range c.values {
+			ok = append(ok, BranchResult{Index: i, Output: `{"e": ` + v + `}`})
+		}
+		_, verdict, votes, _ := voteFields(ok, []string{"e"}, 0)
+		if !reflect.DeepEqual(verdict["e"], c.want) || !reflect.DeepEqual(votes["e"].Value, c.want) {
+			t.Errorf("%v: got %q (vote %q), want %q", c.values, verdict["e"], votes["e"].Value, c.want)
 		}
 	}
 }
