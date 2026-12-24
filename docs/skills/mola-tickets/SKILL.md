@@ -20,8 +20,8 @@ TICKET=$(jq -er .issue "$MOLA_EVENT_FILE")
 
 `MOLA_RUN_ID` and `MOLA_PROJECT` are set in every run, with or without a
 ticket. If the event has no `issue`, the run has no ticket: unless your task
-says to claim one, there is nothing to claim or note, but `search`, `show` and `new` work, and a ticket you file
-has no `discovered_from` link.
+says to claim one, there is nothing to claim or note, but `search`, `show`
+and `new` work, and a ticket you file has no `discovered_from` link.
 
 If `mola ticket` says it "found Beads tickets" but none in tickets.db, the
 project's tickets haven't been moved from Beads yet. Moving them is the operator's
