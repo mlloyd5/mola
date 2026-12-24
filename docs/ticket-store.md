@@ -39,7 +39,10 @@ table in `mola.db`:
   over must not delete the backlog.
 - Viewing a project that has never run uses an in-memory `mola.db`
   (`openState`); tickets must still be real.
-- It can be backed up, copied or exported on its own.
+- It can be backed up on its own: with `mola ticket export`, or `sqlite3
+  tickets.db ".backup FILE"`. A plain copy is only safe with every Mola
+  process stopped: while one is open, as `serve` is, recent writes may still
+  be in `tickets.db-wal`, and the copy can open as an empty store.
 
 Consequences to build for:
 
