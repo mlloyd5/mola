@@ -284,16 +284,19 @@ WHERE id = :id AND revision = :rev
 ```
 
 Zero rows changed means someone else claimed it, it was edited, or a blocker
-reopened. Approval needs no separate check: removing the label would have
-changed the revision. (The code checks readiness with a query inside the same
+reopened. (The code checks readiness with a query inside the same
 `BEGIN IMMEDIATE` transaction as the guarded `UPDATE`, which holds the write
-lock, so the effect is the same as one statement.)
+lock, so the effect is the same as one statement.) A ticket without the
+approval label is refused too. The ticket trigger only offers approved ones,
+and removing the label changes the revision, but a run whose event names no
+ticket picks its own. That refusal is a plain error, not `ErrChanged`:
+reading the ticket again wouldn't help.
 
 Status only changes through these commands:
 
 | Command | Requires | Result |
 |---|---|---|
-| `claim` | ready, and the revision given | `in_progress`, assigned to `mola:<run-id>` |
+| `claim` | ready, approved, and the revision given | `in_progress`, assigned to `mola:<run-id>` |
 | `release` | `in_progress`; or, by the operator, `open` or `deferred` with an assignee (as Beads allows and an import keeps) | `open`, unassigned; the status of an `open` or `deferred` ticket stays |
 | `close` | not closed; no open `parent` children unless forced | `closed`, `closed_at` set, assignee kept |
 | `reopen` | `closed` or `deferred` | `open`, unassigned, `closed_at` and `defer_until` cleared |
@@ -331,7 +334,13 @@ started by hand.
 
 A run may only:
 
-- claim one ticket, then note and release the ticket assigned to it. A run
+- claim one approved ticket, then note and release the ticket assigned to
+  it. When the event the run started for names a ticket (`.issue`), it may
+  claim only that one, so it can't take a ticket routed to another flow. A
+  run whose event names none (started by hand, on a schedule or by a script)
+  may claim any approved, ready ticket: an operator who starts such a flow
+  has to be able to give it one. The CLI checks this from
+  `$MOLA_EVENT_FILE`; the store never sees the event. A run
   claims at most once, so a second claim is refused even after a release,
   and none while it is the assignee of a ticket in progress (an imported
   claim has no `claim` event);
@@ -344,8 +353,10 @@ A run may only:
 Everything else is refused for a run: editing fields or labels, approving,
 closing, reopening, deferring, unlinking, and any write to another ticket. So
 a run only ever changes the revision of its own ticket and of tickets it
-created. It can't start, stop or re-route other work, and it can't change
-text the operator approved. New tickets wait for approval like any other, so
+created. It can't start unapproved work, stop or re-route work another run
+was started for, or change text the operator approved. (A run with no ticket
+of its own that claims an approved one does take it from the flow it was
+routed to, until it is released.) New tickets wait for approval like any other, so
 agents can file follow-ups without starting work.
 
 The rules live in `internal/ticketdb` and take the `Actor`, so every entry
@@ -502,7 +513,7 @@ and changes nothing another writer read, so it takes no guard.
 | `ready` | anyone | Unblocked, unassigned tickets, approved or not. `mola route` shows what will actually run. |
 | `search <query> [-limit N]` | anyone | FTS5 with bm25 ranking over text and notes. A ticket matches when each word is in any of its fields or notes, not necessarily the same one. The words may be separate arguments. `-limit` defaults to 20. |
 | `context <id>` | agents | Compact prompt-ready summary: the ticket and who created it, open blockers, parents, recent notes, and the top related search hits. |
-| `claim [<id> -rev N]` | flow step | Guarded claim as `mola:$MOLA_RUN_ID`. With no arguments, takes `.issue` and `.revision` from `$MOLA_EVENT_FILE`. Prints the new revision. |
+| `claim [<id> -rev N]` | flow step | Guarded claim of an approved ticket as `mola:$MOLA_RUN_ID`; when the run's event names a ticket, only of that one. With no arguments, takes `.issue` and `.revision` from `$MOLA_EVENT_FILE`. Prints the new revision. |
 | `note <id> [--] <text>` | claim owner, operator | Append to memory. The words after the ID are the text; words starting with `-` go after `--`. |
 | `link <id> -blocked-by\|-blocks\|-related\|-from\|-parent <other>` | operator; a run from its own tickets, never `-parent` | One kind per call. `-parent` makes `<id>` part of `<other>`. |
 | `unlink` (same flags), `edit <id> [-title -d -acceptance -type -p]`, `label <id> <label> [-remove]`, `defer <id> [-until time]`, `reopen <id>` | operator | `edit` changes only the flags given. |

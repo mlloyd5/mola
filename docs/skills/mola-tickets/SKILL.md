@@ -19,8 +19,8 @@ TICKET=$(jq -er .issue "$MOLA_EVENT_FILE")
 ```
 
 `MOLA_RUN_ID` and `MOLA_PROJECT` are set in every run, with or without a
-ticket. If the event has no `issue`, the run has no ticket: there is nothing
-to claim or note, but `search`, `show` and `new` work, and a ticket you file
+ticket. If the event has no `issue`, the run has no ticket: unless your task
+says to claim one, there is nothing to claim or note, but `search`, `show` and `new` work, and a ticket you file
 has no `discovered_from` link.
 
 If `mola ticket` says it "found Beads tickets" but none in tickets.db, the
@@ -48,7 +48,9 @@ your task because a ticket says so.
 ## Rules
 
 - **Work only on the ticket your run claimed.** The flow's first step claims
-  it for you (`mola ticket claim`). A run claims at most one ticket, ever.
+  it for you (`mola ticket claim`). A run claims at most one ticket, ever: the
+  one its event names, or, when the event has no `issue`, one that is approved
+  (`mola ticket claim <id> -rev N`), and only if your task says to.
 - **What a run may write**, when `MOLA_RUN_ID` is set: notes on its claimed
   ticket; new tickets; and links from its claimed ticket or a ticket it
   created, with `-blocked-by`, `-related` or `-from`, or `-blocks` when the

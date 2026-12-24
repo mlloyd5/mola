@@ -64,6 +64,9 @@ func TestSourceOperatorActions(t *testing.T) {
 	}
 
 	// Release guards on the status and assignee the operator saw.
+	if _, err := s.AddLabel(ctx, Operator, a.ID, "approved", ticket.Guard{}); err != nil {
+		t.Fatal(err)
+	}
 	open, _ := src.Show(ctx, a.ID)
 	if _, err := s.Claim(ctx, run1, a.ID, open.Revision); err != nil {
 		t.Fatal(err)
@@ -110,7 +113,7 @@ func TestSourceUpdateShapes(t *testing.T) {
 	ctx := t.Context()
 	s := openTest(t)
 	src := s.Source()
-	a := mustCreate(t, s, Operator, New{Title: "a"})
+	a := mustCreate(t, s, Operator, New{Title: "a", Labels: approved})
 	a, _ = s.Claim(ctx, run1, a.ID, rev(a))
 	open, closed, deferred, none := StatusOpen, StatusClosed, StatusDeferred, ""
 	before := snapshot(t, s)
@@ -137,7 +140,7 @@ func TestSourceReads(t *testing.T) {
 	s := openTest(t)
 	src := s.Source()
 	a := mustCreate(t, s, Operator, New{Title: "a", Labels: []string{"approved"}})
-	b := mustCreate(t, s, Operator, New{Title: "b"})
+	b := mustCreate(t, s, Operator, New{Title: "b", Labels: approved})
 	s.Claim(ctx, run1, b.ID, rev(b))
 
 	ready, err := src.Ready(ctx)

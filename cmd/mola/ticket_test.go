@@ -373,7 +373,7 @@ func TestTicketRunRules(t *testing.T) {
 		{"only note the ticket it claimed", []string{"note", other, "x"}},
 		{"only link from", []string{"link", other, "-related", a}},
 		{"can't approve", []string{"new", "Self-approved", "-label", "go"}},
-		{"already claimed", []string{"claim", other, "-rev", "1"}},
+		{"already claimed", []string{"claim", a, "-rev", "3"}},
 	} {
 		if err := fails(t, dir, c.want, c.args...); exitCode(err) != 1 {
 			t.Errorf("%v: exit %d", c.args, exitCode(err))
@@ -405,7 +405,7 @@ func TestTicketRunRules(t *testing.T) {
 func TestTicketClaimArguments(t *testing.T) {
 	ticketEnv(t)
 	dir := ticketProject(t, "")
-	id := ok(t, dir, "", "new", "Work")
+	id := ok(t, dir, "", "new", "Work", "-label", "approved")
 	fails(t, dir, "only a run claims", "claim", id, "-rev", "1")
 	t.Setenv("MOLA_RUN_ID", "r1")
 	fails(t, dir, "MOLA_EVENT_FILE is not set", "claim")
@@ -422,6 +422,45 @@ func TestTicketClaimArguments(t *testing.T) {
 	if rev := ok(t, dir, "", "claim", id, "-rev", "1"); rev != "2" {
 		t.Fatal(rev)
 	}
+}
+
+// A run started for a ticket may claim only that one, however it names it.
+// One started for something else may claim an approved ticket.
+func TestTicketClaimOnlyTheRunsOwn(t *testing.T) {
+	ticketEnv(t)
+	dir := ticketProject(t, "tickets: {approve_label: go}\n")
+	mine := ok(t, dir, "", "new", "Mine", "-label", "go")
+	other := ok(t, dir, "", "new", "Approved for another flow", "-label", "go")
+	draft := ok(t, dir, "", "new", "Not approved")
+	event := filepath.Join(t.TempDir(), "event.json")
+	started := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(event, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("MOLA_EVENT_FILE", event)
+
+	started(`{"issue":"` + mine + `","revision":"1"}`)
+	asRun(t, "r1", func() {
+		if err := fails(t, dir, "this run was started for "+mine, "claim", other, "-rev", "1"); exitCode(err) != 1 {
+			t.Fatal(exitCode(err))
+		}
+		ok(t, dir, "", "claim", mine, "-rev", "1")
+	})
+	started(`{"title":"manual run"}`)
+	asRun(t, "r2", func() {
+		if err := fails(t, dir, draft+" isn't approved (no label \"go\")", "claim", draft, "-rev", "1"); exitCode(err) != 1 {
+			t.Fatal(exitCode(err))
+		}
+		ok(t, dir, "", "claim", other, "-rev", "1")
+	})
+	if got := show(t, dir, draft); got.Revision != "1" {
+		t.Fatalf("a refused claim wrote: %+v", got)
+	}
+	// An event that can't be read can't say which ticket the run is for.
+	started(`not json`)
+	asRun(t, "r3", func() { fails(t, dir, "MOLA_EVENT_FILE", "claim", mine, "-rev", "2") })
 }
 
 func TestTicketRefusesSecrets(t *testing.T) {
@@ -564,7 +603,7 @@ func TestTicketStaleRev(t *testing.T) {
 		{[][]string{{"claim"}}, []string{"release", "{id}"}},
 		{nil, []string{"close", "{id}"}},
 	} {
-		id := ok(t, dir, "", "new", "Target")
+		id := ok(t, dir, "", "new", "Target", "-label", "approved")
 		sub := func(args []string) []string {
 			out := slices.Clone(args)
 			for i, a := range out {
@@ -847,7 +886,7 @@ func TestTicketListAndNotes(t *testing.T) {
 func TestTicketClaimNumericRevision(t *testing.T) {
 	ticketEnv(t)
 	dir := ticketProject(t, "")
-	id := ok(t, dir, "", "new", "Work")
+	id := ok(t, dir, "", "new", "Work", "-label", "approved")
 	event := filepath.Join(t.TempDir(), "event.json")
 	if err := os.WriteFile(event, []byte(`{"issue":"`+id+`","revision":1}`), 0o600); err != nil {
 		t.Fatal(err)

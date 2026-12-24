@@ -37,7 +37,9 @@ Writes (-rev N refuses a ticket changed since revision N, with exit 13;
 every write but new and note takes it):
   new <title> [-type T] [-p N] [-d text] [-acceptance text] [-label L]
       [-blocked-by ID] [-blocks ID] [-from ID]    prints the new ID
-  claim [<id> -rev N]         as this run; no arguments: the run's event file
+  claim [<id> -rev N]         as this run, an approved ticket; no arguments:
+                              the run's event file. A run started for a ticket
+                              can claim only that one
   note <id> [--] <text>       text after -- may start with -
   link <id> -blocked-by|-blocks|-related|-from|-parent <other>
   unlink <id> -blocked-by|-blocks|-related|-from|-parent <other>
@@ -692,9 +694,21 @@ func (c *ticketCmd) claim(ctx context.Context, args []string) error {
 	switch {
 	case len(pos) == 1 && flagSet(fs, "rev"):
 		id, r = pos[0], string(*rev)
+		// Claiming another flow's ticket would keep that flow from running it.
+		if own, _, err := eventTicket(); err != nil {
+			return err
+		} else if own != "" && own != id {
+			return fmt.Errorf("this run was started for %s and can claim only that ticket", displayName(own))
+		}
 	case len(pos) == 0 && !flagSet(fs, "rev"):
+		if os.Getenv("MOLA_EVENT_FILE") == "" {
+			return errors.New("claim needs <id> -rev N outside a run (MOLA_EVENT_FILE is not set)")
+		}
 		if id, r, err = eventTicket(); err != nil {
 			return err
+		}
+		if id == "" || r == "" {
+			return fmt.Errorf("the run's event has no %s and revision; pass <id> -rev N", config.TicketField)
 		}
 	default:
 		return errors.New("usage: mola ticket claim [<id> -rev N]")
@@ -713,11 +727,11 @@ func (c *ticketCmd) claim(ctx context.Context, args []string) error {
 }
 
 // eventTicket reads the ticket and revision that started this run, as the
-// ticket trigger writes them into the event.
+// ticket trigger writes them into the event; "" for what the event lacks.
 func eventTicket() (id, rev string, err error) {
 	path := os.Getenv("MOLA_EVENT_FILE")
 	if path == "" {
-		return "", "", errors.New("claim needs <id> -rev N outside a run (MOLA_EVENT_FILE is not set)")
+		return "", "", nil
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -733,9 +747,6 @@ func eventTicket() (id, rev string, err error) {
 		rev = r
 	case float64:
 		rev = strconv.FormatFloat(r, 'f', -1, 64)
-	}
-	if id == "" || rev == "" {
-		return "", "", fmt.Errorf("the run's event has no %s and revision; pass <id> -rev N", config.TicketField)
 	}
 	return id, rev, nil
 }

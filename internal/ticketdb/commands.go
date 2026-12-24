@@ -14,7 +14,7 @@ import (
 	"github.com/mlloyd5/mola/internal/ticket"
 )
 
-// A run may claim one ticket, note and release the ticket assigned to it,
+// A run may claim one approved ticket, note and release the ticket assigned to it,
 // create tickets, and link from its claimed ticket or tickets it created.
 // Everything else is the operator's. These rules prevent accidents; they are
 // not a security boundary.
@@ -168,8 +168,9 @@ func (s *Store) exists(ctx context.Context, q querier, id string) error {
 	return nil
 }
 
-// Claim assigns a ready ticket at revision rev to the run by. Someone else's
-// claim, an edit or a blocker reopening since rev returns ticket.ErrChanged.
+// Claim assigns a ready, approved ticket at revision rev to the run by.
+// Someone else's claim, an edit or a blocker reopening since rev returns
+// ticket.ErrChanged.
 // A run claims at most one ticket, and none while it is the assignee of a
 // ticket in progress, which an import can bring without a claim event.
 func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, error) {
@@ -192,6 +193,11 @@ func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, er
 		}
 		if !ready {
 			return nil, ticket.ErrChanged
+		}
+		// A run whose event names no ticket picks one itself, and must not
+		// start work the operator hasn't read.
+		if !slices.Contains(t.Labels, s.approveLabel) {
+			return nil, fmt.Errorf("%s isn't approved (no label %q)", id, s.approveLabel)
 		}
 		t.Status, t.Assignee = StatusInProgress, by.String()
 		return map[string]any{"owner": t.Assignee}, nil
