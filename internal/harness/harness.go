@@ -37,11 +37,20 @@ type Request struct {
 
 // Result is what the agent produced.
 type Result struct {
-	CostKnown                 bool
-	InputTokens, OutputTokens int64
-	Text                      string
-	CostUSD                   float64
-	SessionID                 string
+	CostKnown bool
+	// InputTokens leaves out CacheReadTokens, which cost much less.
+	InputTokens, OutputTokens, CacheReadTokens int64
+	Text                                       string
+	CostUSD                                    float64
+	SessionID                                  string
+	// Outcome may be empty. The engine then goes by the returned error, and it
+	// overrides this when Mola itself stopped the call.
+	Outcome Outcome
+	Detail  string   // the CLI's own explanation when Outcome isn't ok
+	Turns   int      // 0 if the CLI doesn't say
+	Denials []string // tool calls the CLI refused, one line each
+	// Structured is the answer to a requested JSON schema.
+	Structured json.RawMessage
 }
 
 type Harness interface {
@@ -76,50 +85,23 @@ func (req Request) errWithOutput(what string, r proc.Result) error {
 	if msg == "" {
 		msg = strings.TrimSpace(r.Stdout)
 	}
-	if req.Redact != nil {
-		msg = req.Redact(msg)
-	}
-	if len(msg) > 2000 {
-		msg = msg[len(msg)-2000:]
-	}
-	return fmt.Errorf("%s exited %d: %s", what, r.ExitCode, msg)
+	return fmt.Errorf("%s exited %d: %s", what, r.ExitCode, req.quote(msg))
 }
 
-// ClaudeCode runs `claude -p --output-format json` with the prompt on stdin.
-type ClaudeCode struct{}
+func (req Request) redact(text string) string {
+	if req.Redact == nil {
+		return text
+	}
+	return req.Redact(text)
+}
 
-func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
-	args := []string{"-p", "--output-format", "json"}
-	if req.Model != "" {
-		args = append(args, "--model", req.Model)
+// quote prepares CLI text for an error: redacted, then cut to its end.
+func (req Request) quote(text string) string {
+	text = req.redact(text)
+	if len(text) > 2000 {
+		text = strings.ToValidUTF8(text[len(text)-2000:], "")
 	}
-	args = append(args, addDirs(req.Dirs)...)
-	args = append(args, req.Args...)
-	r, err := proc.Run(ctx, proc.Cmd{Name: "claude", Args: args, Dir: req.Workdir, Env: req.Env,
-		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
-	if err != nil {
-		return Result{}, fmt.Errorf("claude: %w", err)
-	}
-	var out struct {
-		Result    string   `json:"result"`
-		IsError   bool     `json:"is_error"`
-		CostUSD   *float64 `json:"total_cost_usd"`
-		SessionID string   `json:"session_id"`
-	}
-	if jerr := json.Unmarshal([]byte(r.Stdout), &out); jerr != nil {
-		if r.ExitCode != 0 {
-			return Result{}, req.errWithOutput("claude", r)
-		}
-		return Result{}, fmt.Errorf("claude: parse json output: %w", jerr)
-	}
-	res := Result{Text: out.Result, SessionID: out.SessionID}
-	if out.CostUSD != nil && *out.CostUSD >= 0 {
-		res.CostUSD, res.CostKnown = *out.CostUSD, true
-	}
-	if out.IsError || r.ExitCode != 0 {
-		return res, fmt.Errorf("claude reported an error: %s", strings.TrimSpace(out.Result))
-	}
-	return res, nil
+	return text
 }
 
 // Codex runs `codex exec` and reads the final message from a temp file.
