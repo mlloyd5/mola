@@ -1,5 +1,5 @@
 // Package proc runs subprocesses in their own process group so a timeout or
-// cancellation kills the whole tree (agents like to spawn children).
+// cancellation ends the whole tree (agents like to spawn children).
 package proc
 
 import (
@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -32,12 +33,19 @@ type Result struct {
 // ErrTimeout is returned (wrapped) when the command exceeded its timeout.
 var ErrTimeout = errors.New("timed out")
 
+// stopGrace is how long a stopped command has to save its work and exit.
+var stopGrace = 5 * time.Second
+
 // Run executes c. A non-zero exit is reported via Result.ExitCode, not err;
 // err is reserved for failures to start, timeouts and cancellation.
+//
+// A command that Mola stops gets SIGTERM, then SIGKILL after stopGrace. The
+// error is Mola's own reason, ErrTimeout or the cause of ctx, whatever the
+// command printed or exited with on its way out.
 func Run(ctx context.Context, c Cmd) (Result, error) {
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
+		ctx, cancel = context.WithTimeoutCause(ctx, c.Timeout, ErrTimeout)
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
@@ -45,13 +53,20 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd.Env = childEnv(c.Env)
 	cmd.Stdin = c.Stdin
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var stopped time.Time
+	var kill *time.Timer
 	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
+		group := -cmd.Process.Pid
+		if syscall.Kill(group, syscall.SIGTERM) != nil {
+			return os.ErrProcessDone // it beat the signal, so its result stands
 		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		stopped = time.Now()
+		kill = time.AfterFunc(stopGrace, func() { syscall.Kill(group, syscall.SIGKILL) })
+		return nil
 	}
-	cmd.WaitDelay = 5 * time.Second
+	// A backstop for a child that left the group but still holds a pipe. On
+	// its own this would only kill the leader.
+	cmd.WaitDelay = stopGrace + time.Second
 	var out, errb bytes.Buffer
 	cmd.Stdout = c.Stdout
 	if cmd.Stdout == nil {
@@ -64,11 +79,13 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	err := cmd.Run()
 	res := Result{Stdout: out.String(), Stderr: errb.String()}
-	if ctx.Err() != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return res, ErrTimeout
-		}
-		return res, ctx.Err()
+	if !stopped.IsZero() {
+		kill.Stop()
+		endGroup(cmd.Process.Pid, stopped.Add(stopGrace))
+		return res, context.Cause(ctx)
+	}
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return res, context.Cause(ctx) // cancelled before it started
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
@@ -76,4 +93,16 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 		return res, nil
 	}
 	return res, err
+}
+
+// endGroup waits for what a stopped leader left behind and kills it at the
+// deadline. The leader's ID can't be reused while its group has members.
+func endGroup(pid int, deadline time.Time) {
+	for syscall.Kill(-pid, 0) == nil {
+		if time.Now().After(deadline) {
+			syscall.Kill(-pid, syscall.SIGKILL)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
