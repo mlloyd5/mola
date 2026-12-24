@@ -197,7 +197,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			var count int
 			winner, count = vote(ok)
 			state.Agreement = float64(count) / float64(len(ok))
-			if count < max(pa.Quorum, 1) {
+			if count < pa.Quorum {
 				short = fmt.Sprintf("%d of %d branches agree", count, len(ok))
 			}
 		}
@@ -210,7 +210,10 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 				res.output = string(b)
 			}
 			if st.Else == "" {
-				return fail(fmt.Errorf("quorum %d not met: %s", pa.Quorum, short))
+				if pa.Quorum > 0 {
+					short = fmt.Sprintf("quorum %d not met: %s", pa.Quorum, short)
+				}
+				return fail(errors.New(short))
 			}
 			res.next = st.Else
 		}
@@ -399,8 +402,8 @@ func plurality(keys []string) (int, int) {
 
 // Vote is the result of voting on one field: the winning value, how many of
 // Total successful branches gave it, and that share as Agreement. A branch
-// whose output lacks the field (or isn't a JSON object) counts in Total but
-// votes for nothing.
+// whose output lacks the field, gives null or isn't a JSON object counts in
+// Total but votes for nothing.
 type Vote struct {
 	Value     any     `json:"value"`
 	Count     int     `json:"count"`
@@ -411,7 +414,8 @@ type Vote struct {
 // voteFields votes on each field independently. Strings compare trimmed and
 // case-insensitively; the winning value is reported as the first branch that
 // gave it wrote it. The winner is the lowest-index branch that matches every
-// field's verdict, or -1. short describes the first field under quorum.
+// field's verdict, or -1. short describes the first field
+// that is under quorum or has no votes at all.
 func voteFields(ok []BranchResult, fields []string, quorum int) (winner int, verdict map[string]any, votes map[string]Vote, short string) {
 	objs := make([]map[string]any, len(ok))
 	for i, r := range ok {
@@ -435,7 +439,9 @@ func voteFields(ok []BranchResult, fields []string, quorum int) (winner int, ver
 			verdict[name] = vt.Value
 		}
 		votes[name] = vt
-		if short == "" && n < max(quorum, 1) {
+		if short == "" && n == 0 {
+			short = "no branch gave a value for " + name
+		} else if short == "" && n < quorum {
 			short = fmt.Sprintf("%s has %d of %d branches agreeing", name, n, len(ok))
 		}
 	}

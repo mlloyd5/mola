@@ -346,6 +346,30 @@ func TestParallelQuorumMissKeepsWorktrees(t *testing.T) {
 	}
 }
 
+// A null field abstains, like a missing one. With nothing but abstentions the
+// step fails even without a quorum, and says so.
+func TestParallelVoteFieldsNull(t *testing.T) {
+	e, fl := setup(t, voteStep([]string{`{"e": null}`, `{"e": null}`, `{"e": "easy"}`}, "vote_fields: [e]\nquorum: 1", "output: json\nnext: check\nelse: fail")+`
+  check:
+    gate: test '{{ .Steps.v.Winner }} {{ .Steps.v.JSON.e }} {{ .Steps.v.Votes.e.Count }}/{{ .Steps.v.Votes.e.Total }}' = '2 easy 1/3'
+    then: done
+    else: fail
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+
+	for parallel, want := range map[string]string{
+		"vote_fields: [e]":            "step v: no branch gave a value for e",
+		"vote_fields: [e]\nquorum: 2": "step v: quorum 2 not met: no branch gave a value for e",
+	} {
+		e, fl := setup(t, voteStep([]string{`{"e": null}`, "{}", "x"}, parallel, "next: done"))
+		r, _ := runFlow(t, e, fl, nil)
+		if r.Status != store.StatusFailed || r.Error != want {
+			t.Errorf("status=%s err=%q, want %q", r.Status, r.Error, want)
+		}
+	}
+}
+
 func TestParallelPartialFailure(t *testing.T) {
 	e, fl := setupProject(t, `
 agents:
