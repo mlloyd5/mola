@@ -899,6 +899,12 @@ func TestSearch(t *testing.T) {
 		"timeout caching":       nil,
 		"parser tokens":         {a.ID}, // title and a note
 		"parser\x00tokens":      {a.ID},
+		// Punctuation on its own has no words for FTS5 to match.
+		"parser & tokens":     {a.ID},
+		"login - timeout":     {c.ID},
+		"login — \U0001F525":  {c.ID},
+		"& -":                 nil,
+		"login login timeout": {c.ID},
 	} {
 		if got := ids(q); !slices.Equal(got, want) {
 			t.Errorf("%q: %v, want %v", q, got, want)
@@ -925,6 +931,20 @@ func TestSearch(t *testing.T) {
 	top, err := s.Search(ctx, "parser parsers docs", AnyWord, 1)
 	if err != nil || len(top) != 1 || top[0].ID != b.ID {
 		t.Fatal("rank:", top, err)
+	}
+	// SQLite's limit on a compound SELECT; repeats don't count towards it.
+	if got := ids(strings.Repeat("parser ", 600)); !slices.Equal(got, []string{b.ID}) {
+		t.Error("repeated word:", got)
+	}
+	var many []string
+	for i := range 600 {
+		many = append(many, fmt.Sprint("word", i))
+	}
+	if _, err := s.Search(ctx, strings.Join(many, " "), AllWords, 10); err == nil || !strings.Contains(err.Error(), "at most 100") {
+		t.Error("600 words:", err)
+	}
+	if _, err := s.Search(ctx, strings.Join(many, " "), AnyWord, 10); err != nil {
+		t.Error("600 words, any:", err)
 	}
 	for _, limit := range []int{0, -1} {
 		if _, err := s.Search(ctx, "parser", AllWords, limit); err == nil {
