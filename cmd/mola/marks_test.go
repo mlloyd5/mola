@@ -1,0 +1,345 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/mlloyd5/mola/internal/event"
+	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/ticket"
+	"github.com/mlloyd5/mola/internal/ticketdb"
+)
+
+// mark chooses each row and presses space on it.
+func (c *console) mark(labels ...string) {
+	c.t.Helper()
+	for _, l := range labels {
+		c.choose(l)
+		c.space()
+	}
+}
+
+func (c *console) marks(want int) {
+	c.t.Helper()
+	if got := c.m.markCount(); got != want {
+		c.t.Fatalf("%d marked, want %d:\n%s", got, want, c.text())
+	}
+}
+
+func (c *console) edit(project, id, text string) {
+	c.t.Helper()
+	_, err := c.store(project).Edit(c.t.Context(), ticketdb.Operator, id, ticket.Guard{}, ticketdb.Edit{Description: &text})
+	c.check(err)
+}
+
+func (c *console) approved(project, id string) bool {
+	c.t.Helper()
+	return strings.Contains(strings.Join(c.get(project, id).Labels, " "), "approved")
+}
+
+// interrupted leaves a delivery whose worker stopped without reporting back.
+func (c *console) interrupted(id string) {
+	c.t.Helper()
+	ctx, db := c.t.Context(), c.m.eng.Store
+	c.check(db.Enqueue(ctx, "fix", "", "", []event.Event{{ID: id}}))
+	claim, err := db.Claim(ctx, "fix")
+	c.check(err)
+	run := &store.Run{ID: id + "-run", Flow: "fix", EventID: id, Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}
+	c.check(db.StartRun(ctx, run, claim.Token))
+	fin := time.Now()
+	run.Status, run.Error, run.FinishedAt = store.StatusFailed, "timed out", &fin
+	c.check(db.Finalize(ctx, run, nil, true))
+}
+
+func onWork(t *testing.T, titles ...string) (*console, []ticketdb.Ticket) {
+	t.Helper()
+	c := newConsole(t)
+	c.m.tab = tabWork
+	var out []ticketdb.Ticket
+	for _, title := range titles {
+		out = append(out, c.create("web", ticketdb.New{Title: title, Type: "task"}))
+	}
+	c.refresh()
+	return c, out
+}
+
+// Marks last for minutes and can be off screen, so a ticket edited meanwhile
+// must not be approved or closed as if it had been seen.
+func TestMarksDropWhenTheRowChanges(t *testing.T) {
+	c, tk := onWork(t, "One", "Two", "Three")
+	c.mark(tk[0].ID, tk[1].ID, tk[2].ID)
+	c.edit("web", tk[0].ID, "delete everything")
+	_, err := c.store("web").CloseTicket(t.Context(), ticketdb.Operator, tk[2].ID, ticket.Guard{}, false, "")
+	c.check(err)
+	got := c.refresh()
+	c.marks(1)
+	if !strings.Contains(got, "changed and were unmarked") || !strings.Contains(c.m.message, tk[0].ID) || !strings.Contains(c.m.message, tk[2].ID) {
+		t.Fatal(got)
+	}
+	c.decide("a")
+	if c.approved("web", tk[0].ID) || !c.approved("web", tk[1].ID) {
+		t.Fatal("approved the wrong ticket:", c.m.message)
+	}
+
+	// The text can stay the same while the flow picks the ticket up.
+	c.refresh()
+	c.mark(tk[1].ID)
+	src := c.store("web").Source()
+	now := c.get("web", tk[1].ID).Common()
+	eng, err := c.m.sites[1].engine()
+	c.check(err)
+	c.check(eng.Store.Enqueue(t.Context(), "fix", "", "", []event.Event{now.Event(src.EventID(now), ticket.Decision{})}))
+	if got := c.refresh(); !strings.Contains(got, tk[1].ID+" changed and was unmarked") {
+		t.Fatal(got)
+	}
+	c.marks(0)
+}
+
+// A change after the question opened is refused for that ticket alone, which
+// stays marked until the next reading shows the change.
+func TestBatchRefusesATicketThatJustChanged(t *testing.T) {
+	c, tk := onWork(t, "One", "Two")
+	c.mark(tk[0].ID, tk[1].ID)
+	c.press("a")
+	c.edit("web", tk[0].ID, "delete everything")
+	c.update(c.press("y")())
+	if c.approved("web", tk[0].ID) || !c.approved("web", tk[1].ID) {
+		t.Fatal("approved the wrong ticket:", c.m.message)
+	}
+	want := "Approve: 1 done, 1 failed and still marked. First: " + tk[0].ID + " changed since you read it"
+	if !strings.Contains(c.m.message, want) || len(c.m.marked) != 1 {
+		t.Fatal(c.m.message, c.m.marked)
+	}
+	// The result stays readable when the change arrives.
+	c.refresh()
+	if c.marks(0); !strings.Contains(c.m.message, want) || !strings.Contains(c.m.message, "was unmarked") {
+		t.Fatal(c.m.message)
+	}
+}
+
+// Marking a ticket doesn't replace reading it again.
+func TestBatchNeedsTheTextThatWasRead(t *testing.T) {
+	c, tk := onWork(t, "One", "Two")
+	c.choose(tk[0].ID)
+	c.press("enter")
+	c.press("esc")
+	c.edit("web", tk[0].ID, "delete everything")
+	c.refresh()
+	c.mark(tk[0].ID, tk[1].ID)
+	if c.press("a"); c.m.confirm != nil || !strings.Contains(c.m.message, tk[0].ID+" changed since you read it") {
+		t.Fatal(c.text())
+	}
+	c.marks(2)
+	c.choose(tk[0].ID)
+	c.press("enter")
+	c.press("esc")
+	if c.press("a"); c.m.confirm == nil {
+		t.Fatal(c.text())
+	}
+}
+
+// The question for a batch lists every ticket with what will happen to it
+// and where it will run, and y waits for the end of the list.
+func TestBatchListsEveryTicketAndItsFlow(t *testing.T) {
+	c := newConsole(t)
+	c.write("web/mola.yaml", "tickets: {prefix: w}\nroutes: [{match: {type: bug}, flow: fix}, {match: {type: task}, flow: deploy}]")
+	c.write("web/flows/deploy.yaml", "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 5}\nsteps:\n  s: {shell: 'true'}\n")
+	want := map[string]string{}
+	for i := range 30 {
+		typ, flow := "bug", "fix"
+		if i%3 == 0 {
+			typ, flow = "task", "deploy"
+		}
+		title := fmt.Sprintf("Ticket number %d", i)
+		tk := c.create("web", ticketdb.New{Title: title, Type: typ})
+		want[tk.ID] = tk.ID + "  approve to run " + flow + " in web  ·  " + title
+	}
+	tk := c.create("api", ticketdb.New{Title: "Elsewhere", Type: "bug"})
+	want[tk.ID] = tk.ID + "  approve to run fix in api  ·  Elsewhere"
+	c.m.tab = tabWork
+	c.refresh()
+	c.press("*")
+	c.marks(31)
+	c.press("a")
+	seen := c.text()
+	if !strings.Contains(seen, "Approve 31 marked, as listed above?") || !strings.Contains(seen, "1 to run fix in api, ") ||
+		!strings.Contains(seen, "20 to run fix in web") || !strings.Contains(seen, "10 to run deploy in web") {
+		t.Fatal(seen)
+	}
+	if c.press("y") != nil || c.m.confirm == nil {
+		t.Fatal("y ran before the list was read")
+	}
+	for !c.m.textEnd() {
+		c.press("j")
+		seen += c.text()
+	}
+	for id, line := range want {
+		if !strings.Contains(seen, line) {
+			t.Errorf("%s was not listed as %q", id, line)
+		}
+	}
+	c.update(c.press("y")())
+	if c.m.message != "Approve: 31 done" || c.m.text != nil {
+		t.Fatal(c.m.message)
+	}
+}
+
+// Mola can't tell whether an old worker has stopped, so a batch must ask too.
+func TestBatchRetryAsksAboutWorkers(t *testing.T) {
+	c := newConsole(t)
+	c.interrupted("e1")
+	c.interrupted("e2")
+	c.refresh()
+	c.press("r")
+	if got := c.m.confirm.ask; got != "Worker stopped and effects checked? Run #1 again from the start?" {
+		t.Fatal(got)
+	}
+	c.press("esc")
+	c.press("*")
+	for key, verb := range map[string]string{"r": "Retry", "a": "Ack"} {
+		c.press(key)
+		if got := c.m.confirm.ask; got != "Workers stopped and effects checked? "+verb+" 2 marked, as listed above?" {
+			t.Fatal(got)
+		}
+		if got := c.text(); !strings.Contains(got, "#1  ") || !strings.Contains(got, "#2  ") || !strings.Contains(got, "fix in api") {
+			t.Fatal(got)
+		}
+		c.press("esc")
+	}
+	if d, err := c.m.eng.Store.Delivery(t.Context(), "fix", "e1"); err != nil || d.State != "review" {
+		t.Fatal(d, err)
+	}
+}
+
+// After any decision the marks are gone, so the next key can't reach rows
+// left over from it, and one row still says which others it leaves alone.
+func TestMarksClearAfterOneRow(t *testing.T) {
+	c, tk := onWork(t, "One", "Two", "Three")
+	c.mark(tk[1].ID)
+	c.decide("a")
+	c.marks(0)
+	c.refresh()
+
+	c.mark(tk[0].ID, tk[1].ID) // the second is approved already
+	c.press("a")
+	if got := c.m.confirm.ask; got != "Approve "+tk[0].ID+" to run fix? 1 other marked can't and is left alone." {
+		t.Fatal(got)
+	}
+	c.update(c.press("y")())
+	c.refresh()
+	if c.m.marked != nil {
+		t.Fatal(c.m.marked)
+	}
+	c.choose(tk[2].ID)
+	if c.press("x"); !strings.HasPrefix(c.m.confirm.ask, "Close "+tk[2].ID+" ") {
+		t.Fatal(c.m.confirm.ask)
+	}
+}
+
+func TestMarksAreClearedByKeys(t *testing.T) {
+	c, tk := onWork(t, "One", "Two")
+	c.mark(tk[0].ID, tk[0].ID)
+	c.marks(0)
+	c.press("*")
+	c.marks(2)
+	c.press("*")
+	c.marks(0)
+	c.choose("web   ·")
+	c.space()
+	c.marks(2)
+	c.choose("web   ·")
+	c.space()
+	c.marks(0)
+	for name, press := range map[string]func(){
+		"esc":    func() { c.press("esc") },
+		"screen": func() { c.press("3"); c.press("2"); c.refresh() },
+	} {
+		c.press("*")
+		c.marks(2)
+		press()
+		if c.m.marked != nil {
+			t.Fatal(name, "kept the marks")
+		}
+	}
+
+	// Another project's flows aren't the ones that were marked.
+	c.press("4")
+	c.refresh()
+	c.press("*")
+	c.marks(1)
+	if c.press("o"); c.m.project() != "web" || c.m.marked != nil {
+		t.Fatal(c.m.project(), c.m.marked)
+	}
+}
+
+// One key can be two decisions. The question, its list and the hints name both.
+func TestMixedBatch(t *testing.T) {
+	c := newConsole(t)
+	db := c.m.eng.Store
+	c.finish(db, "bad-run", "manual:1", "{}", store.StatusFailed, "tests broke")
+	odd := c.create("api", ticketdb.New{Title: "Odd type", Type: "chore", Labels: []string{"approved"}})
+	c.refresh()
+	c.press("*")
+	if got := c.text(); !strings.Contains(got, "2 marked: x dismiss/close  h hold") {
+		t.Fatal(got)
+	}
+	c.press("x")
+	if got := c.text(); !strings.Contains(got, "Dismiss 1 and close 1 marked, as listed above?") ||
+		!strings.Contains(got, "bad-run  hide from this list") || !strings.Contains(got, odd.ID+"  close in api without doing it.  ·  Odd type") {
+		t.Fatal(got)
+	}
+	c.typeText("wrong typo")
+	c.update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	c.update(tea.PasteMsg{Content: "e,\nsee notes"})
+	if got := c.text(); !strings.Contains(got, "reason, optional: wrong type, see notes█") {
+		t.Fatal(got)
+	}
+	c.update(c.press("enter")())
+	if got := c.refresh(); !strings.Contains(got, "Nothing needs you.") || c.get("api", odd.ID).Status != ticketdb.StatusClosed {
+		t.Fatal(got)
+	}
+}
+
+// Closing what several runs filed lists all of it.
+func TestBatchCloseFiledListsEveryTicket(t *testing.T) {
+	c := newConsole(t)
+	ctx := t.Context()
+	var filed []ticketdb.Ticket
+	for _, run := range []string{"run-one", "run-two"} {
+		bug := c.create("api", ticketdb.New{Title: "Bug for " + run, Type: "bug", Labels: []string{"approved"}})
+		_, err := c.store("api").Claim(ctx, ticketdb.Actor{Run: run}, bug.ID, "1")
+		c.check(err)
+		c.finish(c.m.eng.Store, run, bug.ID+"@1", `{"issue":"`+bug.ID+`"}`, store.StatusSucceeded, "")
+		for i := range 12 {
+			tk, err := c.store("api").Create(ctx, ticketdb.Actor{Run: run}, ticketdb.New{Title: fmt.Sprintf("%s follow-up %d", run, i)})
+			c.check(err)
+			filed = append(filed, tk)
+		}
+	}
+	c.refresh()
+	c.mark("Bug for run-one", "Bug for run-two")
+	c.press("f")
+	if c.press("y") != nil || c.m.confirm == nil {
+		t.Fatal("y ran before the list was read")
+	}
+	seen := c.text()
+	for !c.m.textEnd() {
+		c.press("j")
+		seen += c.text()
+	}
+	for _, f := range filed {
+		if !strings.Contains(seen, f.ID+"  "+f.Title) {
+			t.Fatalf("%s was never on screen", f.Title)
+		}
+	}
+	c.update(c.press("y")())
+	for _, f := range filed {
+		if got := c.get("api", f.ID); got.Status != ticketdb.StatusClosed {
+			t.Fatal(got, c.m.message)
+		}
+	}
+}

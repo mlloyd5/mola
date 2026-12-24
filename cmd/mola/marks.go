@@ -1,0 +1,428 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/mlloyd5/mola/internal/engine"
+)
+
+// mark is a row chosen with space: its name, and the version of it that was
+// on screen, so a decision never reaches a row that has changed since.
+type mark struct{ name, version string }
+
+// item is one row that a decision will act on.
+type item struct {
+	action
+	mark
+	key   string // the row's
+	title string // the ticket's
+}
+
+// prompt is a question waiting for the operator, about one row or several.
+type prompt struct {
+	ask   string
+	input string // label of the text the question takes, if any
+	text  string
+	list  []string // what will be done, read to the end before y works
+	items []item
+}
+
+// decision is what came of carrying out a prompt.
+type decision struct {
+	message string
+	tickets bool
+	tab     int
+	eng     *engine.Engine
+	failed  map[string]mark // rows it didn't work on, to mark again
+}
+
+// name identifies the row in a question about several rows.
+func (r entry) name() string {
+	switch {
+	case r.title != "":
+		return r.title
+	case r.candidate != nil:
+		return r.candidate.Attempt
+	case r.run != "":
+		return r.run
+	}
+	return r.key
+}
+
+// version changes whenever the row stops being what the operator marked: a
+// ticket's text, state or flow, or the run behind any row.
+func (r entry) version() string { return r.rev + "\x00" + r.state + "\x00" + r.run }
+
+func (r entry) mark() mark { return mark{r.name(), r.version()} }
+
+// markable rows can be chosen together for one decision.
+func (r entry) markable() bool { return len(r.actions) > 0 || r.text != nil }
+
+// offer is what key would do to the row.
+func (r entry) offer(key string) (item, bool) {
+	i := slices.IndexFunc(r.actions, func(a action) bool { return a.key == key })
+	if i < 0 {
+		return item{}, false
+	}
+	it := item{action: r.actions[i], mark: r.mark(), key: r.key}
+	if r.text != nil {
+		it.title = r.text[0]
+	}
+	return it, true
+}
+
+func (m dashboard) isMarked(r entry) bool {
+	k, ok := m.marked[r.key]
+	return ok && k.version == r.version()
+}
+
+// markedRows are the chosen rows, in screen order.
+func (m dashboard) markedRows() []entry {
+	var out []entry
+	for _, r := range m.screen.rows {
+		if m.isMarked(r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (m dashboard) markCount() int { return len(m.markedRows()) }
+
+// toggle marks a row, or a project heading's rows, or clears them.
+func (m *dashboard) toggle(r entry) {
+	rows := []entry{r}
+	if !r.markable() {
+		rows = nil
+		for _, x := range m.screen.rows {
+			if slices.Contains(r.members, x.key) {
+				rows = append(rows, x)
+			}
+		}
+	}
+	m.setMarks(rows)
+}
+
+// toggleAll marks every row that offers a decision, or clears every mark.
+func (m *dashboard) toggleAll() {
+	var rows []entry
+	for _, r := range m.screen.rows {
+		if len(r.actions) > 0 {
+			rows = append(rows, r)
+		}
+	}
+	if m.allMarked(rows) {
+		m.marked = nil
+	} else {
+		m.setMarks(rows)
+	}
+}
+
+func (m dashboard) allMarked(rows []entry) bool {
+	return !slices.ContainsFunc(rows, func(r entry) bool { return !m.isMarked(r) })
+}
+
+// setMarks marks rows, unless they all are already, when it clears them.
+func (m *dashboard) setMarks(rows []entry) {
+	all := m.allMarked(rows)
+	if m.marked == nil {
+		m.marked = map[string]mark{}
+	}
+	for _, r := range rows {
+		if all {
+			delete(m.marked, r.key)
+		} else {
+			m.marked[r.key] = r.mark()
+		}
+	}
+}
+
+// unmarkChanged drops the marks of rows that are gone or have changed since
+// they were marked, and says so. Marks can last for minutes and cover rows
+// that are off screen, so the operator wouldn't see the change.
+func (m *dashboard) unmarkChanged() {
+	if m.run != "" || m.screen.err != nil || len(m.marked) == 0 {
+		return
+	}
+	same := map[string]bool{}
+	for _, r := range m.screen.rows {
+		same[r.key] = m.isMarked(r)
+	}
+	var names []string
+	for key, k := range m.marked {
+		if !same[key] {
+			delete(m.marked, key)
+			names = append(names, k.name)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	slices.Sort(names)
+	said := " changed and was unmarked"
+	if len(names) > 1 {
+		said = " changed and were unmarked"
+	}
+	if m.message != "" {
+		m.message += " · " // perhaps the result of a decision, not yet read
+	}
+	m.message += some(names) + said
+}
+
+// some lists up to four names and counts the rest.
+func some(names []string) string {
+	list := strings.Join(names[:min(4, len(names))], ", ")
+	if len(names) > 4 {
+		list += fmt.Sprintf(" and %d more", len(names)-4)
+	}
+	return list
+}
+
+// ask builds the question for key about the marked rows that offer it, or
+// about the selected row when none is marked. It returns nil if key isn't a
+// decision here, with the reason if it could have been one.
+func (m dashboard) ask(key string, selected entry) (*prompt, string) {
+	marked := m.markedRows()
+	rows := marked
+	if len(marked) == 0 {
+		rows = []entry{selected}
+	}
+	var items []item
+	for _, r := range rows {
+		it, ok := r.offer(key)
+		if !ok {
+			continue
+		}
+		if it.judges && m.changed(r) {
+			return nil, r.name() + " changed since you read it; press enter to read it again"
+		}
+		items = append(items, it)
+	}
+	if len(items) > 0 {
+		return question(items, len(rows)-len(items)), ""
+	}
+	for _, r := range m.screen.rows {
+		if it, ok := r.offer(key); ok && len(marked) > 0 {
+			return nil, fmt.Sprintf("None of the %d marked can %s", len(marked), it.verb)
+		}
+	}
+	return nil, ""
+}
+
+// question asks once about every item. Several are listed, one line each
+// with what happens to it, because the question has no room to say it.
+func question(items []item, skipped int) *prompt {
+	p := &prompt{items: items}
+	stopped, workers := false, map[string]bool{}
+	for _, it := range items {
+		stopped = stopped || it.stopped
+		if it.worker != "" {
+			workers[it.worker] = true
+		}
+		if p.input == "" {
+			p.input = it.input
+		}
+	}
+	if len(items) == 1 {
+		p.ask, p.list = items[0].ask, items[0].list
+		if stopped {
+			p.ask = "Worker stopped and effects checked? " + p.ask
+		}
+	} else {
+		p.ask, p.list = counts(items, func(i item) string { return i.verb }, "%[2]s %[1]d", " and "), listed(items)
+		p.ask = capitalize(p.ask) + " marked, as listed above?"
+		if stopped {
+			p.ask = "Workers stopped and effects checked? " + p.ask
+		}
+		if n := len(workers); n > 0 {
+			p.ask += fmt.Sprintf(" Starts %d worker(s), one per flow, which keep going if you quit.", n)
+		}
+	}
+	switch {
+	case skipped == 1:
+		p.ask += " 1 other marked can't and is left alone."
+	case skipped > 1:
+		p.ask += fmt.Sprintf(" %d other marked can't and are left alone.", skipped)
+	}
+	return p
+}
+
+// listed is one line for each item, under a count of where they will run.
+func listed(items []item) []string {
+	var out []string
+	if to := counts(items, func(i item) string { return i.to }, "%d to %s", ", "); to != "" {
+		out = append(out, to, "")
+	}
+	for _, it := range items {
+		if it.list != nil {
+			out = append(append(out, it.list...), "")
+			continue
+		}
+		line := it.name + "  " + it.does
+		if it.title != "" {
+			line += "  ·  " + it.title
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// counts groups items by what of returns, in the order first met. format
+// takes the count and the group.
+func counts(items []item, of func(item) string, format, sep string) string {
+	n := map[string]int{}
+	var groups []string
+	for _, it := range items {
+		g := of(it)
+		if g == "" {
+			continue
+		}
+		if n[g] == 0 {
+			groups = append(groups, g)
+		}
+		n[g]++
+	}
+	for i, g := range groups {
+		groups[i] = fmt.Sprintf(format, n[g], g)
+	}
+	return strings.Join(groups, sep)
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+// showList opens the list a question is about as text.
+func (m *dashboard) showList() {
+	if m.confirm.list != nil {
+		m.title, m.offset = m.confirm.items[0].verb, 0
+		m.text = m.wrap(m.confirm.list)
+	}
+}
+
+// close puts the question away, with its list.
+func (m *dashboard) close() {
+	if m.confirm.list != nil {
+		m.text = nil
+	}
+	m.confirm = nil
+}
+
+// carryOut does what the operator agreed to and reports how it went. Every
+// mark is cleared, even with one item: the next key must not reach rows left
+// over from this decision.
+func (m *dashboard) carryOut(p prompt) tea.Cmd {
+	m.busy, m.marked = true, nil
+	m.message = "Working: " + p.items[0].verb
+	if len(p.items) > 1 {
+		m.message += fmt.Sprintf(" (%d)", len(p.items))
+	}
+	ctx, tab, eng := m.ctx, m.tab, m.eng
+	return func() tea.Msg {
+		d := p.do(ctx)
+		d.tab, d.eng = tab, eng
+		return d
+	}
+}
+
+// decided shows what came of a decision and marks the rows it failed on
+// again, unless another list has been opened meanwhile.
+func (m *dashboard) decided(d decision) {
+	m.busy, m.message = false, d.message
+	if len(d.failed) == 0 || d.tab != m.tab || m.tab > tabWork && d.eng != m.eng {
+		return
+	}
+	if m.marked == nil {
+		m.marked = map[string]mark{}
+	}
+	for key, k := range d.failed {
+		if _, ok := m.marked[key]; !ok {
+			m.marked[key] = k
+		}
+	}
+}
+
+type failure struct {
+	item
+	err error
+}
+
+// do carries out each item in turn.
+func (p prompt) do(ctx context.Context) decision {
+	var done []string
+	var failed []failure
+	started := map[string]bool{}
+	for _, it := range p.items {
+		if it.worker != "" && started[it.worker] {
+			continue
+		}
+		started[it.worker] = true
+		msg, err := it.do(ctx, p.text)
+		if err != nil {
+			failed = append(failed, failure{it, err})
+			continue
+		}
+		done = append(done, msg)
+	}
+	return p.report(done, failed)
+}
+
+// report gives one result as it is, and several as counts with the first
+// failure, which is usually the one to act on.
+func (p prompt) report(done []string, failed []failure) decision {
+	d := decision{failed: map[string]mark{}}
+	for _, it := range p.items {
+		d.tickets = d.tickets || it.tickets
+	}
+	if len(p.items) > 1 {
+		for _, f := range failed {
+			d.failed[f.key] = f.mark
+		}
+	}
+	verb := capitalize(p.items[0].verb)
+	switch {
+	case len(done)+len(failed) == 1 && len(failed) == 1:
+		d.message = failed[0].err.Error()
+	case len(done)+len(failed) == 1:
+		d.message = done[0]
+	case len(failed) == 0:
+		d.message = fmt.Sprintf("%s: %d done", verb, len(done))
+	default:
+		first := failed[0].err.Error()
+		if !strings.Contains(first, failed[0].name) {
+			first = failed[0].name + ": " + first
+		}
+		d.message = fmt.Sprintf("%s: %d done, %d failed and still marked. First: %s", verb, len(done), len(failed), first)
+	}
+	return d
+}
+
+// markKeys lists the decisions any marked row offers, each key once with
+// everything it can mean.
+func markKeys(rows []entry) string {
+	var keys []string
+	verbs := map[string][]string{}
+	for _, r := range rows {
+		for _, a := range r.actions {
+			if verbs[a.key] == nil {
+				keys = append(keys, a.key)
+			}
+			if !slices.Contains(verbs[a.key], a.verb) {
+				verbs[a.key] = append(verbs[a.key], a.verb)
+			}
+		}
+	}
+	out := fmt.Sprintf(" %d marked: ", len(rows))
+	for _, k := range keys {
+		out += k + " " + strings.Join(verbs[k], "/") + "  "
+	}
+	return out
+}
