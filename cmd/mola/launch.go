@@ -242,10 +242,19 @@ func runNow(e *engine.Engine, project, flow string) action {
 	return action{key: "n", verb: "run", worker: p.Dir + "\x00" + flow, does: to, to: to,
 		ask:   "Run " + flow + " now in the background? It keeps going if you quit.",
 		input: "inputs as key=value, or blank",
-		start: func(text string) (*worker, error) {
+		check: func(text string) (string, error) {
 			if f := p.Secrets().First(text); f != nil {
-				return nil, fmt.Errorf("the inputs look like they contain a secret (%s); nothing was started. Export it before starting mola instead", f.Kind)
+				return "", fmt.Errorf("this looks like it contains a secret (%s); export it before starting mola instead", f.Kind)
 			}
+			sets, err := parseSets(text)
+			var keys []string
+			for _, s := range sets {
+				key, _, _ := strings.Cut(s, "=")
+				keys = append(keys, key)
+			}
+			return "fields: " + cmp.Or(strings.Join(keys, ", "), "none"), err
+		},
+		start: func(text string) (*worker, error) {
 			sets, err := parseSets(text)
 			if err != nil {
 				return nil, err
@@ -258,18 +267,43 @@ func runNow(e *engine.Engine, project, flow string) action {
 		}}
 }
 
-var setKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*=`)
+var (
+	setKey   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*=`)
+	setQuote = regexp.MustCompile(`^"((?:[^"\\]|\\.)*)"(?:\s+|$)`)
+	setWord  = regexp.MustCompile(`^\S+\s*`)
+	unquote  = strings.NewReplacer(`\"`, `"`, `\\`, `\`)
+)
 
 // parseSets splits "a=1 question=why is it slow" into a=1 and
 // "question=why is it slow": words without a key continue the last value.
+// A value in double quotes is kept as typed, so it can contain a word like
+// b=2; in it, \" is a quote and \\ a backslash.
 func parseSets(text string) ([]string, error) {
 	var out []string
-	for _, word := range strings.Fields(text) {
+	quoted := false // the last value was
+	for text = strings.TrimSpace(text); text != ""; {
+		key := setKey.FindString(text)
+		text = text[len(key):]
+		if key != "" && strings.HasPrefix(text, `"`) {
+			m := setQuote.FindStringSubmatch(text)
+			if m == nil {
+				return out, fmt.Errorf(`end %s with a quote and a space, and write \" for a quote inside it`, key)
+			}
+			out, quoted = append(out, key+unquote.Replace(m[1])), true
+			text = text[len(m[0]):]
+			continue
+		}
+		// After a key this may be empty or a space: "a= b=2".
+		word := setWord.FindString(text)
+		text = strings.TrimSpace(text[len(word):])
+		word = strings.TrimSpace(word)
 		switch {
-		case setKey.MatchString(word):
-			out = append(out, word)
+		case key != "":
+			out, quoted = append(out, key+word), false
 		case len(out) == 0:
-			return nil, fmt.Errorf("inputs must start with key=value, not %q", word)
+			return nil, fmt.Errorf("inputs start with key=value, not %q", word)
+		case quoted:
+			return out, fmt.Errorf("put %q inside the quotes, or give it a key", word)
 		default:
 			out[len(out)-1] += " " + word
 		}

@@ -514,8 +514,12 @@ func TestWorkClosesMarkedTickets(t *testing.T) {
 	c.choose(keep.ID)
 	c.press("x")
 	c.typeText("token ghp_" + strings.Repeat("a", 36))
+	if cmd := c.press("enter"); cmd != nil || c.m.confirm == nil || !strings.Contains(c.text(), "This looks like it contains a secret") {
+		t.Fatal(c.text())
+	}
+	c.update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
 	c.update(c.press("enter")())
-	if got := c.get("api", keep.ID); !strings.Contains(c.m.message, "secret") || got.Revision != keep.Revision {
+	if got := c.get("api", keep.ID); got.Status != ticketdb.StatusClosed || c.m.message != "Closed "+keep.ID {
 		t.Fatal(c.m.message, got)
 	}
 }

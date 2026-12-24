@@ -259,6 +259,14 @@ func (m dashboard) question() []string {
 		out = append(out, accent.Render(" "+line))
 	}
 	if m.confirm.input != "" {
+		if m.confirm.note != "" {
+			note := " " + capitalize(displayName(m.confirm.note))
+			if m.confirm.bad {
+				out = append(out, accent.Render(note))
+			} else {
+				out = append(out, muted.Render(note))
+			}
+		}
 		field := m.confirm.input + ": " + displayName(m.confirm.text) + "█"
 		// Keep the end of a long entry, where the cursor is, in view.
 		if w := max(10, m.width-2); ansi.StringWidth(field) > w {
@@ -283,6 +291,8 @@ func (m dashboard) answers() string {
 		yes, cancel = "enter go ahead", "esc cancel   ctrl+u clear"
 	}
 	switch {
+	case m.confirm.bad:
+		return " correct the text, then enter   " + cancel
 	case m.confirm.list == nil:
 		return " " + yes + "   " + cancel
 	case !m.textFits():
@@ -361,7 +371,7 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		if m.confirm != nil && m.confirm.input != "" {
 			p := *m.confirm
-			p.text += strings.Join(strings.Fields(v.Content), " ")
+			p.typed(p.text + strings.Join(strings.Fields(v.Content), " "))
 			m.confirm = &p
 		}
 	case tea.KeyPressMsg:
@@ -375,8 +385,8 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.confirm = &p
 			switch key {
 			case "enter":
-				if p.list != nil && !m.textEnd() {
-					break // as with y below
+				if p.bad || p.list != nil && !m.textEnd() {
+					break // the reason is on screen; as with y below
 				}
 				m.close()
 				cmd = m.carryOut(p)
@@ -388,13 +398,13 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			case "backspace":
 				if r := []rune(p.text); len(r) > 0 {
-					p.text = string(r[:len(r)-1])
+					p.typed(string(r[:len(r)-1]))
 				}
 			case "ctrl+u":
-				p.text = ""
+				p.typed("")
 			default:
 				if v.Text != "" {
-					p.text += v.Text
+					p.typed(p.text + v.Text)
 				}
 			}
 			break
