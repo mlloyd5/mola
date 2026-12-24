@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mlloyd5/mola/internal/config"
@@ -206,6 +208,29 @@ harnesses:
 	for _, s := range steps {
 		if s.Output != p.Dir || !filepath.IsAbs(s.Output) {
 			t.Errorf("%s: MOLA_PROJECT=%q, want %q", s.Step, s.Output, p.Dir)
+		}
+	}
+}
+
+// The system limits the size of a process's environment, so a large event
+// would keep every step from starting. It is in MOLA_EVENT_FILE either way.
+func TestLargeEventRuns(t *testing.T) {
+	// One mola can run inside another's step.
+	t.Setenv("MOLA_EVENT", "the outer run's")
+	e, fl := setup(t, `steps:
+  s: {shell: 'printf "%s|%s" "$MOLA_EVENT" "$(wc -c < "$MOLA_EVENT_FILE" | tr -d " ")"'}
+`)
+	for _, size := range []int{10, 2 << 20} {
+		r, steps := runFlow(t, e, fl, map[string]any{"description": strings.Repeat("x", size)})
+		if r.Status != store.StatusSucceeded || len(steps) != 1 {
+			t.Fatalf("%d bytes: status=%s err=%s", size, r.Status, r.Error)
+		}
+		event, n, _ := strings.Cut(steps[0].Output, "|")
+		if want := size < 1000; (event != "") != want || strings.Contains(event, "outer") {
+			t.Errorf("%d bytes: MOLA_EVENT is %.80q", size, event)
+		}
+		if got, _ := strconv.Atoi(n); got < size {
+			t.Errorf("%d bytes: MOLA_EVENT_FILE holds %s", size, n)
 		}
 	}
 }
