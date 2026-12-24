@@ -1,15 +1,12 @@
 package proc
 
-import (
-	"os"
-	"strings"
-)
+import "strings"
 
 // childEnv is shared by harnesses, workspace managers, scripts and triggers.
 // Apply policy after project overrides. os/exec uses the last value for a key.
 // This disables known reporting channels; it is not network isolation.
 func childEnv(extra []string) []string {
-	env := append(os.Environ(), extra...)
+	env := append(parentEnv(), extra...)
 	out := env[:0]
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")

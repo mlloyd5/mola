@@ -14,6 +14,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/proc"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -26,6 +27,9 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	// These tests create repositories. Started by git rebase --exec or a hook,
+	// they would otherwise change the repository Git was working on.
+	proc.ClearGitRepo()
 	os.Exit(m.Run())
 }
 
