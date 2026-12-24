@@ -243,11 +243,83 @@ func (m dashboard) wrap(lines []string) []string {
 	return strings.Split(ansi.Wrap(displayLines(lines), max(20, m.width-2), ""), "\n")
 }
 
-// page is how many rows or lines of text fit on screen.
-func (m dashboard) page() int { return max(1, m.height-7) }
+// page is how many rows or lines of text fit on screen, over a blank line.
+// What stands below them varies: a long question takes lines from the list
+// it is about, so it has to be counted before y can trust textEnd.
+func (m dashboard) page() int { return max(1, m.height-5-len(m.below())) }
+
+// textFits reports whether the screen has room for any of the text.
+func (m dashboard) textFits() bool { return m.height-4-len(m.below()) > 0 }
 
 // textEnd reports whether the last line of the text is on screen.
-func (m dashboard) textEnd() bool { return m.offset+m.page() >= len(m.text) }
+func (m dashboard) textEnd() bool { return m.textFits() && m.offset+m.page() >= len(m.text) }
+
+// below is what stands between the rows and the key hints: the selected
+// row's detail and the message, or a question, which is never cut off.
+func (m dashboard) below() []string {
+	if m.confirm != nil {
+		return m.question()
+	}
+	detail := ""
+	if m.text == nil && m.screen.err == nil && len(m.screen.rows) > 0 {
+		detail = displayName(m.screen.rows[m.pos].detail)
+	}
+	out := []string{muted.Render(" " + detail)}
+	msg := m.wrapped(m.eng.Store.Secrets.Redact(m.message))
+	most := 3
+	if m.height < 12 {
+		most = 1
+	}
+	if len(msg) > most {
+		msg = append(msg[:most-1:most-1], strings.Join(msg[most-1:], " "))
+	}
+	for _, line := range msg {
+		out = append(out, accent.Render(" "+line))
+	}
+	return out
+}
+
+// question is the open question and the text typed into it, at least two
+// lines so that a short one doesn't move the rows.
+func (m dashboard) question() []string {
+	var out []string
+	for _, line := range m.wrapped(m.confirm.ask) {
+		out = append(out, accent.Render(" "+line))
+	}
+	if m.confirm.input != "" {
+		field := m.confirm.input + ": " + displayName(m.confirm.text) + "█"
+		// Keep the end of a long entry, where the cursor is, in view.
+		if w := max(10, m.width-2); ansi.StringWidth(field) > w {
+			field = ansi.TruncateLeft(field, ansi.StringWidth(field)-w+1, "…")
+		}
+		out = append(out, " "+field)
+	}
+	if len(out) == 1 {
+		out = append([]string{""}, out...)
+	}
+	return out
+}
+
+func (m dashboard) wrapped(s string) []string {
+	return strings.Split(ansi.Wrap(displayName(s), max(20, m.width-2), ""), "\n")
+}
+
+// answers are the key hints under a question.
+func (m dashboard) answers() string {
+	yes, cancel := "y yes", "any other key cancels"
+	if m.confirm.input != "" {
+		yes, cancel = "enter go ahead", "esc cancel   ctrl+u clear"
+	}
+	switch {
+	case m.confirm.list == nil:
+		return " " + yes + "   " + cancel
+	case !m.textFits():
+		return " esc cancel   too few lines to show the list"
+	case !m.textEnd():
+		return " ↓ read the rest, then " + yes[:strings.Index(yes, " ")] + "   esc cancel"
+	}
+	return " ↑↓ scroll   " + yes + "   esc cancel"
+}
 
 // scroll moves the text view for an arrow key and reports whether it was one.
 func (m *dashboard) scroll(key string) bool {
@@ -273,6 +345,9 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(1, v.Width), max(1, v.Height)
+		if m.confirm != nil && m.confirm.list != nil {
+			m.showList() // wrapped for the old width, its lines could be cut off
+		}
 	case refresh:
 		if v.at == m.screen.at {
 			m.follow()
@@ -328,10 +403,17 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.confirm = &p
 			switch key {
 			case "enter":
-				m.confirm = nil
+				if p.list != nil && !m.textEnd() {
+					break // as with y below
+				}
+				m.close()
 				cmd = m.carryOut(p)
 			case "esc":
-				m.confirm = nil
+				m.close()
+			case "up", "down":
+				if p.list != nil {
+					m.scroll(key)
+				}
 			case "backspace":
 				if r := []rune(p.text); len(r) > 0 {
 					p.text = string(r[:len(r)-1])
@@ -350,10 +432,7 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if p.list != nil && (m.scroll(key) || key == "y" && !m.textEnd()) {
 				break // y waits until every listed line has been on screen
 			}
-			m.confirm = nil
-			if p.list != nil {
-				m.text = nil
-			}
+			m.close()
 			if key == "y" {
 				cmd = m.carryOut(p)
 			}
@@ -514,7 +593,6 @@ func (m dashboard) View() tea.View {
 	}
 	add(muted.Render(where))
 	page := m.page()
-	detail := ""
 	footer := " ↑↓ select   ←→ tabs   q quit"
 	if m.run != "" {
 		footer += "   esc back"
@@ -558,7 +636,6 @@ func (m dashboard) View() tea.View {
 			}
 			if i == m.pos {
 				add(highlight.Render(" › " + label + " "))
-				detail = displayName(row.detail)
 				if len(marks) > 0 {
 					footer = markKeys(marks) + " esc unmark  " + footer
 				} else {
@@ -572,35 +649,15 @@ func (m dashboard) View() tea.View {
 			footer += "   space mark"
 		}
 	}
-	hint := m.eng.Store.Secrets.Redact(m.message)
-	bottom := []string{muted.Render(" " + detail), accent.Render(" " + displayName(hint))}
+	bottom := m.below()
 	if m.confirm != nil {
-		// Never cut off a question: it takes the lines above if it must.
-		ask := strings.Split(ansi.Wrap(displayName(m.confirm.ask), max(20, m.width-2), ""), "\n")
-		bottom = nil
-		for _, line := range ask {
-			bottom = append(bottom, accent.Render(" "+line))
-		}
-		if len(bottom) == 1 && m.confirm.input == "" {
-			bottom = append([]string{""}, bottom...)
-		}
-		footer = " y yes   any other key cancels"
-		if m.confirm.list != nil && !m.textEnd() {
-			footer = " ↓ read the rest, then y   esc cancels"
-		} else if m.confirm.list != nil {
-			footer = " ↑↓ scroll   y yes   esc cancels"
-		}
-		if m.confirm.input != "" {
-			field := m.confirm.input + ": " + displayName(m.confirm.text) + "█"
-			// Keep the end of a long entry, where the cursor is, in view.
-			if w := max(10, m.width-2); ansi.StringWidth(field) > w {
-				field = ansi.TruncateLeft(field, ansi.StringWidth(field)-w+1, "…")
-			}
-			bottom = append(bottom, " "+field)
-			footer = " enter go ahead   esc cancel   ctrl+u clear"
-		}
+		footer = m.answers()
 	}
 	bottom = append(bottom, muted.Render(footer))
+	if m.confirm == nil {
+		// A tiny screen keeps the row that keys act on and loses the hints.
+		bottom = bottom[:max(0, min(len(bottom), m.height-4))]
+	}
 	rows := max(0, m.height-len(bottom))
 	lines = lines[:min(len(lines), rows)]
 	for len(lines) < rows {
@@ -784,6 +841,14 @@ func (m dashboard) ask(key string) (*prompt, string) {
 		all = append(all, x.list...)
 	}
 	return &prompt{ask: ask, input: input, list: all, actions: acts}, ""
+}
+
+// close puts the question away, with its list.
+func (m *dashboard) close() {
+	if m.confirm.list != nil {
+		m.text = nil
+	}
+	m.confirm = nil
 }
 
 // showList opens the list a question is about as text.
