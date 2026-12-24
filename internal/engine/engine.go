@@ -597,10 +597,18 @@ func writeArtifact(path, data string) error {
 	return errors.Join(err, f.Close())
 }
 
+// maxEnvEvent is the largest event passed as MOLA_EVENT. The system refuses
+// to start a process whose arguments and environment are too large: on Linux
+// 128 KB for any one string, on macOS 1 MB for all of them.
+const maxEnvEvent = 64 << 10
+
 // env exposes run state to scripts and agents.
 func (e *Engine) env(stepID string, rs *runState) []string {
 	c := rs.ctx
 	ev, _ := json.Marshal(c.Event)
+	if len(ev) > maxEnvEvent {
+		ev = nil // set but empty, or an outer run's event would show through
+	}
 	env := []string{
 		"MOLA_FLOW=" + c.Flow,
 		"MOLA_RUN_ID=" + c.RunID,

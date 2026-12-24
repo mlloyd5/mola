@@ -570,6 +570,8 @@ Functions: `json`, `prettyjson`, `quote` (sh single-quote), `join`, `default`, `
 
 Each completed step has a unique owner-only `.Steps.<id>.OutputFile`. `MOLA_LAST_OUTPUT_FILE` points at the previous step's file. Pass data as quoted file arguments, not shell source. Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_PROJECT` (the project directory, which `mola ticket` uses from any workdir), `MOLA_BIN` (this `mola` binary), `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD`, `MOLA_BEST_SCORE` and `MOLA_REPO_<NAME>` for each extra repo. Agents also receive `MOLA_AGENT`.
 
+`MOLA_EVENT_FILE` always holds the whole event. `MOLA_EVENT` holds the same JSON only up to 64 KB and is empty for a larger event, which the system would otherwise refuse to start a step with; read the file if events can be large, as a ticket's description can.
+
 ## Roadmap
 
 See [PLAN.md](PLAN.md) for the architecture, milestones and verification criteria. Other ideas:
