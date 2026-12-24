@@ -25,7 +25,7 @@ type action struct {
 	to        string // the run it leads to, counted above such a list
 	stopped   bool   // safe only once the worker has stopped: ask that first
 	tickets   bool   // changes tickets, so the board must be read again
-	judges    bool   // accepts the ticket's text, so it must be the text last read
+	judges    bool   // depends on the ticket's text, so it must be the text last read
 	run       func(context.Context) (string, error)
 	// list is what y acts on when it is too long for the question. It opens
 	// as text, and y waits until all of it has been on screen.
@@ -211,7 +211,7 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 
 // closeTicket closes a ticket nobody should work on, with an optional reason.
 func closeTicket(eng *engine.Engine, project string, t ticket.Ticket, r routeRow, withSource func(context.Context, func(ticket.Source) error) error, settle func(context.Context, string, error) (string, error)) action {
-	return action{key: "x", verb: "close", tickets: true, input: "reason, optional",
+	return action{key: "x", verb: "close", tickets: true, judges: true, input: "reason, optional",
 		ask:  "Close " + t.ID + " without doing it?" + filedStayOpen(len(r.filed)),
 		does: "close in " + project + " without doing it." + filedStayOpen(len(r.filed)),
 		check: func(reason string) (string, error) {

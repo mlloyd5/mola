@@ -340,6 +340,7 @@ func TestDecisionsNeedTheTextThatWasRead(t *testing.T) {
 	edit("web", draft.ID, ticketdb.Edit{Description: &text})
 	edit("api", done.ID, ticketdb.Edit{Acceptance: &more})
 	refused(draft.ID, "a")
+	refused(draft.ID, "x")
 	refused(done.ID, "c")
 	// Attention lists the same ticket under another row.
 	c.m.tab = tabAttention
