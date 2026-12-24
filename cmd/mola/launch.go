@@ -62,7 +62,8 @@ func started(p *config.Project, what, log string, err error) (string, error) {
 func pollNow(e *engine.Engine, project, flow string) action {
 	p := e.Project
 	return action{key: "n", verb: "run now", worker: p.Dir + "\x00" + flow,
-		ask: fmt.Sprintf("Start a worker for %s in %s now? It polls once, runs everything ready for that flow, and keeps going if you quit.", flow, project),
+		ask:  fmt.Sprintf("Start a worker for %s in %s now? It polls once, runs everything ready for that flow, and keeps going if you quit.", flow, project),
+		does: "poll " + flow + " in " + project, to: "poll " + flow + " in " + project,
 		run: func(ctx context.Context) (string, error) {
 			log, err := launch(p, "poll", flow)
 			return started(p, "poll "+flow, log, err)
@@ -74,6 +75,7 @@ func runNow(e *engine.Engine, flow string) action {
 	p := e.Project
 	return action{key: "n", verb: "run", worker: p.Dir + "\x00" + flow,
 		ask:   "Run " + flow + " now in the background? It keeps going if you quit.",
+		does:  "run " + flow,
 		input: "inputs as key=value, or blank",
 		respond: func(ctx context.Context, text string) (string, error) {
 			if f := p.Secrets().First(text); f != nil {

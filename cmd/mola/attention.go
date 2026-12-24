@@ -21,6 +21,9 @@ import (
 type action struct {
 	key, verb string
 	ask       string // what y will do, as a question
+	does      string // the same as one line of a list, after the row's name
+	to        string // the run it leads to, counted above such a list
+	stopped   bool   // safe only once the worker has stopped: ask that first
 	tickets   bool   // changes tickets, so the board must be read again
 	judges    bool   // accepts the ticket's text, so it must be the text last read
 	run       func(context.Context) (string, error)
@@ -83,19 +86,22 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 	}
 	for _, i := range items {
 		what := fmt.Sprintf("%s #%d  %s", i.Flow, i.ID, i.EventID)
-		ack := action{key: "a", verb: "ack", ask: fmt.Sprintf("Dismiss delivery #%d without running it again?", i.ID), run: func(ctx context.Context) (string, error) {
-			return fmt.Sprintf("Acknowledged #%d", i.ID), db.Resolve(ctx, i.ID, "ack")
-		}}
+		ack := action{key: "a", verb: "ack", ask: fmt.Sprintf("Dismiss delivery #%d without running it again?", i.ID),
+			does: "dismiss " + i.Flow + " in " + p.name + " without running it again", run: func(ctx context.Context) (string, error) {
+				return fmt.Sprintf("Acknowledged #%d", i.ID), db.Resolve(ctx, i.ID, "ack")
+			}}
 		switch i.State {
 		case "review":
 			e := put(1, "interrupted", p, what, "", "Stop the worker and check its effects before choosing · "+i.RunID)
-			e.run = i.RunID
-			ack.ask = fmt.Sprintf("Worker stopped and effects checked? Close #%d without running it again?", i.ID)
-			e.actions = []action{{key: "r", verb: "retry", ask: fmt.Sprintf("Worker stopped and effects checked? Run #%d again from the start?", i.ID), run: func(ctx context.Context) (string, error) {
-				return fmt.Sprintf("Queued #%d for the next poll", i.ID), db.Resolve(ctx, i.ID, "retry")
-			}}, ack}
+			e.run, e.title = i.RunID, fmt.Sprintf("#%d", i.ID)
+			ack.ask, ack.stopped = fmt.Sprintf("Close #%d without running it again?", i.ID), true
+			e.actions = []action{{key: "r", verb: "retry", stopped: true, ask: fmt.Sprintf("Run #%d again from the start?", i.ID),
+				does: "run " + i.Flow + " in " + p.name + " again from the start", run: func(ctx context.Context) (string, error) {
+					return fmt.Sprintf("Queued #%d for the next poll", i.ID), db.Resolve(ctx, i.ID, "retry")
+				}}, ack}
 		case "quarantined":
-			put(1, "quarantined", p, what, "", "The payload could not be used safely; send a corrected event with a new ID").actions = []action{ack}
+			e := put(1, "quarantined", p, what, "", "The payload could not be used safely; send a corrected event with a new ID")
+			e.title, e.actions = fmt.Sprintf("#%d", i.ID), []action{ack}
 		}
 	}
 
@@ -109,9 +115,10 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 		}
 		e := put(2, "stale", p, fmt.Sprintf("%s  %s", a.Flow, a.RunID), age(s.at.Sub(a.StartedAt)), "No heartbeat: crashed, asleep or very busy. A triggered run moves to interrupted at the next poll")
 		e.run = a.RunID
-		e.actions = []action{{key: "m", verb: "mark failed", ask: "Manual run, worker stopped and effects checked? Mark " + a.RunID + " failed?", run: func(ctx context.Context) (string, error) {
-			return "Marked " + a.RunID + " failed", db.ReconcileManual(ctx, a.RunID)
-		}}}
+		e.actions = []action{{key: "m", verb: "mark failed", stopped: true, ask: "Mark manual run " + a.RunID + " failed?",
+			does: "mark this run of " + a.Flow + " in " + p.name + " failed", run: func(ctx context.Context) (string, error) {
+				return "Marked " + a.RunID + " failed", db.ReconcileManual(ctx, a.RunID)
+			}}}
 	}
 
 	// A ticket still held by a failed run is shown as the ticket.
@@ -198,9 +205,10 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 }
 
 // closeTicket closes a ticket nobody should work on, with an optional reason.
-func closeTicket(eng *engine.Engine, t ticket.Ticket, r routeRow, withSource func(context.Context, func(ticket.Source) error) error, settle func(context.Context, string, error) (string, error)) action {
+func closeTicket(eng *engine.Engine, project string, t ticket.Ticket, r routeRow, withSource func(context.Context, func(ticket.Source) error) error, settle func(context.Context, string, error) (string, error)) action {
 	return action{key: "x", verb: "close", tickets: true, input: "reason, optional",
-		ask: "Close " + t.ID + " without doing it?" + filedStayOpen(len(r.filed)),
+		ask:  "Close " + t.ID + " without doing it?" + filedStayOpen(len(r.filed)),
+		does: "close in " + project + " without doing it." + filedStayOpen(len(r.filed)),
 		respond: func(ctx context.Context, reason string) (string, error) {
 			reason = strings.TrimSpace(reason)
 			if f := eng.Store.Secrets.First(reason); f != nil {
@@ -226,13 +234,13 @@ func countTickets(n int) string {
 }
 
 func dismiss(db *store.Store, kind, id string) action {
-	return action{key: "x", verb: "dismiss", ask: "Hide " + id + " from this list? Its history is kept.", run: func(ctx context.Context) (string, error) {
+	return action{key: "x", verb: "dismiss", ask: "Hide " + id + " from this list? Its history is kept.", does: "hide from this list", run: func(ctx context.Context) (string, error) {
 		return "Dismissed " + id, db.Dismiss(ctx, kind, id)
 	}}
 }
 
 func promote(e *engine.Engine, c *store.Candidate) action {
-	return action{key: "p", verb: "promote", ask: "Verify and promote " + c.Attempt + "?", run: func(ctx context.Context) (string, error) {
+	return action{key: "p", verb: "promote", ask: "Verify and promote " + c.Attempt + "?", does: "verify, then promote for " + c.Experiment, run: func(ctx context.Context) (string, error) {
 		result, err := e.Promote(ctx, c.RunID, c.Seq)
 		return "Accepted " + result.Attempt, err
 	}}
@@ -290,6 +298,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		e.text = append(e.text, strings.Split(part, "\n")...)
 	}
 	state := r.state()
+	e.state = state + " " + r.flow()
 	if r.run != nil {
 		e.run = r.run.ID
 	}
@@ -310,46 +319,51 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		return msg, err
 	}
 	if state == workReview || state == workFailed {
-		e.actions = append(e.actions, action{key: "c", verb: "complete", tickets: true, judges: true, ask: "Accept the work and close " + t.ID + "?" + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
-			return settle(ctx, "Closed "+t.ID, withSource(ctx, func(src ticket.Source) error {
-				return ticket.Complete(ctx, src, t, r.run.ID)
-			}))
-		}})
+		e.actions = append(e.actions, action{key: "c", verb: "complete", tickets: true, judges: true, ask: "Accept the work and close " + t.ID + "?" + filedStayOpen(len(r.filed)),
+			does: "accept run " + r.run.ID + " and close in " + p.name + "." + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
+				return settle(ctx, "Closed "+t.ID, withSource(ctx, func(src ticket.Source) error {
+					return ticket.Complete(ctx, src, t, r.run.ID)
+				}))
+			}})
 		if strings.HasPrefix(t.Assignee, ticket.ClaimPrefix) {
 			then := " If still approved, it will run again."
 			if t.Status == ticketdb.StatusDeferred {
 				// Release clears the assignee and keeps the status.
 				then = " It stays deferred until you reopen it."
 			}
-			e.actions = append(e.actions, action{key: "r", verb: "release", tickets: true, ask: "Release " + t.ID + "?" + then + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
-				return settle(ctx, "Released "+t.ID, withSource(ctx, func(src ticket.Source) error {
-					return ticket.Release(ctx, src, t)
-				}))
-			}})
+			e.actions = append(e.actions, action{key: "r", verb: "release", tickets: true, ask: "Release " + t.ID + "?" + then + filedStayOpen(len(r.filed)),
+				does: "release in " + p.name + "." + then + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
+					return settle(ctx, "Released "+t.ID, withSource(ctx, func(src ticket.Source) error {
+						return ticket.Release(ctx, src, t)
+					}))
+				}})
 		}
 	}
 	if len(r.filed) > 0 && (state == workReview || state == workFailed) {
 		e.actions = append(e.actions, closeFiled(eng.Project, r.run.ID, r.filed))
 	}
 	if state == workUnapproved {
-		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, judges: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?", run: func(ctx context.Context) (string, error) {
-			return "Approved " + t.ID, withSource(ctx, func(src ticket.Source) error {
-				return ticket.Approve(ctx, src, eng.Project, t)
-			})
-		}})
+		to := r.Decision.Flow + " in " + p.name
+		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, judges: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?",
+			does: "approve to run " + to, to: "run " + to, run: func(ctx context.Context) (string, error) {
+				return "Approved " + t.ID, withSource(ctx, func(src ticket.Source) error {
+					return ticket.Approve(ctx, src, eng.Project, t)
+				})
+			}})
 	}
 	if state != workRunning && slices.Contains(t.Labels, label) {
-		e.actions = append(e.actions, action{key: "h", verb: "hold", tickets: true, ask: "Remove approval from " + t.ID + "? It won't start again until approved.", run: func(ctx context.Context) (string, error) {
-			return "Holding " + t.ID, withSource(ctx, func(src ticket.Source) error {
-				return ticket.Hold(ctx, src, label, t.ID)
-			})
-		}})
+		e.actions = append(e.actions, action{key: "h", verb: "hold", tickets: true, ask: "Remove approval from " + t.ID + "? It won't start again until approved.",
+			does: "remove approval in " + p.name, run: func(ctx context.Context) (string, error) {
+				return "Holding " + t.ID, withSource(ctx, func(src ticket.Source) error {
+					return ticket.Hold(ctx, src, label, t.ID)
+				})
+			}})
 	}
 	if state == workRouted || state == workQueued {
 		e.actions = append(e.actions, pollNow(eng, p.name, r.flow()))
 	}
 	if state != workRunning && state != workInProgress {
-		e.actions = append(e.actions, closeTicket(eng, t, r, withSource, settle))
+		e.actions = append(e.actions, closeTicket(eng, p.name, t, r, withSource, settle))
 	}
 }
 

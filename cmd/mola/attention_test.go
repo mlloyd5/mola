@@ -476,7 +476,7 @@ func TestWorkClosesMarkedTickets(t *testing.T) {
 	}
 	// q is text while typing, and esc cancels without writing.
 	c.press("x")
-	if c.m.confirm == nil || len(c.m.confirm.actions) != 3 || !strings.Contains(c.m.confirm.ask, "1 other marked can't") {
+	if c.m.confirm == nil || len(c.m.confirm.items) != 3 || !strings.Contains(c.m.confirm.ask, "1 other marked can't") {
 		t.Fatal(c.m.confirm, c.text())
 	}
 	c.typeText("q")

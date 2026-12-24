@@ -42,32 +42,8 @@ type entry struct {
 	// ticket names the row's ticket, the same on every screen, and rev is
 	// the version of it that text and actions were made from.
 	ticket, rev string
+	state       string   // a ticket's state and flow
 	members     []string // rows that space marks along with this one
-}
-
-// name identifies the row in a question about several rows.
-func (r entry) name() string {
-	switch {
-	case r.title != "":
-		return r.title
-	case r.candidate != nil:
-		return r.candidate.Attempt
-	case r.run != "":
-		return r.run
-	}
-	return r.key
-}
-
-// markable rows can be chosen together for one decision.
-func (r entry) markable() bool { return len(r.actions) > 0 || r.text != nil }
-
-// prompt is a question waiting for the operator, about one row or several.
-type prompt struct {
-	ask     string
-	input   string // label of the text the question takes, if any
-	text    string
-	list    []string // what y acts on, read to the end before y works
-	actions []action
 }
 
 type snapshot struct {
@@ -81,10 +57,6 @@ type snapshot struct {
 	board *board
 }
 type refresh struct{ at time.Time }
-type decision struct {
-	message string
-	tickets bool
-}
 type dashboard struct {
 	run                     string
 	ctx                     context.Context
@@ -98,7 +70,7 @@ type dashboard struct {
 	loading, busy           bool
 	message                 string
 	confirm                 *prompt
-	marked                  map[string]bool // row keys chosen with space
+	marked                  map[string]mark // rows chosen with space, by key
 	title                   string
 	text                    []string // a patch or ticket, shown instead of rows
 	offset                  int
@@ -378,10 +350,10 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.selectRow(m.pos)
+		m.unmarkChanged()
 		cmd = tickUI(v.at)
 	case decision:
-		m.busy = false
-		m.message = v.message
+		m.decided(v)
 		if v.tickets {
 			// Read now: a reading under way may predate the change.
 			cmd = m.startReading()
@@ -448,24 +420,13 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.screen.rows) != 0 {
 			row = m.screen.rows[m.pos]
 		}
-		if !m.busy && m.run == "" && m.markCount() > 0 && key != "space" && key != "*" {
-			if p, why := m.ask(key); p != nil {
+		if !m.busy {
+			if p, why := m.ask(key, row); p != nil {
 				m.confirm = p
 				m.showList()
 				break
 			} else if why != "" {
 				m.message = why
-				break
-			}
-		} else if !m.busy {
-			if i := slices.IndexFunc(row.actions, func(a action) bool { return a.key == key }); i >= 0 {
-				a := row.actions[i]
-				if a.judges && m.changed(row) {
-					m.message = row.title + " changed since you read it; press enter to read it again"
-					break
-				}
-				m.confirm = &prompt{ask: a.ask, input: a.input, list: a.list, actions: []action{a}}
-				m.showList()
 				break
 			}
 		}
@@ -628,7 +589,7 @@ func (m dashboard) View() tea.View {
 			label := displayName(row.label)
 			if len(marks) > 0 {
 				// A column for marks appears only while something is marked.
-				if m.marked[row.key] {
+				if m.isMarked(row) {
 					label = "● " + label
 				} else {
 					label = "  " + label
@@ -697,21 +658,6 @@ func rowKeys(r entry, home bool) string {
 	return keys
 }
 
-// markKeys lists the decisions any marked row offers, each once.
-func markKeys(rows []entry) string {
-	keys := fmt.Sprintf(" %d marked: ", len(rows))
-	seen := map[string]bool{}
-	for _, r := range rows {
-		for _, a := range r.actions {
-			if !seen[a.key] {
-				seen[a.key] = true
-				keys += a.key + " " + a.verb + "  "
-			}
-		}
-	}
-	return keys
-}
-
 // expandTabs keeps indentation that displayName would turn into question marks.
 func expandTabs(s string) string { return strings.ReplaceAll(s, "\t", "    ") }
 
@@ -722,194 +668,4 @@ func displayLines(lines []string) string {
 		out[i] = displayName(expandTabs(l))
 	}
 	return strings.Join(out, "\n")
-}
-
-// markedRows are the chosen rows still on screen, in screen order.
-func (m dashboard) markedRows() []entry {
-	var out []entry
-	for _, r := range m.screen.rows {
-		if m.marked[r.key] {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func (m dashboard) markCount() int { return len(m.markedRows()) }
-
-// toggle marks a row, or a project heading's rows, or clears them.
-func (m *dashboard) toggle(r entry) {
-	keys := r.members
-	if r.markable() {
-		keys = []string{r.key}
-	}
-	m.setMarks(keys)
-}
-
-// toggleAll marks every row that can be marked, or clears them all.
-func (m *dashboard) toggleAll() {
-	var keys []string
-	for _, r := range m.screen.rows {
-		if r.markable() {
-			keys = append(keys, r.key)
-		}
-	}
-	m.setMarks(keys)
-}
-
-// setMarks marks keys, unless they all are already, when it clears them.
-func (m *dashboard) setMarks(keys []string) {
-	if len(keys) == 0 {
-		return
-	}
-	all := true
-	for _, k := range keys {
-		all = all && m.marked[k]
-	}
-	if m.marked == nil {
-		m.marked = map[string]bool{}
-	}
-	for _, k := range keys {
-		if all {
-			delete(m.marked, k)
-		} else {
-			m.marked[k] = true
-		}
-	}
-}
-
-// ask builds one question for every marked row that offers key. It explains
-// instead when key is a decision that none of them offers.
-func (m dashboard) ask(key string) (*prompt, string) {
-	marked := m.markedRows()
-	var acts []action
-	var names []string
-	workers := map[string]bool{}
-	for _, r := range marked {
-		if i := slices.IndexFunc(r.actions, func(a action) bool { return a.key == key }); i >= 0 {
-			acts = append(acts, r.actions[i])
-			names = append(names, r.name())
-			if w := r.actions[i].worker; w != "" {
-				workers[w] = true
-			}
-		}
-	}
-	if len(acts) == 0 {
-		for _, r := range m.screen.rows {
-			for _, a := range r.actions {
-				if a.key == key {
-					return nil, fmt.Sprintf("None of the %d marked can %s", len(marked), a.verb)
-				}
-			}
-		}
-		return nil, ""
-	}
-	a := acts[0]
-	if len(acts) == 1 {
-		return &prompt{ask: a.ask, input: a.input, list: a.list, actions: acts}, ""
-	}
-	list := strings.Join(names[:min(4, len(names))], ", ")
-	if len(names) > 4 {
-		list += fmt.Sprintf(" and %d more", len(names)-4)
-	}
-	// One key can mean different decisions on different kinds of row.
-	var verbs []string
-	count := map[string]int{}
-	input := ""
-	for _, x := range acts {
-		if count[x.verb] == 0 {
-			verbs = append(verbs, x.verb)
-		}
-		count[x.verb]++
-		if input == "" {
-			input = x.input
-		}
-	}
-	var parts []string
-	for _, v := range verbs {
-		parts = append(parts, fmt.Sprintf("%s %d", v, count[v]))
-	}
-	ask := fmt.Sprintf("%s marked: %s?", capitalize(strings.Join(parts, " and ")), list)
-	if skipped := len(marked) - len(acts); skipped > 0 {
-		ask += fmt.Sprintf(" %d other marked can't and are left alone.", skipped)
-	}
-	if len(workers) > 0 {
-		ask += fmt.Sprintf(" Starts %d worker(s), one per flow, which keep going if you quit.", len(workers))
-	}
-	var all []string
-	for _, x := range acts {
-		all = append(all, x.list...)
-	}
-	return &prompt{ask: ask, input: input, list: all, actions: acts}, ""
-}
-
-// close puts the question away, with its list.
-func (m *dashboard) close() {
-	if m.confirm.list != nil {
-		m.text = nil
-	}
-	m.confirm = nil
-}
-
-// showList opens the list a question is about as text.
-func (m *dashboard) showList() {
-	if l := m.confirm.list; l != nil {
-		m.title, m.offset = m.confirm.actions[0].verb, 0
-		m.text = m.wrap(l)
-	}
-}
-
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
-}
-
-// carryOut runs what the operator agreed to, one row at a time, and reports
-// how it went. Marks are cleared, since the rows are about to change.
-func (m *dashboard) carryOut(p prompt) tea.Cmd {
-	m.busy = true
-	m.message = "Working: " + p.actions[0].verb
-	if len(p.actions) > 1 {
-		m.message += fmt.Sprintf(" (%d)", len(p.actions))
-		m.marked = nil
-	}
-	ctx := m.ctx
-	return func() tea.Msg {
-		var done []string
-		var failed []string
-		tickets := false
-		started := map[string]bool{}
-		for _, a := range p.actions {
-			if a.worker != "" {
-				if started[a.worker] {
-					continue
-				}
-				started[a.worker] = true
-			}
-			tickets = tickets || a.tickets
-			msg, err := a.do(ctx, p.text)
-			if err != nil {
-				failed = append(failed, err.Error())
-			} else {
-				done = append(done, msg)
-			}
-		}
-		return decision{summarize(p.actions[0].verb, done, failed), tickets}
-	}
-}
-
-// summarize reports one result as it is, and several as counts with the
-// first failure, which is usually the one to act on.
-func summarize(verb string, done, failed []string) string {
-	switch {
-	case len(done)+len(failed) == 1 && len(failed) == 1:
-		return failed[0]
-	case len(done)+len(failed) == 1:
-		return done[0]
-	case len(failed) == 0:
-		return fmt.Sprintf("%s: %d done", capitalize(verb), len(done))
-	}
-	return fmt.Sprintf("%s: %d done, %d failed. First: %s", capitalize(verb), len(done), len(failed), failed[0])
 }
