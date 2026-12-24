@@ -21,8 +21,9 @@ const TriggerCouncil = "council"
 const CouncilPending = "waiting for the council"
 
 // MinCouncilRuns is the lowest max_objective_runs for a council. Runs that
-// give no verdict count too, and serve makes up to three of them in an outage
-// before it leaves the ticket to the operator, who needs one that works.
+// give no verdict count too, as do interrupted ones, and serve makes up to
+// three of them in an outage before it leaves the ticket to the operator, who
+// needs one that works.
 const MinCouncilRuns = 4
 
 // Council names the flow whose vote routes tickets. Its step must be a
