@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"text/template"
 	"time"
@@ -165,24 +166,23 @@ func addDirs(dirs []string) []string {
 	return args
 }
 
-// Command is a user-defined harness: argv templates (may use {{.Model}}),
-// prompt on stdin, stdout is the result.
+// Command is a user-defined harness: argv templates (may use {{.Model}} and
+// {{.Dirs}}), prompt on stdin, stdout is the result.
 type Command struct{ Argv []string }
 
 func (c Command) Run(ctx context.Context, req Request) (Result, error) {
 	argv := make([]string, 0, len(c.Argv)+len(req.Args))
 	for _, a := range c.Argv {
-		t, err := template.New("arg").Parse(a)
+		args, err := req.expand(a)
 		if err != nil {
 			return Result{}, err
 		}
-		var b bytes.Buffer
-		if err := t.Execute(&b, req); err != nil {
-			return Result{}, err
-		}
-		argv = append(argv, b.String())
+		argv = append(argv, args...)
 	}
 	argv = append(argv, req.Args...)
+	if len(argv) == 0 {
+		return Result{}, fmt.Errorf("harness command is empty")
+	}
 	r, err := proc.Run(ctx, proc.Cmd{Name: argv[0], Args: argv[1:], Dir: req.Workdir, Env: req.Env,
 		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
 	if err != nil {
@@ -192,6 +192,45 @@ func (c Command) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, req.errWithOutput(argv[0], r)
 	}
 	return Result{Text: r.Stdout}, nil
+}
+
+var dirsRef = regexp.MustCompile(`\{\{\s*\.(Dirs|WriteDirs)\s*\}\}`)
+
+// expand renders one command element. An element that uses {{.Dirs}} or
+// {{.WriteDirs}} becomes one argument per directory, or none: a list can't be
+// passed as a single argument.
+func (req Request) expand(arg string) ([]string, error) {
+	ref := dirsRef.FindStringSubmatch(arg)
+	if ref == nil {
+		out, err := renderArg(arg, req)
+		return []string{out}, err
+	}
+	dirs := req.Dirs
+	if ref[1] == "WriteDirs" {
+		dirs = req.WriteDirs
+	}
+	var args []string
+	for _, dir := range dirs {
+		out, err := renderArg(strings.ReplaceAll(arg, ref[0], "{{.Dir}}"), struct {
+			Request
+			Dir string
+		}{req, dir})
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, out)
+	}
+	return args, nil
+}
+
+func renderArg(arg string, data any) (string, error) {
+	t, err := template.New("arg").Parse(arg)
+	if err != nil {
+		return "", err
+	}
+	var b bytes.Buffer
+	err = t.Execute(&b, data)
+	return b.String(), err
 }
 
 // Echo returns the rendered prompt. Useful for dry runs and tests.
