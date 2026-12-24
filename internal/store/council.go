@@ -127,8 +127,8 @@ func (s *Store) FailCouncil(ctx context.Context, key, claim, runID, reason strin
 		status = iif(status = 'judged', status, 'failed'), claim = '', claimed_until = 0`, runID, reason, at)
 }
 
-// ReleaseCouncil ends a claim whose run was interrupted, as if it had never
-// started.
+// ReleaseCouncil ends a claim whose run was interrupted without counting a
+// failed attempt. The run still counts toward its flow's max_objective_runs.
 func (s *Store) ReleaseCouncil(ctx context.Context, key, claim string) error {
 	return s.updateCouncil(ctx, key, claim, `claim = '', claimed_until = 0`)
 }
