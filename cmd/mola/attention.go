@@ -34,8 +34,10 @@ type action struct {
 	// which respond gets instead of run.
 	input   string
 	respond func(context.Context, string) (string, error)
-	// Marked rows that would start the same worker start it once.
+	// An action with start launches a worker instead. Marked rows that name
+	// the same one start it once.
 	worker string
+	start  func(text string) (*worker, error)
 }
 
 // do carries out the action with what the operator typed, if it asked.
@@ -226,12 +228,7 @@ func closeTicket(eng *engine.Engine, project string, t ticket.Ticket, r routeRow
 		}}
 }
 
-func countTickets(n int) string {
-	if n == 1 {
-		return "1 ticket"
-	}
-	return fmt.Sprintf("%d tickets", n)
-}
+func countTickets(n int) string { return plural(n, "ticket") }
 
 func dismiss(db *store.Store, kind, id string) action {
 	return action{key: "x", verb: "dismiss", ask: "Hide " + id + " from this list? Its history is kept.", does: "hide from this list", run: func(ctx context.Context) (string, error) {

@@ -76,6 +76,10 @@ directory with no mola.yaml. $MOLA_PROJECTS, with an S, is the path of the
 projects.yaml that projects reads.
 `
 
+// noEvents is what poll prints when there was nothing to run. The dashboard
+// looks for it in a worker's log.
+const noEvents = "no new events"
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "mola:", err)
@@ -255,7 +259,7 @@ func run(args []string) (result error) {
 			printRunLine(r)
 		}
 		if err == nil && len(runs) == 0 {
-			fmt.Println("no new events")
+			fmt.Println(noEvents)
 		}
 		return err
 	case "serve":
