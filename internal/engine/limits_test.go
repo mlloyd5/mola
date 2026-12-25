@@ -416,6 +416,49 @@ func TestWorktreesAfterAnAgentWithLimits(t *testing.T) {
 	}
 }
 
+// If a filter is off because Mola got to know the repository too late, it can't
+// tell a staged file from a changed one, and says so before the call.
+func TestProtectNeedsTheFiltersOfItsFiles(t *testing.T) {
+	const flow = `
+steps:
+  pick: {agent: r, prompt: pkg, next: s}
+  s: {shell: echo pkg, next: y}
+  y: {agent: a, prompt: hi, workdir: '{{.Steps.s.Output}}'}
+`
+	for _, c := range []struct{ name, file, want string }{
+		{"modified", "x.big", "the call did not start, because Mola could not record the workspace first: x.big needs the Git filter up"},
+		{"new", "y.big", "y.big needs the Git filter up"},
+		{"another file", "x.go", ""},
+		{"listed", "x.big", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, fl := limitedProject(t, "access: edit, protect: ['**/*.big']}\n  r: {harness: claude-code, access: read",
+				`if test "$MOLA_STEP" = y; then git add . && git commit -qm x; fi`, flow)
+			pkg := filepath.Join(e.Project.Dir, "pkg")
+			gitT(t, e.Project.Dir, "clone", "-q", gitRepo(t, "x.big"), "pkg")
+			gitT(t, pkg, "config", "user.name", "t")
+			gitT(t, pkg, "config", "user.email", "t@example.invalid")
+			gitT(t, pkg, "config", "filter.up.clean", "tr a-z A-Z")
+			must(t, os.WriteFile(filepath.Join(pkg, ".gitattributes"), []byte("*.big filter=up\n"), 0o644))
+			// Git looks again at a file that is as new as its index.
+			old := time.Now().Add(-time.Hour)
+			must(t, os.Chtimes(filepath.Join(pkg, "x.big"), old, old))
+			gitT(t, pkg, "add", ".")
+			gitT(t, pkg, "commit", "-qm", "attributes")
+			must(t, os.WriteFile(filepath.Join(pkg, c.file), []byte("changed before the run\n"), 0o644))
+			if c.name == "listed" {
+				e.Project.Repos = map[string]config.Repo{"pkg": {Path: pkg}}
+			}
+			run, _ := runFlow(t, e, fl, nil)
+			if c.want == "" {
+				wantSucceeded(t, run)
+			} else if run.Status != store.StatusFailed || !strings.Contains(run.Error, c.want) {
+				t.Error(run.Error)
+			}
+		})
+	}
+}
+
 // Nothing is compared for an agent without limits, so it may set things up, as
 // an install of the dependencies does.
 func TestAgentWithoutLimitsMaySetUpTheRepository(t *testing.T) {

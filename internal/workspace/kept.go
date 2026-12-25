@@ -69,6 +69,27 @@ func (s scope) keep(ctx context.Context, names []string) (kept, error) {
 	return k, err
 }
 
+// canCompare returns an error if a file that isn't as it was staged needs a
+// filter that is turned off. Mola can't tell which ID it gets once the agent
+// stages it, and that alone is no change.
+func (k kept) canCompare(ctx context.Context) error {
+	if _, off, err := k.repo.overrides(ctx, "clean"); err != nil || len(off) == 0 {
+		return err
+	}
+	changed, err := k.repo.diff(ctx, k.dir, k.specs, "diff")
+	if err != nil {
+		return err
+	}
+	var names []string
+	for name, id := range k.held {
+		_, tracked := k.staged[name]
+		if id != "" && (!tracked || slices.ContainsFunc(changed, func(b blob) bool { return b.name == name })) {
+			names = append(names, name)
+		}
+	}
+	return k.repo.needs(ctx, "clean", names)
+}
+
 // had reports whether a version of a file was there before the call, on disk
 // or in the index. An empty ID stands for no file.
 func (k kept) had(name, id string) bool {

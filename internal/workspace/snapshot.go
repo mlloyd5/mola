@@ -151,6 +151,9 @@ func (s *Snapshot) keep(ctx context.Context) error {
 			return err
 		}
 		if sc.kind == ChangeProtected {
+			if err := k.canCompare(ctx); err != nil {
+				return err
+			}
 			if k.ignore, err = readIgnoreRules(ctx, sc.repo, leaveOut(sc.repo)); err != nil {
 				return err
 			}
