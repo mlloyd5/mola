@@ -114,7 +114,7 @@ func agentChecks(a config.Agent) []string {
 	var out []string
 	switch {
 	case a.ReadOnly():
-		out = append(out, "nothing changed in the workdir's checkout or the attached repos")
+		out = append(out, "nothing changed in the workdir's checkout or the attached repos, except files Git ignores")
 	case a.Access == harness.AccessEdit:
 		out = append(out, "nothing changed in read-only repos or, from a worktree, in the project's checkout")
 	}
@@ -130,7 +130,7 @@ func agentChecks(a config.Agent) []string {
 func agentGaps(a config.Agent, l harness.Limiter) []string {
 	var out []string
 	if l != nil {
-		out = l.Gaps(a.ForHarness())
+		out = l.Gaps(a.ForHarness(), a.Args)
 	}
 	if a.Checked() {
 		out = append(out, "network use, Mola's databases, and changes in places that aren't compared")

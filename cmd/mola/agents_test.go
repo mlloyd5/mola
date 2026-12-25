@@ -27,6 +27,7 @@ func TestAgentsCommand(t *testing.T) {
 agents:
   reviewer: {harness: claude-code, model: m1, access: read, limits: {turns: 30, usd: 2}, timeout: 45m, effort: high, protect: ["**/*_test.go"], env_pass: [OPENAI_API_KEY]}
   owner: {harness: claude-code, access: full, args: [--permission-mode, bypassPermissions, --token=hunter2secret], env: {API_TOKEN: hunter2secret}}
+  opened: {harness: claude-code, access: edit, commands: [go test *], args: ['--settings={}', --mcp-config, x.json, --settings, y.json]}
   plain: {harness: codex}
   both: {pool: [reviewer, plain]}
 `)
@@ -43,6 +44,7 @@ agents:
 		"your args     --permission-mode bypassPermissions ",
 		"(set by you, not checked)\n",
 		"not enforced  Mola passes no permission flags",
+		"not enforced  --settings, --mcp-config in args can allow more than access and commands do, or run hooks\n",
 		"plain\n  runs          codex, the CLI's default model\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n",
 	} {
 		if !strings.Contains(out.String(), want) {

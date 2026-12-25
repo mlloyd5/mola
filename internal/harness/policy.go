@@ -38,8 +38,9 @@ type Limiter interface {
 	// Conflict returns an error if the agent's own arguments or environment
 	// would change what p asks for.
 	Conflict(p Policy, args []string, env map[string]string) error
-	// Gaps says in plain words what p does not stop.
-	Gaps(Policy) []string
+	// Gaps says in plain words what p does not stop, also because of the
+	// agent's own arguments.
+	Gaps(p Policy, args []string) []string
 }
 
 // Supports reports whether h can enforce one field of a policy.
@@ -54,7 +55,7 @@ func Supports(h Harness, field, value string) error {
 func (Echo) Supports(string, string) error                      { return nil }
 func (Echo) Flags(Policy) []string                              { return nil }
 func (Echo) Conflict(Policy, []string, map[string]string) error { return nil }
-func (Echo) Gaps(Policy) []string                               { return nil }
+func (Echo) Gaps(Policy, []string) []string                     { return nil }
 
 var claudeEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
@@ -145,8 +146,23 @@ func (ClaudeCode) Conflict(p Policy, args []string, env map[string]string) error
 	return nil
 }
 
-func (ClaudeCode) Gaps(p Policy) []string {
+// claudeOpenFlags load settings, tools or agents from files or JSON that Mola
+// doesn't read. Their rules are added to the ones Mola passes.
+var claudeOpenFlags = []string{"--settings", "--mcp-config", "--plugin-dir", "--agents"}
+
+func (ClaudeCode) Gaps(p Policy, args []string) []string {
 	var out []string
+	if p.Access != "" && p.Access != AccessFull {
+		var open []string
+		for _, arg := range args {
+			if flag, _, _ := strings.Cut(arg, "="); slices.Contains(claudeOpenFlags, flag) && !slices.Contains(open, flag) {
+				open = append(open, flag)
+			}
+		}
+		if len(open) > 0 {
+			out = append(out, strings.Join(open, ", ")+" in args can allow more than access and commands do, or run hooks")
+		}
+	}
 	if p.Access != "" && !p.Isolate {
 		out = append(out, "your Claude settings and the repository's load: their hooks run commands, and their allow rules apply")
 	}
