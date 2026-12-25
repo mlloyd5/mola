@@ -642,6 +642,9 @@ func (e *entry) held(o operator, r routeRow) string {
 		why = "its run finished; "
 	case workFailed:
 		why = "its run failed; "
+		if r.refused != "" {
+			why += r.refused + "; "
+		}
 	case workRunning:
 		return "run " + r.run.ID + " is working on it; t follows it"
 	default:
@@ -649,7 +652,8 @@ func (e *entry) held(o operator, r routeRow) string {
 	}
 	var ways []string
 	for _, a := range e.actions {
-		if what := map[string]string{"a": "accepts its work and moves it on", "c": "accepts it and closes the ticket", "r": "lets it start again", "m": "only marks the run failed"}[a.key]; what != "" {
+		what := map[string]string{"a": "accepts its work and moves it on", "c": "accepts it and closes the ticket", "r": "lets it start again", "m": "only marks the run failed"}[a.key]
+		if what != "" && (a.key != "r" || r.refused == "") {
 			ways = append(ways, a.key+" "+what)
 		}
 	}
@@ -690,6 +694,8 @@ func (r routeRow) accepting() string {
 func released(p *config.Project, r routeRow) (then, next string) {
 	flow := r.Decision.Flow
 	switch {
+	case r.refused != "":
+		return capitalize(r.refused) + ".", capitalize(r.refused)
 	case r.t.Status == ticketdb.StatusDeferred:
 		// Release clears the assignee and keeps the status.
 		return "It stays deferred until you reopen it.", "It is deferred: mola ticket reopen " + r.Ticket + " lets it run"

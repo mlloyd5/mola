@@ -11,9 +11,29 @@ import (
 )
 
 func (e *Engine) admit(ctx context.Context, fl *config.Flow, c *Context) error {
+	policy, err := objective(fl, c.Event)
+	if err != nil || policy.Objective == "" {
+		return err
+	}
+	return e.Store.Admit(ctx, c.RunID, policy)
+}
+
+// Refusal returns the store.ErrBudget that would stop one more run of fl for an
+// event with this data, or nil.
+func Refusal(ctx context.Context, st *store.Store, fl *config.Flow, data map[string]any) error {
+	policy, err := objective(fl, data)
+	if err != nil || policy.Objective == "" {
+		return err
+	}
+	return st.Refusal(ctx, policy)
+}
+
+// objective is what fl's limits count for an event. It is empty for a flow that
+// counts nothing.
+func objective(fl *config.Flow, data map[string]any) (store.Budget, error) {
 	l := fl.Limits
 	if len(l.ObjectiveFields) == 0 {
-		return nil
+		return store.Budget{}, nil
 	}
 	// Hash structured values rather than interpolating a shell/template key.
 	scope := fl.Name
@@ -22,21 +42,21 @@ func (e *Engine) admit(ctx context.Context, fl *config.Flow, c *Context) error {
 	}
 	key := []any{scope, l.ObjectiveFields}
 	for _, field := range l.ObjectiveFields {
-		value := c.Event[field]
+		value := data[field]
 		switch v := value.(type) {
 		case string:
 			if strings.TrimSpace(v) == "" {
-				return fmt.Errorf("empty objective field %q", field)
+				return store.Budget{}, fmt.Errorf("empty objective field %q", field)
 			}
 		case float64, int, int64, json.Number:
 		default:
-			return fmt.Errorf("missing or non-scalar objective field %q", field)
+			return store.Budget{}, fmt.Errorf("missing or non-scalar objective field %q", field)
 		}
 		key = append(key, value)
 	}
-	data, err := json.Marshal(key)
+	text, err := json.Marshal(key)
 	if err != nil {
-		return err
+		return store.Budget{}, err
 	}
-	return e.Store.Admit(ctx, c.RunID, store.Budget{Objective: digest(data), MaxRuns: l.MaxObjectiveRuns, MaxCost: l.MaxObjectiveCost, Reserve: l.ReserveUSD})
+	return store.Budget{Objective: digest(text), MaxRuns: l.MaxObjectiveRuns, MaxCost: l.MaxObjectiveCost, Reserve: l.ReserveUSD}, nil
 }

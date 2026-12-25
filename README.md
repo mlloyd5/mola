@@ -321,6 +321,7 @@ mola route -all            # the same view across all listed projects
 | `unapproved (fix)` | would go to `fix` once approved for it |
 | `waiting (fix)` | blocked, deferred or assigned |
 | `waiting` | an epic, which never runs |
+| `at limit (fix)` | `fix` has run it as often as its [objective limits](#limits) allow |
 | `unrouted` | no rule matches |
 | `triaging` | open, but a rule needs the [council](#routing-by-council)'s verdict first |
 | `queued (fix)`, `done (fix)`, … | this version of the ticket is already in that flow's inbox |
@@ -677,7 +678,7 @@ max_objective_cost_usd: 24
 reserve_usd: 8
 ```
 
-The key is a hash of the flow name, field names and scalar event values (types matter). To share a budget across flows in one database, configure the same `objective_group: pr-work`, fields and policy on each flow and propagate the root identifiers unchanged. Reruns must use the same stable fields and policy. Each admitted attempt counts, including failures. Each concurrent invocation reserves the configured estimate atomically until its actual cost replaces it. Missing pricing or an interrupted, unpriced call blocks further spend under this objective policy. You can configure just a run count without reservations. This is local admission control, **not** a provider-enforced hard cap. Do not run unattended where a hard financial limit is necessary without provider-side enforcement.
+The key is a hash of the flow name, field names and scalar event values (types matter). To share a budget across flows in one database, configure the same `objective_group: pr-work`, fields and policy on each flow and propagate the root identifiers unchanged. Reruns must use the same stable fields and policy. Each admitted attempt counts, including failures. The policy is that of the first run for a key, so raising a number later refuses every further run: to go on with work that is `at limit`, such as a ticket after its last run, give the flow a new `objective_group`, which starts the count again. Each concurrent invocation reserves the configured estimate atomically until its actual cost replaces it. Missing pricing or an interrupted, unpriced call blocks further spend under this objective policy. You can configure just a run count without reservations. This is local admission control, **not** a provider-enforced hard cap. Do not run unattended where a hard financial limit is necessary without provider-side enforcement.
 
 ## Templates
 

@@ -42,6 +42,7 @@ func (o operator) work(ctx context.Context) (map[string]routeRow, error) {
 		if err := addLost(ctx, st, rows); err != nil {
 			return nil, err
 		}
+		addRefused(ctx, o.p, st, rows)
 	}
 	return byTicket(rows), nil
 }
@@ -176,7 +177,10 @@ func (o operator) held(r routeRow, blocked string) string {
 		return fmt.Sprintf("run %s finished; check it with mola show %s, then %s", r.run.ID, r.run.ID, o.accept(r))
 	case workFailed:
 		how := fmt.Sprintf("mola ticket note %s \"what to do better\" lets it start again", id)
-		if r.t.Status == ticketdb.StatusInProgress {
+		switch {
+		case r.refused != "":
+			how = o.spent(r)
+		case r.t.Status == ticketdb.StatusInProgress:
 			how = fmt.Sprintf("mola ticket release %s lets it start again", id)
 		}
 		return fmt.Sprintf("run %s: %s, see mola show %s; %s", r.run.Status, displayName(truncate(r.run.Error, 100)), r.run.ID, how)
@@ -186,6 +190,8 @@ func (o operator) held(r routeRow, blocked string) string {
 		if r.Delivery.State != "queued" {
 			return displayName(r.why())
 		}
+	case workSpent:
+		return o.spent(r)
 	case workUnrouted:
 		return "no route in mola.yaml matches it; mola route " + id + " shows why"
 	case workTriaging:
@@ -202,6 +208,11 @@ func (o operator) held(r routeRow, blocked string) string {
 		return displayName(r.why())
 	}
 	return ""
+}
+
+// spent says that r's flow won't run it again, and the ways on.
+func (o operator) spent(r routeRow) string {
+	return displayName(r.refused) + ", or close it: mola ticket close " + r.Ticket
 }
 
 // accept is the command that accepts the work of r's run.

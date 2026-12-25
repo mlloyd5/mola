@@ -55,7 +55,7 @@ func (pd *planned) standing() string {
 
 // taskStates are in the order that a plan's counts have: what needs the
 // operator first.
-var taskStates = []string{workCut, workFailed, workReview, "ready", workRunning, workQueued, "approved", workUnrouted, workTriaging, workInProgress, "blocked", workWaiting, "closed"}
+var taskStates = []string{workCut, workFailed, workReview, "ready", workRunning, workQueued, "approved", workSpent, workUnrouted, workTriaging, workInProgress, "blocked", workWaiting, "closed"}
 
 // counts says how many tasks are in each state: "1 ready · 2 blocked".
 func (pd *planned) counts() string {

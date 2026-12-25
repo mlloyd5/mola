@@ -413,6 +413,7 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 | `stopping` | You asked its run to [stop](#stopping-work), and it does within 10 seconds | None |
 | `queued` | In its flow's inbox | `h` hold, `n` start, `x` close |
 | `routed` | Approved; its flow picks it up at the next poll | `h` hold, `n` start, `x` close |
+| `at limit` | Its flow has run it as often as `max_objective_runs` or `max_objective_cost_usd` allows. The detail line names the way on: a new `limits.objective_group`, since changing the number isn't enough. | `h` hold if approved, `x` close |
 | `unrouted` | No route matches its type, labels and priority | `h` hold if approved, `x` close |
 | `triaging` | A route needs the [council](../README.md#routing-by-council)'s verdict first; the detail line says if it failed | `h` hold if approved, `x` close |
 | `unapproved` | Ready, but not approved, or approved for a flow it no longer goes to | `a` approve, `n` approve and start, `h` hold if it has the label, `x` close |

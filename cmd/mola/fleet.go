@@ -320,6 +320,7 @@ func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
 	if err := addLost(ctx, eng.Store, rows); err != nil {
 		return nil, err
 	}
+	addRefused(ctx, eng.Project, eng.Store, rows)
 	slices.SortStableFunc(rows, func(a, b routeRow) int {
 		return slices.Index(workStates, a.state()) - slices.Index(workStates, b.state())
 	})
@@ -379,6 +380,7 @@ const (
 	workRunning    = "running"     // a run is in progress
 	workQueued     = "queued"      // in the flow's inbox
 	workRouted     = "routed"      // the flow will pick it up
+	workSpent      = "at limit"    // the flow has run it as often as it may
 	workUnrouted   = "unrouted"
 	workTriaging   = "triaging" // the council is to judge it first
 	workUnapproved = "unapproved"
@@ -386,7 +388,7 @@ const (
 	workWaiting    = "waiting"
 )
 
-var workStates = []string{workCut, workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
+var workStates = []string{workCut, workReview, workFailed, workRunning, workQueued, workRouted, workSpent, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
 
 func (r routeRow) state() string {
 	switch {
@@ -400,6 +402,8 @@ func (r routeRow) state() string {
 		return workFailed
 	case r.t.Status == "in_progress":
 		return workInProgress
+	case r.refused != "":
+		return workSpent
 	case r.Delivery != nil:
 		return workQueued
 	}

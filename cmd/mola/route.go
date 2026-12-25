@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
@@ -43,6 +44,8 @@ type routeRow struct {
 	blocked string            // what it waits for, if a plan's ticket
 	filed   []ticketdb.Ticket // open tickets that run created, if it finished
 	ended   []string          // what is notable about how it finished (see ending)
+
+	refused string // why its flow won't run it again (see addRefused), or ""
 
 	stopping bool // the operator asked the run to stop
 }
@@ -134,7 +137,39 @@ func routeRows(ctx context.Context, p *config.Project) ([]routeRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	return rows, addDeliveries(ctx, st, rows)
+	if err := addDeliveries(ctx, st, rows); err != nil {
+		return nil, err
+	}
+	addRefused(ctx, p, st, rows)
+	return rows, nil
+}
+
+// addRefused notes the tickets that have used up an objective limit of their
+// flow. Another run would end at once, however often the ticket is approved.
+func addRefused(ctx context.Context, p *config.Project, st *store.Store, rows []routeRow) {
+	for i, r := range rows {
+		switch r.state() {
+		case workRouted, workUnapproved, workQueued, workFailed:
+		default:
+			continue
+		}
+		fl := p.Flows[r.flow()]
+		if fl == nil {
+			continue
+		}
+		// Any other error is for the run to report.
+		if err := engine.Refusal(ctx, st, fl, r.t.Event(r.eid, r.Decision).Data); errors.Is(err, store.ErrBudget) {
+			rows[i].refused = fmt.Sprintf("flow %s won't run it again (%s); that takes a new limits.objective_group in %s, since changing the number isn't enough",
+				fl.Name, strings.TrimPrefix(err.Error(), store.ErrBudget.Error()+": "), flowFile(p, fl))
+		}
+	}
+}
+
+func flowFile(p *config.Project, fl *config.Flow) string {
+	if rel, err := filepath.Rel(p.Dir, fl.Path); err == nil {
+		return rel
+	}
+	return fl.Path
 }
 
 // ticketRows reads tickets and decides each one. With no verdicts, rules
@@ -214,6 +249,8 @@ func addDeliveries(ctx context.Context, st *store.Store, rows []routeRow) error 
 // destination is the ROUTE column: an arrow only for tickets that will move.
 func (r routeRow) destination() string {
 	switch {
+	case r.state() == workSpent:
+		return workSpent + " (" + r.Decision.Flow + ")"
 	case r.Delivery != nil:
 		return r.Delivery.State + " (" + r.Decision.Flow + ")"
 	case r.Decision.State != ticket.Routed && r.Decision.Flow != "":
@@ -225,6 +262,9 @@ func (r routeRow) destination() string {
 }
 
 func (r routeRow) why() string {
+	if r.state() == workSpent {
+		return r.refused
+	}
 	if d := r.Delivery; d != nil {
 		if d.RunID != "" {
 			return "already handled by run " + d.RunID
@@ -292,6 +332,7 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 		if err := addDeliveries(ctx, st, rows); err != nil {
 			return err
 		}
+		addRefused(ctx, p, st, rows)
 	}
 	row := rows[0]
 	checks := []ruleCheck{}

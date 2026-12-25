@@ -856,3 +856,61 @@ func TestReleaseWhileARunWorks(t *testing.T) {
 	}
 	b.ok("ticket", "release", id, "-force")
 }
+
+// Once a flow has run a ticket as often as it may, neither a note nor a higher
+// limit helps, so nothing says that they do.
+func TestTicketAtItsRunLimit(t *testing.T) {
+	b := newPlans(t)
+	flow := strings.Replace(ticketFlow, "runs: 5", "runs: 2", 1) + "steps:\n  s: {shell: 'exit 3'}\n"
+	b.write("flows/build.yaml", flow)
+	b.write("plans/x.md", threeTasks)
+	b.ok("plan", "apply", "x", "-yes")
+	a := b.ids("x")["a"]
+	b.ok("plan", "start", "x", "a", "-yes")
+	contains(t, b.ok("plan", "status", "x"), "mola ticket note "+a)
+	b.ok("ticket", "note", a, "again")
+	b.ok("plan", "start", "x", "a", "-yes")
+	atLimit := func(state string) {
+		t.Helper()
+		out := b.ok("plan", "status", "x")
+		contains(t, out, "limits.objective_group in flows/build.yaml", "mola ticket close "+a)
+		if row := regexp.MustCompile(`(?m)^a .* ` + state + ` `); !row.MatchString(out) || strings.Contains(out, "ticket note") {
+			t.Errorf("not %s:\n%s", state, out)
+		}
+		b.fails("limits.objective_group", "ticket", "start", a, "-yes")
+	}
+	atLimit(workFailed)
+	b.ok("ticket", "note", a, "once more")
+	atLimit(workSpent)
+	contains(t, b.ok("route", a), "at limit (build): flow build won't run it again (max_objective_runs 2)")
+	b.write("flows/build.yaml", strings.Replace(flow, "runs: 2", "runs: 9", 1))
+	atLimit(workSpent)
+	b.write("flows/build.yaml", strings.Replace(flow, "runs: 2", "runs: 9, objective_group: again", 1))
+	contains(t, b.ok("ticket", "start", a, "-yes"), "1 run failed")
+}
+
+// The dashboard says it too, and starts and approves nothing that would fail.
+func TestRunLimitOnTheDashboard(t *testing.T) {
+	c := newConsole(t)
+	c.write("web/flows/fix.yaml", strings.Replace(ticketFlow, "runs: 5", "runs: 1", 1)+"steps:\n  s: {shell: 'exit 3'}\n")
+	tk := c.create("web", ticketdb.New{Title: "One", Type: "task"})
+	c.m.tab = tabWork
+	c.refresh()
+	eng, err := c.m.sites[1].engine()
+	c.check(err)
+	run, err := eng.Run(t.Context(), eng.Project.Flows["fix"], event.Event{ID: tk.ID + "@1", Data: map[string]any{"issue": tk.ID}})
+	c.check(err)
+	c.claim("web", tk.ID, run.ID)
+	c.refresh()
+	c.choose(tk.ID)
+	contains(t, c.m.rows()[c.m.pos].why("n"), "its run failed; flow fix won't run it again", "limits.objective_group in flows/fix.yaml", "c accepts it")
+	c.ask("r")
+	contains(t, strings.Join(strings.Fields(c.text()), " "), "Flow fix won't run it again")
+	c.yes()
+	c.refresh()
+	c.choose(tk.ID)
+	row := c.m.rows()[c.m.pos]
+	if row.word != workSpent || slices.ContainsFunc(row.actions, func(a action) bool { return a.key == "n" || a.key == "a" }) {
+		t.Errorf("%s %v", row.word, row.actions)
+	}
+}
