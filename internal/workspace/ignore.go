@@ -50,9 +50,8 @@ func readRegular(path string) (string, bool) {
 // ignored returns those of names that the rules cover. Git decides, in an empty
 // repository with the same rules. The files needn't be there for that.
 func (r *ignoreRules) ignored(ctx context.Context, names []string) (map[string]bool, error) {
-	out := map[string]bool{}
 	if len(names) == 0 {
-		return out, nil
+		return nil, nil
 	}
 	dir, err := os.MkdirTemp("", "mola-ignore-*")
 	if err != nil {
@@ -75,20 +74,31 @@ func (r *ignoreRules) ignored(ctx context.Context, names []string) (map[string]b
 			return nil, err
 		}
 	}
-	var args []string
+	var config []string
 	if r.global != "" {
-		args = []string{"-c", "core.excludesFile=" + r.global}
+		config = []string{"-c", "core.excludesFile=" + r.global}
 	}
-	args = append(args, "check-ignore", "--no-index", "-z", "--stdin")
+	return checkIgnore(ctx, dir, names, config...)
+}
+
+// checkIgnore returns those of names that the checkout at dir ignores.
+func checkIgnore(ctx context.Context, dir string, names []string, config ...string) (map[string]bool, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	args := append(config, "check-ignore", "--no-index", "-z", "--stdin")
 	list, message, err := runGit(ctx, dir, strings.Join(names, "\x00")+"\x00", args...)
 	if err != nil {
 		return nil, err
 	}
 	if message != "" && message != "git exited 1" { // 1 is for no match
-		return nil, fmt.Errorf("git check-ignore: %s", message)
+		return nil, fmt.Errorf("git check-ignore in %s: %s", dir, message)
 	}
-	for name := range strings.SplitSeq(list, "\x00") {
-		out[name] = true
+	out := map[string]bool{}
+	for name := range strings.SplitSeq(strings.TrimSuffix(list, "\x00"), "\x00") {
+		if name != "" {
+			out[name] = true
+		}
 	}
 	return out, nil
 }

@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -106,4 +107,40 @@ func TestSubmoduleThatDisappears(t *testing.T) {
 		run(t, dir, "commit", "-qm", "bump", "--", "lib")
 		run(t, dir, "submodule", "--quiet", "deinit", "-f", "lib")
 	}, "protected lib, protected lib/s_test.go"}})
+}
+
+// Repositories in an ignored directory don't ship with the project, and there
+// can be many. So only their files count, which takes few Git processes.
+func TestRepositoryInAnIgnoredDirectory(t *testing.T) {
+	before := func(dir string) { write(t, dir, ".gitignore", ".build/\n"); clone(t, dir, ".build/dep") }
+	testGaps(t, nestedRules(matching), []gap{
+		{"changed", before, func(dir string) { write(t, dir, ".build/dep/s_test.go", "no\n") }, "protected .build/dep/s_test.go"},
+		{"new", before, func(dir string) { write(t, dir, ".build/dep/new_test.go", "x") }, ""},
+		{"committed and restored", before, func(dir string) {
+			write(t, dir, ".build/dep/s_test.go", "no\n")
+			run(t, dir+"/.build/dep", "commit", "-qam", "x")
+			write(t, dir, ".build/dep/s_test.go", "t\n")
+		}, ""},
+		{"not ignored", func(dir string) { clone(t, dir, "dep") }, func(dir string) {
+			write(t, dir, "dep/s_test.go", "no\n")
+			run(t, dir+"/dep", "commit", "-qam", "x")
+			write(t, dir, "dep/s_test.go", "t\n")
+		}, "protected dep/s_test.go"},
+	})
+	dir := guarded(t)
+	before(dir)
+	clone(t, dir, "own")
+	s, err := Take(t.Context(), protectRules(dir, matching))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var protected []string
+	for _, k := range s.kept {
+		if k.kind == ChangeProtected {
+			protected = append(protected, filepath.Base(k.repo.root))
+		}
+	}
+	if !slices.Equal(protected, []string{filepath.Base(realPath(dir)), "own"}) {
+		t.Fatal(protected)
+	}
 }

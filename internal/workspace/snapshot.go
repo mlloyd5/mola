@@ -119,6 +119,9 @@ func (s *Snapshot) keep(ctx context.Context) error {
 		}
 	}
 	for _, p := range s.before.scopes {
+		if p.onDisk {
+			continue
+		}
 		p.specs = append(p.specs, literal(p.repo, s.before.protected.targets())...)
 		scopes = append(scopes, p)
 	}
@@ -375,7 +378,7 @@ func (p plan) capture(ctx context.Context) (state, error) {
 		if len(p.rules.Protect) == 0 {
 			break
 		}
-		scopes, absent, err := p.rules.protected(ctx, w.repo, w.dir, p.rules.Protect)
+		scopes, absent, err := p.rules.protected(ctx, scope{repo: w.repo, dir: w.dir}, p.rules.Protect)
 		if err != nil {
 			return s, err
 		}

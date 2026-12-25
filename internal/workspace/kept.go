@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,6 +23,9 @@ type scope struct {
 	dir   string
 	specs []string
 	outer *checkout // the checkout that this one is inside, if any
+	// The outer checkout ignores this one. Its index and commits don't ship
+	// with anything, and there can be dozens, so only its files are compared.
+	onDisk bool
 }
 
 // kept is what the files of a scope held before the call, by the IDs under
@@ -179,49 +183,67 @@ func (s scope) recordedCommits(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// protected returns the scopes that patterns cover in dir: one in its own
+// protected returns the scopes that patterns cover in s: one in its own
 // checkout, and one in each repository inside. absent has the submodules that
 // aren't checked out, with the commit recorded for each.
-func (r Rules) protected(ctx context.Context, repo *checkout, dir string, patterns []string) (scopes []scope, absent map[string]string, err error) {
-	var specs []string
+func (r Rules) protected(ctx context.Context, s scope, patterns []string) (scopes []scope, absent map[string]string, err error) {
+	s.kind = ChangeProtected
 	for _, p := range patterns {
-		specs = append(specs, ":(glob)"+p)
+		s.specs = append(s.specs, ":(glob)"+p)
 	}
-	leaveOut := append(exclude(repo, r.State), otherCheckouts)
-	scopes = []scope{{kind: ChangeProtected, repo: repo, dir: dir, specs: append(specs, leaveOut...)}}
-	entries, err := lsFiles(ctx, dir, []string{"--others"}, append([]string{"."}, leaveOut...))
+	leaveOut := append(exclude(s.repo, r.State), otherCheckouts)
+	s.specs = append(s.specs, leaveOut...)
+	scopes, absent = []scope{s}, map[string]string{}
+	entries, err := lsFiles(ctx, s.dir, []string{"--others"}, append([]string{"."}, leaveOut...))
 	if err != nil {
 		return nil, nil, err
 	}
-	inners, err := repo.inner(ctx, entries)
+	rest := map[string][]string{} // by path, the patterns that can match in there
+	for _, e := range entries {
+		path := filepath.Join(s.repo.root, e.name)
+		if rel, err := filepath.Rel(s.dir, path); err == nil && e.inner() {
+			rest[path] = patternsBelow(patterns, filepath.ToSlash(rel))
+		}
+	}
+	entries = slices.DeleteFunc(entries, func(e entry) bool { return len(rest[filepath.Join(s.repo.root, e.name)]) == 0 })
+	inners, err := s.repo.inner(ctx, entries)
 	if err != nil {
 		return nil, nil, err
 	}
-	absent = map[string]string{}
+	ignored, err := s.repo.ignoredInner(ctx, inners)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, i := range inners {
-		rel, err := filepath.Rel(dir, i.path)
-		if err != nil {
-			return nil, nil, err
-		}
-		rest := patternsBelow(patterns, filepath.ToSlash(rel))
-		if len(rest) == 0 {
-			continue
-		}
 		if i.repo == nil {
 			absent[i.path] = i.id
 			continue
 		}
-		more, moreAbsent, err := r.protected(ctx, i.repo, i.path, rest)
+		in := scope{repo: i.repo, dir: i.path, outer: s.repo, onDisk: s.onDisk || ignored[i.path]}
+		more, moreAbsent, err := r.protected(ctx, in, rest[i.path])
 		if err != nil {
 			return nil, nil, err
 		}
-		more[0].outer = repo
 		scopes = append(scopes, more...)
-		for path, id := range moreAbsent {
-			absent[path] = id
-		}
+		maps.Copy(absent, moreAbsent)
 	}
 	return scopes, absent, nil
+}
+
+// ignoredInner returns the paths of those inner repositories that c ignores.
+func (c *checkout) ignoredInner(ctx context.Context, inners []inner) (map[string]bool, error) {
+	paths := map[string]string{}
+	for _, i := range inners {
+		if rel, err := filepath.Rel(c.root, i.path); err == nil && i.untracked {
+			paths[filepath.ToSlash(rel)] = i.path
+		}
+	}
+	ignored, err := checkIgnore(ctx, c.root, slices.Collect(maps.Keys(paths)))
+	out := map[string]bool{}
+	for name := range ignored {
+		out[paths[name]] = true
+	}
+	return out, err
 }
 
 // patternsBelow turns Git glob patterns into ones that match the same files

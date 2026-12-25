@@ -246,6 +246,11 @@ func (e entry) untracked() bool { return e.tag == '?' }
 // status says nothing.
 func (e entry) hidden() bool { return e.tag == 'S' || e.tag >= 'a' && e.tag <= 'z' }
 
+// inner reports a submodule or a directory that is a repository of its own.
+func (e entry) inner() bool {
+	return e.mode == submoduleMode || e.untracked() && strings.HasSuffix(e.name, "/")
+}
+
 // lsFiles lists tracked files, and untracked ones if others says so. Names are
 // relative to the top of the checkout. A file in conflict has no ID.
 func lsFiles(ctx context.Context, dir string, others, specs []string) ([]entry, error) {
@@ -282,6 +287,8 @@ type inner struct {
 	path string
 	id   string    // the commit the outer index has for a submodule
 	repo *checkout // nil for a submodule that isn't checked out
+	// It isn't a submodule, or not yet.
+	untracked bool
 }
 
 // inner finds the repositories among entries. It leaves out other worktrees of
@@ -289,10 +296,10 @@ type inner struct {
 func (c *checkout) inner(ctx context.Context, entries []entry) ([]inner, error) {
 	var out []inner
 	for _, e := range entries {
-		if e.mode != submoduleMode && !(e.untracked() && strings.HasSuffix(e.name, "/")) {
+		if !e.inner() {
 			continue
 		}
-		i := inner{path: filepath.Join(c.root, e.name), id: e.id}
+		i := inner{path: filepath.Join(c.root, e.name), id: e.id, untracked: e.untracked()}
 		repo, err := checkoutAt(ctx, i.path)
 		if err != nil {
 			return nil, err
