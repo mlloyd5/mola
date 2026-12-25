@@ -31,7 +31,8 @@ type routeRow struct {
 	Labels   []string          `json:"labels,omitempty"`
 	Council  map[string]string `json:"council,omitempty"` // the council's verdict, once judged
 	Decision ticket.Decision   `json:"decision"`
-	// Delivery is set once this revision has been queued for its flow.
+	// Delivery is set once this revision has been queued for its flow (see
+	// addDeliveries).
 	Delivery *store.Delivery `json:"delivery,omitempty"`
 
 	t     ticket.Ticket     // unredacted
@@ -183,15 +184,23 @@ func openExisting(p *config.Project) (*store.Store, error) {
 	return store.Open(path)
 }
 
-// addDeliveries notes tickets that were already queued.
+// addDeliveries notes tickets that were already queued. An unapproved one can
+// only have run at this revision if its approval was given to a Mola that
+// didn't record the flow. Approving it again would run finished work twice, so
+// that run is noted; one still in the queue won't start and isn't.
 func addDeliveries(ctx context.Context, st *store.Store, rows []routeRow) error {
 	for i, r := range rows {
-		if r.Decision.State == ticket.Routed {
-			var err error
-			if rows[i].Delivery, err = st.Delivery(ctx, r.Decision.Flow, r.eid); err != nil {
-				return err
-			}
+		if r.Decision.State != ticket.Routed && r.Decision.State != ticket.Unapproved {
+			continue
 		}
+		d, err := st.Delivery(ctx, r.Decision.Flow, r.eid)
+		if err != nil {
+			return err
+		}
+		if d != nil && r.Decision.State == ticket.Unapproved && (d.RunID == "" || d.State == "queued" || d.State == "claimed") {
+			continue
+		}
+		rows[i].Delivery = d
 	}
 	return nil
 }
@@ -199,12 +208,12 @@ func addDeliveries(ctx context.Context, st *store.Store, rows []routeRow) error 
 // destination is the ROUTE column: an arrow only for tickets that will move.
 func (r routeRow) destination() string {
 	switch {
+	case r.Delivery != nil:
+		return r.Delivery.State + " (" + r.Decision.Flow + ")"
 	case r.Decision.State != ticket.Routed && r.Decision.Flow != "":
 		return r.Decision.State + " (" + r.Decision.Flow + ")"
 	case r.Decision.State != ticket.Routed:
 		return r.Decision.State
-	case r.Delivery != nil:
-		return r.Delivery.State + " (" + r.Decision.Flow + ")"
 	}
 	return "→ " + r.Decision.Flow
 }
