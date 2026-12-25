@@ -49,8 +49,11 @@ echo '{"result":"ok","total_cost_usd":'$cost'}'
 	if len(calls) != 2 || len(ps) != 2 {
 		t.Fatal(calls, ps)
 	}
-	for i, c := range calls {
-		p := ps[i]
+	for _, c := range calls {
+		p := ps[0]
+		if p.ID != c.PullID { // the branches start in any order
+			p = ps[1]
+		}
 		if c.PullID != p.ID || !c.Known || p.CostUSD != []float64{.1, .2}[c.Branch] || p.Reward == nil || *p.Reward != []float64{-.1, .8}[c.Branch] {
 			t.Fatalf("%+v %+v", c, p)
 		}
