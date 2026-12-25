@@ -18,6 +18,11 @@ var (
 	// bash -euo pipefail.
 	codeOption  = regexp.MustCompile(`^-[a-z]*c$`)
 	valueOption = regexp.MustCompile(`^-[a-z]*o$`)
+	// The same for interpreters that aren't shells: perl -ne, node --eval.
+	evalOption = regexp.MustCompile(`^(-[a-z]*e|--eval|--print)$`)
+
+	// The start of a here-document: <<EOF, <<-EOF, << 'EOF'.
+	hereDoc = regexp.MustCompile(`^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s<>;|&()'"\\]+))`)
 
 	// What a command writes, or only looks at: the word after an option, its
 	// last argument, or all of them. A script of the project can have one of
@@ -58,8 +63,10 @@ func shellWords(run string, comments bool) []word {
 		target  bool // the next word is where > writes to
 		output  bool // the next word is where an option like -o writes to
 		next    = wordCommand
-		command string // the program that the arguments are for
-		last    = -1   // its last argument, in out
+		command string   // the program that the arguments are for
+		last    = -1     // its last argument, in out
+		docs    []string // here-documents that start on the next line
+		skip    int      // up to where they end
 	)
 	end := func() {
 		if !started {
@@ -91,7 +98,7 @@ func shellWords(run string, comments bool) []word {
 			}
 		case wordScript:
 			switch {
-			case codeOption.MatchString(w.text):
+			case codeOption.MatchString(w.text) || !inShell && evalOption.MatchString(w.text):
 				next = wordCode
 			case valueOption.MatchString(w.text):
 				next = wordValue
@@ -140,6 +147,16 @@ func shellWords(run string, comments bool) []word {
 			for i+1 < len(run) && run[i+1] != '\n' {
 				i++
 			}
+		case c == '<' && strings.HasPrefix(run[i:], "<<<"):
+			end()
+			i += 2
+		case c == '<' && hereDoc.MatchString(run[i:]):
+			end()
+			m := hereDoc.FindStringSubmatch(run[i:])
+			if doc, after, ok := hereText(run, max(skip, lineAfter(run, i)), m[2]+m[3]+m[4], m[1] != ""); ok {
+				docs, skip = append(docs, doc), after
+				i += len(m[0]) - 1
+			}
 		case c == ' ' || c == '\t' || c == '<':
 			end()
 		case c == '>':
@@ -152,6 +169,13 @@ func shellWords(run string, comments bool) []word {
 		case c == '&' && target: // >&2
 		case strings.IndexByte(";|&()\n`", c) >= 0:
 			endCommand()
+			if c == '\n' && docs != nil {
+				// Read on its own, so that an apostrophe in it opens no quote.
+				for _, doc := range docs {
+					out = append(out, shellWords(doc, comments)...)
+				}
+				docs, i = nil, skip-1
+			}
 		default:
 			text.WriteByte(c)
 			started = true
@@ -159,11 +183,32 @@ func shellWords(run string, comments bool) []word {
 	}
 	endCommand()
 	if quote != 0 {
-		// sh would not run this, so the quote is no quote: an apostrophe in a
-		// here-document, say. It must not hide the scripts that come after it.
+		// sh would not run this, so the quote is no quote: an apostrophe in the
+		// text of a here-document, say. It must not hide what comes after it.
 		out = append(out, shellWords(run[opened+1:], comments)...)
 	}
 	return out
+}
+
+// lineAfter is where the line after the one at i starts.
+func lineAfter(run string, i int) int {
+	line, _, _ := strings.Cut(run[i:], "\n")
+	return min(i+len(line)+1, len(run))
+}
+
+// hereText returns the here-document at start, which ends at a line with only
+// the word end, and where the command goes on after it. ok is false if no line
+// ends it, as in $((1<<2)).
+func hereText(run string, start int, end string, tabs bool) (doc string, after int, ok bool) {
+	for at := start; at < len(run); {
+		line, _, _ := strings.Cut(run[at:], "\n")
+		next := lineAfter(run, at)
+		if line == end || tabs && strings.TrimLeft(line, "\t") == end {
+			return run[start:at], next, true
+		}
+		at = next
+	}
+	return "", 0, false
 }
 
 // scriptsIn lists the project's own scripts that a hook's command runs,
