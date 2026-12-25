@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,8 +16,9 @@ import (
 
 // bench is a project with one plan, x.
 type bench struct {
-	t *testing.T
-	p *config.Project
+	t   *testing.T
+	p   *config.Project
+	ran []string // tickets with a run
 }
 
 func newBench(t *testing.T) *bench {
@@ -27,7 +29,7 @@ func newBench(t *testing.T) *bench {
 	if err := os.Mkdir(filepath.Join(p.Dir, Dir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &bench{t, p}
+	return &bench{t: t, p: p}
 }
 
 func (b *bench) write(text string) {
@@ -37,11 +39,15 @@ func (b *bench) write(text string) {
 	}
 }
 
+func (b *bench) worked(_ context.Context, ids []string) ([]string, error) {
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !slices.Contains(b.ran, id) }), nil
+}
+
 func (b *bench) options() ticketdb.Options { return ticketdb.OptionsFor(b.p) }
 
 func (b *bench) diff() *Change {
 	b.t.Helper()
-	c, ps, err := Diff(b.t.Context(), b.p, b.options(), "x")
+	c, ps, err := Diff(b.t.Context(), b.p, b.options(), b.worked, "x")
 	if err != nil || Failed(ps) {
 		b.t.Fatal(err, ps)
 	}
@@ -228,6 +234,79 @@ func TestReapplyLeavesStartedAndRemovedTasks(t *testing.T) {
 	}
 }
 
+// Links that the operator added between a plan's own tasks stay, whatever the
+// file says later, and those of the file go when it drops them.
+func TestReapplyKeepsLinksMadeByHand(t *testing.T) {
+	b := newBench(t)
+	three := tasks("### a: x\n\n### b: x\n\n### c: x\nafter: a\n")
+	b.apply(three)
+	ts, s := b.applied(), b.store()
+	id := func(key string) string { return ts.Tasks[key].ID }
+	link := func(from, to string) {
+		t.Helper()
+		if _, err := s.Link(t.Context(), ticketdb.Operator, id(from), ticketdb.WaitsFor, id(to), ticket.Guard{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, l := range b.applied().Tasks["c"].Links {
+			if l.Kind == ticketdb.WaitsFor {
+				got = append(got, l.Other)
+			}
+		}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("c waits for %q, want %q", got, want)
+		}
+	}
+	link("c", "b")
+	if c := b.diff(); !c.Empty() || len(c.Lines()) > 0 {
+		t.Errorf("the file is unchanged: %q", c.Lines())
+	}
+	b.apply(strings.Replace(three, "after: a\n", "\nMore.\n", 1))
+	waits(id("b"))
+	// Taken off and put back by hand, a link isn't the file's any more.
+	b.apply(three)
+	waits(id("a"), id("b"))
+	if _, err := s.Unlink(t.Context(), ticketdb.Operator, id("c"), ticketdb.WaitsFor, id("a"), ticket.Guard{}); err != nil {
+		t.Fatal(err)
+	}
+	link("c", "a")
+	b.apply(strings.Replace(three, "after: a\n", "", 1))
+	waits(id("a"), id("b"))
+}
+
+// A started task whose text is the file's shows nothing, whatever stage it is
+// in, and one that differs says so.
+func TestStartedTaskWithTheFilesText(t *testing.T) {
+	for name, start := range map[string]func(b *bench, id string){
+		"claimed": func(b *bench, id string) {
+			b.approve(id)
+			tk, _ := b.store().Get(t.Context(), id)
+			if _, err := b.store().Claim(t.Context(), ticketdb.Actor{Run: "r1"}, id, tk.Common().Revision); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"run without a claim": func(b *bench, id string) { b.ran = []string{id} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t)
+			b.apply(twoTasks)
+			api := b.applied().Tasks["api"].ID
+			start(b, api)
+			if c := b.diff(); !c.Empty() || len(c.Lines()) > 0 {
+				t.Errorf("the file is unchanged: %q", c.Lines())
+			}
+			b.write(strings.Replace(twoTasks, "Do it.", "Do it all.", 1))
+			if c := b.diff(); !c.Empty() || !has(c.Lines(), "= api ("+api+") has been started") {
+				t.Errorf("%q", c.Lines())
+			}
+		})
+	}
+}
+
 // Advancing moves the stage on from the file's, which is no difference.
 func TestStageMayMoveOn(t *testing.T) {
 	b := newBench(t)
@@ -251,6 +330,7 @@ func TestApplyRefusesWhatWasntShown(t *testing.T) {
 	for name, change := range map[string]func(b *bench){
 		"file":     func(b *bench) { b.write(twoTasks + "\n") },
 		"no file":  func(b *bench) { os.Remove(filepath.Join(b.p.Dir, Rel("x"))) },
+		"a run":    func(b *bench) { b.ran = []string{b.applied().Tasks["api"].ID} },
 		"a ticket": func(b *bench) { b.approve(b.applied().Tasks["api"].ID) },
 		"the epic": func(b *bench) {
 			if _, err := b.store().Note(ctx, ticketdb.Operator, b.applied().Epic.ID, "x"); err != nil {
@@ -309,14 +389,14 @@ func TestUnchangedTicketsRecordTheNewFile(t *testing.T) {
 
 func TestDiffRefusals(t *testing.T) {
 	b := newBench(t)
-	if _, _, err := Diff(t.Context(), b.p, b.options(), "x"); err == nil || !strings.Contains(err.Error(), "mola plan new x") {
+	if _, _, err := Diff(t.Context(), b.p, b.options(), b.worked, "x"); err == nil || !strings.Contains(err.Error(), "mola plan new x") {
 		t.Error(err)
 	}
-	if _, _, err := Diff(t.Context(), b.p, b.options(), "../x"); err == nil {
+	if _, _, err := Diff(t.Context(), b.p, b.options(), b.worked, "../x"); err == nil {
 		t.Error("a name with a path was accepted")
 	}
 	b.write(tasks("### a: x\nafter: b\n"))
-	if c, ps, err := Diff(t.Context(), b.p, b.options(), "x"); c != nil || err != nil || !Failed(ps) {
+	if c, ps, err := Diff(t.Context(), b.p, b.options(), b.worked, "x"); c != nil || err != nil || !Failed(ps) {
 		t.Error(c, ps, err)
 	}
 	b.apply(twoTasks)
@@ -326,7 +406,7 @@ func TestDiffRefusals(t *testing.T) {
 	}
 	b.diff() // nothing to change is fine
 	b.write(twoTasks + "\n### new: One\n")
-	if _, _, err := Diff(ctx, b.p, b.options(), "x"); err == nil || !strings.Contains(err.Error(), "mola ticket reopen "+ts.Epic.ID) {
+	if _, _, err := Diff(ctx, b.p, b.options(), b.worked, "x"); err == nil || !strings.Contains(err.Error(), "mola ticket reopen "+ts.Epic.ID) {
 		t.Error(err)
 	}
 }

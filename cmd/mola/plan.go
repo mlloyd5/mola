@@ -216,7 +216,7 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 	if err := operatorOnly("plan apply"); err != nil {
 		return err
 	}
-	c, ps, err := plan.Diff(ctx, o.p, o.options(), name)
+	c, ps, err := plan.Diff(ctx, o.p, o.options(), o.worked, name)
 	if err != nil {
 		return err
 	}

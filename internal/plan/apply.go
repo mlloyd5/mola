@@ -95,10 +95,14 @@ func lastHash(ctx context.Context, s *ticketdb.Store, epic string) (string, erro
 	return "", nil
 }
 
-// Started reports whether a run has worked on m, or holds it. Such a ticket is
+// Worked returns those of the tickets ids that a run was started for. Not every
+// flow claims its ticket, so the tickets alone don't say.
+type Worked func(ctx context.Context, ids []string) ([]string, error)
+
+// started reports whether a run has worked on m, or holds it. Such a ticket is
 // never rewritten: the work was done for the text it has.
-func Started(m ticketdb.Member) bool {
-	return m.Claimed || m.Assignee != "" || m.Status == ticketdb.StatusInProgress
+func (c *Change) started(m ticketdb.Member) bool {
+	return m.Claimed || m.Assignee != "" || m.Status == ticketdb.StatusInProgress || slices.Contains(c.ran, m.ID)
 }
 
 // Change is what applying a plan's file would do to the project's tickets. It
@@ -110,7 +114,9 @@ type Change struct {
 
 	p       *config.Project
 	o       ticketdb.Options
+	worked  Worked
 	had     Tickets
+	ran     []string       // tickets that worked returned
 	epic    *ticketdb.Edit // changes to an epic that exists
 	creates []Task         // each after the new ones it waits for
 	updates []rewrite
@@ -129,7 +135,7 @@ type rewrite struct {
 
 // Diff compares plan name with the tickets it was applied to. With problems
 // that aren't warnings it returns them and no change. It writes nothing.
-func Diff(ctx context.Context, p *config.Project, o ticketdb.Options, name string) (*Change, []Problem, error) {
+func Diff(ctx context.Context, p *config.Project, o ticketdb.Options, worked Worked, name string) (*Change, []Problem, error) {
 	// Tickets may still be in Beads, and applying would start a second store.
 	if err := ticketdb.CheckMoved(p); err != nil {
 		return nil, nil, err
@@ -148,8 +154,11 @@ func Diff(ctx context.Context, p *config.Project, o ticketdb.Options, name strin
 	if s != nil {
 		defer s.Close()
 	}
-	c := &Change{Plan: pl, Warnings: ps, p: p, o: o}
+	c := &Change{Plan: pl, Warnings: ps, p: p, o: o, worked: worked}
 	if c.had, err = Applied(ctx, s, name); err != nil {
+		return nil, ps, err
+	}
+	if c.ran, err = worked(ctx, slices.Collect(maps.Keys(c.had.revisions()))); err != nil {
 		return nil, ps, err
 	}
 	if err := c.compare(ctx, s); err != nil {
@@ -207,7 +216,7 @@ func (c *Change) compare(ctx context.Context, s *ticketdb.Store) error {
 		case len(lines) == 0:
 		case m.Status == ticketdb.StatusClosed:
 			more = append(more, "= "+head+" is closed and stays as it is, though the file differs")
-		case Started(m):
+		case c.started(m):
 			more = append(more, "= "+head+" has been started and stays as it is, though the file differs; put new work in a new task")
 		default:
 			if r.disapproved != "" {
@@ -328,22 +337,27 @@ func (c *Change) rewrite(ctx context.Context, s *ticketdb.Store, t Task, m ticke
 	var lines []string
 	r.edit, lines = edited(m.Ticket, t.Title, t.kind(), t.priority(), t.description(), t.Acceptance)
 
-	want := t.labels(c.Plan.Name)
-	if Started(m) {
+	want, now := t.labels(c.Plan.Name), m.Labels
+	if c.started(m) || m.Status == ticketdb.StatusClosed {
 		// mola advance moves its stage on from the one in the file.
 		want = slices.DeleteFunc(want, isStage)
+		now = slices.DeleteFunc(slices.Clone(now), isStage)
 	}
 	for _, l := range want {
-		if !slices.Contains(m.Labels, l) {
+		if !slices.Contains(now, l) {
 			r.on, lines = append(r.on, l), append(lines, "    + label "+l)
 		}
 	}
-	extra := slices.DeleteFunc(slices.Clone(m.Labels), func(l string) bool { return slices.Contains(want, l) })
-	extra, err := c.ours(ctx, s, m.ID, extra, want)
+	// What the operator added by hand stays.
+	labels, waited, err := c.ours(ctx, s, m.ID)
 	if err != nil {
 		return r, nil, err
 	}
-	for _, l := range extra {
+	staged := slices.ContainsFunc(want, isStage)
+	for _, l := range now {
+		if slices.Contains(want, l) || l == c.p.Tickets.ApproveLabel || !labels[l] && !(staged && isStage(l)) {
+			continue
+		}
 		r.off, lines = append(r.off, l), append(lines, "    - label "+l)
 	}
 
@@ -353,7 +367,7 @@ func (c *Change) rewrite(ctx context.Context, s *ticketdb.Store, t Task, m ticke
 		if !slices.Contains(m.Links, ticketdb.Link{Kind: ticketdb.WaitsFor, Other: o.ID}) {
 			continue
 		}
-		if waits[key] = true; !slices.Contains(t.After, key) {
+		if waits[key] = true; !slices.Contains(t.After, key) && waited[o.ID] {
 			r.notAfter, lines = append(r.notAfter, o.ID), append(lines, "    - after "+key)
 		}
 	}
@@ -368,37 +382,45 @@ func (c *Change) rewrite(ctx context.Context, s *ticketdb.Store, t Task, m ticke
 	return r, lines, nil
 }
 
-// ours keeps the labels that an earlier apply put on the ticket, and stages
-// that the file replaces. The operator added the others by hand.
-func (c *Change) ours(ctx context.Context, s *ticketdb.Store, id string, labels, want []string) ([]string, error) {
-	labels = slices.DeleteFunc(labels, func(l string) bool { return l == c.p.Tickets.ApproveLabel })
-	if len(labels) == 0 {
-		return nil, nil
-	}
+// ours finds the labels, and the tickets waited for, that ticket id has from an
+// apply. The operator added the others by hand.
+func (c *Change) ours(ctx context.Context, s *ticketdb.Store, id string) (labels, waits map[string]bool, err error) {
 	events, err := s.Events(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	put := map[string]bool{}
+	labels, waits = map[string]bool{}, map[string]bool{}
 	for _, e := range events {
 		var d struct {
-			Labels []string
-			Label  string
-			Plan   string
+			Labels             []string
+			Links              []ticketdb.Link
+			Label, Kind, Other string
+			Plan               string
 		}
 		if json.Unmarshal(e.Data, &d) != nil {
 			continue
 		}
-		if e.Kind == "create" {
+		// An event says that the ticket didn't have it before, so the last one
+		// decides.
+		switch mine := d.Plan == c.Plan.Name; e.Kind {
+		case "create":
 			for _, l := range d.Labels {
-				put[l] = true
+				labels[l] = true
 			}
-		} else if e.Kind == "label" && d.Plan == c.Plan.Name {
-			put[d.Label] = true
+			for _, l := range d.Links {
+				if l.Kind == ticketdb.WaitsFor {
+					waits[l.Other] = true
+				}
+			}
+		case "label":
+			labels[d.Label] = mine
+		case "link":
+			if d.Kind == ticketdb.WaitsFor {
+				waits[d.Other] = mine
+			}
 		}
 	}
-	staged := slices.ContainsFunc(want, isStage)
-	return slices.DeleteFunc(labels, func(l string) bool { return !put[l] && !(staged && isStage(l)) }), nil
+	return labels, waits, nil
 }
 
 func isStage(label string) bool { return strings.HasPrefix(label, config.StageLabel) }
@@ -519,7 +541,7 @@ func (c *Change) Apply(ctx context.Context) (epic string, err error) {
 }
 
 // unmoved checks that the plan's tickets are the ones the diff was made from,
-// at the same revisions.
+// at the same revisions, and that no run was started for one it rewrites.
 func (c *Change) unmoved(ctx context.Context, b *ticketdb.Batch) error {
 	all, err := b.Labelled(ctx, ticket.PlanLabel+c.Plan.Name)
 	if err != nil {
@@ -530,6 +552,16 @@ func (c *Change) unmoved(ctx context.Context, b *ticketdb.Batch) error {
 		return err
 	}
 	if !maps.Equal(now.revisions(), c.had.revisions()) {
+		return &Stale{"a ticket of plan " + c.Plan.Name}
+	}
+	// A run that claims nothing leaves the revision as it was.
+	var ids []string
+	for _, r := range c.updates {
+		ids = append(ids, r.id)
+	}
+	if ran, err := c.worked(ctx, ids); err != nil {
+		return err
+	} else if len(ran) > 0 {
 		return &Stale{"a ticket of plan " + c.Plan.Name}
 	}
 	return nil

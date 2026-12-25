@@ -84,8 +84,8 @@ A plan can be written by a model, so `check` also refuses likely secrets, charac
 Edit the file and apply it again as often as you like:
 
 - New tasks become tickets.
-- A task that no run has claimed is updated, and **loses its approval** if anything in it changed. Labels and links that you added by hand stay.
-- A task that has been started or closed keeps its ticket as it is. `apply` says so when the file differs; put new work in a new task.
+- A task that no run was started for is updated, and **loses its approval** if anything in it changed. Labels and links that you added by hand stay, also a link between two tasks of the plan.
+- A task that has been started or closed keeps its ticket as it is. A run counts even if its flow doesn't claim the ticket. `apply` says so when the file differs; put new work in a new task.
 - A task you removed from the file keeps its ticket. `apply` names it, and you close it.
 
 The tickets have the labels `plan:<name>`, `task:<key>` and `check:<name>`. Only tickets that you, not a run, created count as the plan's. The epic has a note with the file's path and hash, from which `status` tells that the file changed since.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +57,20 @@ func ask(in io.Reader, out io.Writer, tty bool, question, doing, done string) er
 		return errors.New("nothing " + done)
 	}
 	return nil
+}
+
+// worked is a plan.Worked that reads mola.db, if there is one.
+func (o operator) worked(ctx context.Context, ids []string) ([]string, error) {
+	st, err := openExisting(o.p)
+	if st == nil {
+		return nil, err
+	}
+	defer st.Close()
+	council := ""
+	if c := o.p.Tickets.Council; c != nil {
+		council = c.Flow
+	}
+	return st.Worked(ctx, ids, council)
 }
 
 // options are for a ticket store whose approvals count the council's verdicts.

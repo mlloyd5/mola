@@ -421,6 +421,17 @@ func TestPollTicketSaysWhyNot(t *testing.T) {
 	b.fails("has no ticket trigger", "poll", "hand", "-ticket", one)
 }
 
+// A run that claims nothing still counts as work on the ticket.
+func TestApplyLeavesATicketWithARun(t *testing.T) {
+	b := newPlans(t)
+	b.write("flows/build.yaml", strings.Replace(claimFlow, `'"$MOLA_BIN" ticket claim'`, "'true'", 1))
+	b.write("plans/x.md", threeTasks)
+	b.ok("plan", "apply", "x", "-yes")
+	b.ok("plan", "start", "x", "a", "-yes")
+	b.write("plans/x.md", strings.Replace(threeTasks, "First", "Second", 1))
+	contains(t, b.ok("plan", "apply", "x", "-yes"), "= a ("+b.ids("x")["a"]+") has been started", "no ticket has to change")
+}
+
 func TestAdvance(t *testing.T) {
 	b := newPlans(t)
 	one := ok(t, b.dir, "", "new", "One")
