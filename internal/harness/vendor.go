@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -24,6 +25,40 @@ var Vendors = []string{"anthropic", "openai", "google"}
 // Vendor returns the company a built-in harness sends code and prompts to, or
 // "" if that depends on how its CLI is set up.
 func Vendor(name string) string { return vendors[name] }
+
+// Settings that make a CLI send code and prompts to another provider.
+var (
+	claudeRedirects = []string{"ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_"}
+	codexRedirects  = []string{"model_provider", "model_providers", "openai_base_url", "chatgpt_base_url", "oss_provider",
+		"--oss", "--local-provider", "--profile", "--remote"}
+)
+
+// Redirect names a setting in an agent's own args or env that can send code and
+// prompts to another company than Vendor says, or returns "". It can't see what
+// the CLI's settings files or Mola's own environment do.
+func Redirect(name string, args []string, env map[string]string) string {
+	switch name {
+	case "claude-code":
+		for _, key := range slices.Sorted(maps.Keys(env)) {
+			off := env[key] == "" || env[key] == "0" || env[key] == "false"
+			if !off && slices.ContainsFunc(claudeRedirects, func(r string) bool { return strings.HasPrefix(key, r) }) {
+				return key + " in env"
+			}
+		}
+		for _, r := range claudeRedirects { // inside --settings
+			if slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, r) }) {
+				return r + " in args"
+			}
+		}
+	case "codex":
+		for _, o := range codexOptions(args) {
+			if o.covers(codexRedirects) {
+				return o.String() + " in args"
+			}
+		}
+	}
+	return ""
+}
 
 // OtherKeys lists the variables in Mola's environment that hold credentials
 // of vendors the harness doesn't use, except those in pass. Cloud logins, such

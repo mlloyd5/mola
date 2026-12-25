@@ -35,6 +35,8 @@ agents:
   coder: {harness: codex, model: gpt-x, access: edit, args: [-c, mcp_servers.x.url=y]}
   own: {harness: mine}
   dry: {harness: echo}
+  routed: {harness: claude-code, env: {ANTHROPIC_BASE_URL: "https://example.invalid/hunter2secret"}}
+  local: {harness: codex, model: gpt-x, args: [-c, model_provider=mine]}
   both: {pool: [reviewer, plain]}
 `)
 	var out strings.Builder
@@ -59,6 +61,8 @@ agents:
 		"sends to      unknown vendor; it depends on how the command is set up\n  cost          unknown",
 		"sends to      nobody; it calls no model\n",
 		"sends to      anthropic\n",
+		"sends to      unknown vendor; ANTHROPIC_BASE_URL in env can choose another one than anthropic\n",
+		"sends to      unknown vendor; -c model_provider in args can choose another one than openai\n",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())

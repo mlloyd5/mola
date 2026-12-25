@@ -19,6 +19,8 @@ func TestVendors(t *testing.T) {
 		{"typo", "vendors: [open-ai]\n", []string{`unknown vendor "open-ai" (want some of anthropic, openai, google)`}},
 		// Mola can't tell where these send anything, or they send nothing.
 		{"unknown vendors", "vendors: []\nharnesses: {mine: {command: [cat]}}\nagents: {a: {harness: pi}, b: {harness: opencode}, c: {harness: echo}, d: {harness: mine}}\n", nil},
+		// It may go elsewhere, but Mola can't tell, so openai must be allowed.
+		{"codex with another provider", "agents: {b: {harness: codex, args: [--profile, ci]}}\n", []string{"vendors: [anthropic, openai]"}},
 		{"custom command named codex", "harnesses: {codex: {command: [cat]}}\nagents: {b: {harness: codex}}\n", nil},
 	} {
 		_, err := project(t, c.yaml, nil)

@@ -74,6 +74,9 @@ func qualifiedLine(ctx context.Context, p *config.Project, name string) (string,
 func sendsTo(p *config.Project, a config.Agent) string {
 	switch v := p.Vendor(a); {
 	case v != "":
+		if by := harness.Redirect(a.Harness, a.Args, a.Env); by != "" {
+			return "unknown vendor; " + by + " can choose another one than " + v
+		}
 		return v
 	case a.Harness == "echo" && !p.Custom(a):
 		return "nobody; it calls no model"
