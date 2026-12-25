@@ -56,7 +56,7 @@ func (s *Store) StartHook(ctx context.Context, h HookResult) error {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO hook_results(run_id,seq,branch,on_,name,check_name,level,step,attempt,started)
  SELECT id,?,?,?,?,?,?,?,?,? FROM runs WHERE id=? AND status='running'
  AND NOT EXISTS(SELECT 1 FROM inbox WHERE run_id=runs.id AND state!='running')`,
-		h.Seq, h.Branch, h.On, h.Name, h.Check, h.Level, h.Step, h.Attempt, now(), h.RunID)
+		h.Seq, h.Branch, h.On, h.Name, s.Secrets.Redact(h.Check), h.Level, h.Step, h.Attempt, now(), h.RunID)
 	if err != nil {
 		return err
 	}
