@@ -356,7 +356,7 @@ A failed run says how it ended if that isn't an ordinary error: `stopped by you`
 
 | Kind | What happened | Decisions |
 |---|---|---|
-| `broken` | A project, its local state or its tickets can't be read. The detail line says why. | None |
+| `broken` | A project, its local state or its tickets can't be read, or a running `mola serve` can't run a flow, for example because its files changed since `serve` started. The detail line says why, and so do the flow's queued and routed tickets. | None |
 | `interrupted` | A worker stopped reporting after its run started. Mola won't retry it by itself. | For a ticket: `r` release, `m` mark failed. For another delivery: `r` retry, `a` ack |
 | `quarantined` | A delivery's payload can't be used safely | `a` ack |
 | `stale` | An unfinished run hasn't sent a heartbeat for more than 30 seconds | `m` mark failed, a minute after the last heartbeat; for a triggered run also `r` retry |

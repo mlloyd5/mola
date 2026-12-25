@@ -556,6 +556,9 @@ func (o operator) nextSteps(pd *planned) {
 		open++
 		if r.startable() {
 			ready++
+			if r.stuck != "" && r.state() != workUnapproved {
+				o.printf("%s: %s\n", displayName(key), displayName(r.stuck))
+			}
 			continue
 		}
 		if r.state() != workWaiting {

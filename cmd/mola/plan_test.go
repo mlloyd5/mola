@@ -914,3 +914,35 @@ func TestRunLimitOnTheDashboard(t *testing.T) {
 		t.Errorf("%s %v", row.word, row.actions)
 	}
 }
+
+// A flow that serve can't poll keeps its tickets waiting without a word unless
+// their rows say why.
+func TestServeThatCantRunAFlow(t *testing.T) {
+	b := newPlans(t)
+	id := ok(t, b.dir, "", "new", "One", "-label", "approved")
+	b.write("plans/x.md", threeTasks)
+	b.ok("plan", "apply", "x", "-yes")
+	a := b.ids("x")["a"]
+	b.ok("ticket", "label", a, "approved")
+	st, err := store.Open(filepath.Join(b.dir, ".mola/mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const why = "mola serve can't run build: config changed since mola started; restart it (mola.yaml)"
+	if err := st.PollFailed(t.Context(), "build", "config changed since mola started; restart it (mola.yaml)", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.ok("route"), why)
+	contains(t, b.ok("route", id), why)
+	contains(t, b.ok("plan", "status", "x"), "a: "+why)
+	if got := b.attention(); !slices.Contains(got, "broken") {
+		t.Error(got)
+	}
+	if err := st.PollWorked(t.Context(), "build"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.attention(); slices.Contains(got, "broken") || strings.Contains(b.ok("route"), "can't run") {
+		t.Error(got)
+	}
+}

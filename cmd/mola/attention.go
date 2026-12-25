@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -135,6 +136,13 @@ func (s *snapshot) attention(ctx context.Context) {
 
 func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine, w *waiting) error {
 	db := eng.Store
+	polls, err := db.PollErrors(ctx)
+	if err != nil {
+		return err
+	}
+	for _, flow := range slices.Sorted(maps.Keys(polls)) {
+		w.put(rankBroken, "broken", p, flow+"  can't run", polls[flow].At, cantRun(flow, polls[flow]))
+	}
 	// A run whose ticket has a row, and what it left in the inbox, are shown as
 	// the ticket.
 	shown := s.ticketsWaiting(p, eng, w)

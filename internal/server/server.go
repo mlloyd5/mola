@@ -174,12 +174,33 @@ func (s *Server) Serve(ctx context.Context) error {
 
 func (s *Server) loop(ctx context.Context, fl *config.Flow, p trigger.Poller) {
 	log := s.Log.With("flow", fl.Name)
+	// The dashboard shows why a flow can't run, for those who don't read this log.
+	st, live := s.Engine.Store, context.WithoutCancel(ctx)
+	noted := true // an earlier serve that was killed can have left something
+	note := func(err error) {
+		if err == nil && !noted {
+			return
+		}
+		noted = err != nil
+		if err != nil {
+			err = st.PollFailed(live, fl.Name, err.Error(), p.Interval())
+		} else {
+			err = st.PollWorked(live, fl.Name)
+		}
+		if err != nil {
+			log.Warn("could not record how the poll went", "err", err)
+		}
+	}
+	defer note(nil)
 	log.Info("watching", "trigger", fl.Trigger.Type, "every", p.Interval())
 	t := time.NewTicker(p.Interval())
 	defer t.Stop()
 	for {
-		if _, err := s.PollOnce(ctx, fl, p); err != nil && ctx.Err() == nil {
-			log.Error("poll failed", "err", err)
+		_, err := s.PollOnce(ctx, fl, p)
+		if ctx.Err() == nil {
+			if note(err); err != nil {
+				log.Error("poll failed", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

@@ -45,6 +45,7 @@ type routeRow struct {
 	filed   []ticketdb.Ticket // open tickets that run created, if it finished
 	ended   []string          // what is notable about how it finished (see ending)
 
+	stuck   string // why mola serve can't run its flow now, or ""
 	refused string // why its flow won't run it again (see addRefused), or ""
 
 	stopping bool // the operator asked the run to stop
@@ -230,6 +231,10 @@ func openExisting(p *config.Project) (*store.Store, error) {
 // didn't record the flow. Approving it again would run finished work twice, so
 // that run is noted; one still in the queue won't start and isn't.
 func addDeliveries(ctx context.Context, st *store.Store, rows []routeRow) error {
+	polls, err := st.PollErrors(ctx)
+	if err != nil {
+		return err
+	}
 	for i, r := range rows {
 		if r.Decision.State != ticket.Routed && r.Decision.State != ticket.Unapproved {
 			continue
@@ -242,8 +247,16 @@ func addDeliveries(ctx context.Context, st *store.Store, rows []routeRow) error 
 			continue
 		}
 		rows[i].Delivery = d
+		if e, ok := polls[r.Decision.Flow]; ok && (d == nil || d.State == "queued") {
+			rows[i].stuck = cantRun(r.Decision.Flow, e)
+		}
 	}
 	return nil
+}
+
+// cantRun says why the running serve starts nothing for flow.
+func cantRun(flow string, e store.PollError) string {
+	return "mola serve can't run " + flow + ": " + oneLine(e.Error)
 }
 
 // destination is the ROUTE column: an arrow only for tickets that will move.
@@ -264,6 +277,9 @@ func (r routeRow) destination() string {
 func (r routeRow) why() string {
 	if r.state() == workSpent {
 		return r.refused
+	}
+	if r.stuck != "" && r.state() != workUnapproved {
+		return r.stuck
 	}
 	if d := r.Delivery; d != nil {
 		if d.RunID != "" {

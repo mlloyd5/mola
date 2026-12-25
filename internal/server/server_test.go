@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,70 @@ type offline struct{}
 func (offline) Interval() time.Duration { return time.Second }
 func (offline) Poll(context.Context, string) ([]event.Event, string, error) {
 	return nil, "", errors.New("offline")
+}
+
+// flaky fails while its error is set.
+type flaky struct {
+	offline
+	err atomic.Pointer[string]
+}
+
+func (f *flaky) Interval() time.Duration { return 5 * time.Millisecond }
+func (f *flaky) Poll(context.Context, string) ([]event.Event, string, error) {
+	if e := f.err.Load(); e != nil {
+		return nil, "", errors.New(*e)
+	}
+	return nil, "", nil
+}
+
+// Whoever watches the dashboard doesn't read serve's log, so what stops a flow
+// is recorded until the flow works again or serve ends.
+func TestServeRecordsPollErrors(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	log := slog.New(slog.DiscardHandler)
+	s := Server{Engine: &engine.Engine{Project: &config.Project{}, Store: st, Log: log}, Log: log}
+	p := &flaky{}
+	reaches := func(want string) {
+		t.Helper()
+		var got map[string]store.PollError
+		for range 1000 {
+			if got, err = st.PollErrors(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got["f"].Error == want {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("got %v, want %q", got, want)
+	}
+	why := "config changed since mola started"
+	// An earlier serve was killed.
+	if err := st.PollFailed(t.Context(), "f", "old", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() { defer close(ended); s.loop(ctx, &config.Flow{Name: "f"}, p) }()
+	reaches("")
+	p.err.Store(&why)
+	reaches(why)
+	p.err.Store(nil)
+	reaches("")
+	p.err.Store(&why)
+	reaches(why)
+	cancel()
+	<-ended
+	reaches("")
+	// One that was killed can't take its error back, so it doesn't last.
+	if err := st.PollFailed(t.Context(), "f", why, -time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	reaches("")
 }
 
 func TestRestartDrainsBeforePolling(t *testing.T) {
