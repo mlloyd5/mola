@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -131,7 +132,7 @@ func (e *Engine) Rollback(ctx context.Context, name, target string) error {
 	}
 	src := workspace.Source{Repo: x.Repo, Prefix: x.Prefix, Commit: x.Base, EvaluationFiles: st.Parallel.EvaluationFiles, Secrets: e.Store.Secrets}
 	if err = src.Verify(ctx, patch, st.Parallel.Verify, stepTimeout(st)); err != nil {
-		return err
+		return fmt.Errorf("%s stays as it is, because %s can't be verified: %w", name, cmp.Or(target, "its seed"), err)
 	}
 	if path != "" {
 		if _, err = workspace.ReadPatch(path, sha); err != nil {

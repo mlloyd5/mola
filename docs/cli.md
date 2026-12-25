@@ -467,7 +467,7 @@ accepted 20261225-092444-122290:1:1 for counter (score 2)
 mola rollback NAME <attempt-id or seed>
 ```
 
-Goes back to an attempt that was promoted before, or to the original commit with `seed`. The `verify` command must pass there too. Without output, it worked.
+Goes back to an attempt that was promoted before, or to the original commit with `seed`. The `verify` command must pass there too. If it doesn't, the error has its exit code and what it printed, and the baseline stays. Without output, it worked.
 
 ### mola cleanup
 

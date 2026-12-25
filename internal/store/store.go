@@ -120,6 +120,11 @@ CREATE TABLE IF NOT EXISTS steps (
 
 // Open opens (and creates) the database at path.
 func Open(path string) (*Store, error) {
+	s, err := open(path)
+	return s, openError(err)
+}
+
+func open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -160,7 +165,7 @@ func createTables(db *sql.DB) error {
 	for {
 		_, err := db.Exec(schema + candidateSchema + activitySchema + experimentSchema + inboxSchema + invocationSchema + budgetSchema + reviewSchema + attentionSchema + councilSchema)
 		if err != nil {
-			err = fmt.Errorf("migrate: %w", err)
+			err = fmt.Errorf("create tables: %w", err)
 		} else {
 			err = migrateArms(db)
 		}
@@ -169,6 +174,15 @@ func createTables(db *sql.DB) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// openError says what to do about a state directory that can't be written.
+func openError(err error) error {
+	var e *sqlite.Error
+	if errors.As(err, &e) && (e.Code()&0xff == sqlite3.SQLITE_CANTOPEN || e.Code()&0xff == sqlite3.SQLITE_READONLY) || errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("can't use mola.db: even reading needs write access to the state directory, which an agent's sandbox may block: %w", err)
+	}
+	return err
 }
 
 func busy(err error) bool {

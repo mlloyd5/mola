@@ -278,10 +278,10 @@ An attempt ID looks like `20261225-091858-fd4f73:1:1`: run, step and branch. You
 Mola runs `verify` on the target first. In this demo it wants a positive value, so the seed is refused:
 
 ```text
-mola: verify exited 1:
+mola: autonomous-counter stays as it is, because its seed can't be verified: verify exited 1 and printed nothing
 ```
 
-A rollback adds an entry to the history and deletes nothing. Attempts that were based on the baseline you left can't be promoted any more, even if you return to it. What a [pool](pools.md#rewards) has learned stays.
+If the command prints something, the message ends with that. A rollback adds an entry to the history and deletes nothing. Attempts that were based on the baseline you left can't be promoted any more, even if you return to it. What a [pool](pools.md#rewards) has learned stays.
 
 ## Hand over to another run
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mlloyd5/mola/internal/proc"
@@ -165,7 +166,10 @@ func (s Source) Replay(ctx context.Context, patch []byte, label, check string, t
 	}
 	if r.ExitCode != 0 {
 		// Redact each stream before truncation can leave part of a value.
-		msg := s.Secrets.Redact(r.Stderr) + s.Secrets.Redact(r.Stdout)
+		msg := strings.TrimSpace(s.Secrets.Redact(r.Stderr) + s.Secrets.Redact(r.Stdout))
+		if msg == "" {
+			return "", fmt.Errorf("%s exited %d and printed nothing", label, r.ExitCode)
+		}
 		return "", fmt.Errorf("%s exited %d: %.1000s", label, r.ExitCode, msg)
 	}
 	return r.Stdout, nil

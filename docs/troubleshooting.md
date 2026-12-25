@@ -447,7 +447,7 @@ Look at the files. If you don't need them, remove them yourself with `git worktr
 mola: can't use tickets.db: this process needs write access to the state directory, which an agent's sandbox may block: attempt to write a readonly database (1544)
 ```
 
-Even reading a ticket needs write access to `.mola/`. If an agent sees this, its sandbox blocks the directory: allow it there, or put what the agent needs in its prompt. If you see it, check who owns `.mola/` and its files. `can't use mola.db` in `mola memory` means the same. Other commands say `migrate: attempt to write a readonly database`.
+Even reading a ticket needs write access to `.mola/`. If an agent sees this, its sandbox blocks the directory: allow it there, or put what the agent needs in its prompt. If you see it, check who owns `.mola/` and its files. `can't use mola.db` means the same.
 
 ### `the ticket store is busy`
 

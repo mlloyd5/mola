@@ -829,7 +829,7 @@ After `y`, Mola applies the patch in a fresh clone and runs the flow's `verify` 
 
 The generation goes up, the winner becomes `accepted` and the other candidates from that round become `stale`.
 
-If it fails, the baseline doesn't change and the message line shows the reason, such as `verify exited 1:` followed by any output from the command.
+If it fails, the baseline doesn't change and the message line shows the reason, such as `verify exited 1:` and what the command printed.
 
 **Changes:** the accepted baseline in Mola's local database. Promoting doesn't merge, commit or push anything. Rollback is only available on the command line.
 
