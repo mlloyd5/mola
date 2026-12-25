@@ -126,7 +126,7 @@ An agent with `access` doesn't inherit other vendors' API keys from Mola. For `c
 | `claude-code` | yes | yes |
 | `echo` | accepted; it calls no model and changes nothing | yes |
 | `codex` | [only what its CLI has](vendors.md#codex): `access: read`, `edit` or `full`, `isolate` and `effort`. Not tested with the real CLI. | yes |
-| `antigravity` | [`access: read`](vendors.md#antigravity), which is required, and `isolate`, which refuses to start if the repository has hooks for it. Not tested with the real CLI. | yes |
+| `antigravity` | [`access: read`](vendors.md#antigravity), which is required, and `isolate`, which refuses to start if the repository has [a folder or file](vendors.md#antigravity) that could run hooks. Not tested with the real CLI. | yes |
 | `pi`, `opencode`, custom | refused | yes |
 
 For a harness that can't take them, use its own options in `args`. `limits.usd` is Claude Code's own estimate, checked after each reply, so a call can end somewhat above it. For limits on a whole run, see [Limits](../README.md#limits).

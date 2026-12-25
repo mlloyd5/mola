@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mlloyd5/mola/internal/proc"
@@ -96,32 +97,42 @@ func agyCheck(ctx context.Context, req Request) error {
 	return Antigravity{}.CheckDirs(ctx, req)
 }
 
-// agyFolders hold hooks and MCP servers. agy -p runs those without asking
-// whether the repository is trusted, and such a hook can approve writes.
-var agyFolders = []string{".agents", ".agent", "_agents", "_agent"}
+// agyConfig can name any other folder of the repository to load like .agents,
+// and set environment variables. The rest of .gemini is for Gemini CLI.
+var agyConfig = filepath.Join(".gemini", "config.json")
 
-// CheckDirs refuses an isolated agent whose workdir or attached repos have a
-// folder that agy would run code from: agy has no flag to ignore it.
+// agyLoads are the folders that hold hooks and MCP servers, and agyConfig.
+// agy -p runs those without asking whether the repository is trusted, and such
+// a hook can approve writes.
+var agyLoads = []string{".agents", ".agent", "_agents", "_agent", agyConfig}
+
+// CheckDirs refuses an isolated agent whose workdir or attached repos have
+// something that agy would run code from: agy has no flag to ignore it.
 func (Antigravity) CheckDirs(ctx context.Context, req Request) error {
 	if !req.Policy.Isolate {
 		return nil
 	}
 	for _, dir := range append([]string{req.Workdir}, req.Dirs...) {
-		found, err := agyFolder(ctx, dir)
+		found, err := agyLoaded(ctx, dir)
 		if err != nil {
 			return fmt.Errorf("Mola can't tell whether %s has hooks that agy would run: %w", dir, err)
 		}
 		if found != "" {
-			return fmt.Errorf("agy runs the hooks and MCP servers in %s without asking. Read what is in there, then remove it, or set isolate: false on the agent to accept it", found)
+			what := "runs the hooks and MCP servers in " + found + " without asking"
+			if strings.HasSuffix(found, agyConfig) {
+				what = "follows " + found + " without asking, which can set environment variables and name a folder with hooks and MCP servers"
+			}
+			return fmt.Errorf("agy %s. Read what is in there, then remove it, or set isolate: false on the agent to accept it", what)
 		}
 	}
 	return nil
 }
 
-// agyFolder looks from dir up to the top of its Git checkout, both along the
-// path as written and along the real one, since agy may see either. Outside
-// Git it stops before the home directory, whose folder is the user's own.
-func agyFolder(ctx context.Context, dir string) (string, error) {
+// agyLoaded looks for agyLoads from dir up to the top of its Git checkout,
+// both along the path as written and along the real one, since agy may see
+// either. Outside Git it stops before the home directory, where they are the
+// user's own.
+func agyLoaded(ctx context.Context, dir string) (string, error) {
 	written, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
@@ -140,13 +151,13 @@ func agyFolder(ctx context.Context, dir string) (string, error) {
 			if d != start && d != root && sameDir(d, home) {
 				break
 			}
-			for _, name := range agyFolders {
+			for _, name := range agyLoads {
 				// The disk decides whether .AGENTS is the same name. A link counts
 				// too, wherever it leads.
 				path := filepath.Join(d, name)
 				if _, err := os.Lstat(path); err == nil {
 					return path, nil
-				} else if !errors.Is(err, os.ErrNotExist) {
+				} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) { // .gemini can be a file
 					return "", err
 				}
 			}
@@ -355,7 +366,7 @@ func (Antigravity) Gaps(p Policy, _ []string) []string {
 	out := []string{"other users of this machine can see the prompt in the process list, because agy only takes it as an argument",
 		"your own agy settings load, with their hooks and MCP servers, which run outside its sandbox"}
 	if !p.Isolate {
-		out = append(out, "agy runs the repository's own hooks and MCP servers (.agents and similar folders) without asking, and such a hook can approve writes")
+		out = append(out, "agy runs the repository's own hooks and MCP servers (from .agents and similar folders, or one that .gemini/config.json names) without asking, and such a hook can approve writes")
 	}
 	return out
 }

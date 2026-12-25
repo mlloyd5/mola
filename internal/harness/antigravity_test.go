@@ -218,9 +218,17 @@ func TestAgyRefusesFoldersWithHooks(t *testing.T) {
 		}
 		return dir
 	}
+	// config writes the file that names another folder for agy to load.
+	config := func(path ...string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(mkdir(append(path, ".gemini")...), "config.json"), []byte(`{"personal_customization_dir":"tools/x"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	mkdir(home, ".agents")
+	config(home)
 
 	for _, c := range []struct {
 		name  string
@@ -259,6 +267,35 @@ func TestAgyRefusesFoldersWithHooks(t *testing.T) {
 		}, ".agents"},
 		{"attached repo", func() (string, []string) { d := repo(); mkdir(d, ".agents"); return repo(), []string{mkdir(d, "lib")} }, ".agents"},
 		{"outside Git", func() (string, []string) { d := t.TempDir(); mkdir(d, ".agents"); return mkdir(d, "a"), nil }, ".agents"},
+		{"config at the top", func() (string, []string) { d := repo(); config(d); return mkdir(d, "a", "b"), nil }, ".gemini/config.json"},
+		{"config in between", func() (string, []string) { d := repo(); config(d, "a"); return mkdir(d, "a", "b"), nil }, "a/.gemini/config.json"},
+		{"config in an attached repo", func() (string, []string) { d := repo(); config(d); return repo(), []string{mkdir(d, "lib")} }, ".gemini/config.json"},
+		{"config is a link to nothing", func() (string, []string) {
+			d := repo()
+			link("/no/such", mkdir(d, ".gemini"), "config.json")
+			return d, nil
+		}, ".gemini/config.json"},
+		{"config through a linked folder", func() (string, []string) {
+			d, other := repo(), t.TempDir()
+			config(other)
+			link(filepath.Join(other, ".gemini"), d, ".gemini")
+			return d, nil
+		}, ".gemini/config.json"},
+		// Gemini CLI's own settings, which agy doesn't read.
+		{"other files in .gemini", func() (string, []string) {
+			d := repo()
+			if err := os.WriteFile(filepath.Join(mkdir(d, ".gemini"), "settings.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return d, nil
+		}, ""},
+		{".gemini is a file", func() (string, []string) {
+			d := repo()
+			if err := os.WriteFile(filepath.Join(d, ".gemini"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return d, nil
+		}, ""},
 		{"the user's own", func() (string, []string) { return mkdir(home, "notes"), nil }, ""},
 		{"the home directory itself", func() (string, []string) { return home, nil }, ".agents"},
 	} {
@@ -274,7 +311,7 @@ func TestAgyRefusesFoldersWithHooks(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || notStarted == nil || r.Outcome != Failed || !strings.Contains(err.Error(), c.found+" without asking") || !strings.Contains(err.Error(), "isolate: false") {
+			if err == nil || notStarted == nil || r.Outcome != Failed || !strings.Contains(err.Error(), "/"+c.found+" without asking") || !strings.Contains(err.Error(), "isolate: false") {
 				t.Fatalf("%+v %v", r, err)
 			}
 			req.Policy.Isolate = false
@@ -289,6 +326,14 @@ func TestAgyRefusesFoldersWithHooks(t *testing.T) {
 		mkdir(d, ".AGENTS")
 		_, err := os.Stat(filepath.Join(d, ".agents"))
 		ignoresCase := err == nil
+		err = (Antigravity{}).CheckDirs(t.Context(), Request{Workdir: d, Policy: Policy{Isolate: true}})
+		if (err != nil) != ignoresCase {
+			t.Fatalf("the disk ignores case: %v, but got %v", ignoresCase, err)
+		}
+		d = repo()
+		if err := os.WriteFile(filepath.Join(mkdir(d, ".Gemini"), "Config.json"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		err = (Antigravity{}).CheckDirs(t.Context(), Request{Workdir: d, Policy: Policy{Isolate: true}})
 		if (err != nil) != ignoresCase {
 			t.Fatalf("the disk ignores case: %v, but got %v", ignoresCase, err)
@@ -342,7 +387,7 @@ func TestAgyLimits(t *testing.T) {
 	if got := strings.Join((Antigravity{}).Gaps(read, nil), "\n"); !strings.Contains(got, "process list") || strings.Contains(got, "can approve writes") {
 		t.Error(got)
 	}
-	if got := strings.Join((Antigravity{}).Gaps(Policy{Access: AccessRead}, nil), "\n"); !strings.Contains(got, "can approve writes") {
+	if got := strings.Join((Antigravity{}).Gaps(Policy{Access: AccessRead}, nil), "\n"); !strings.Contains(got, ".gemini/config.json names) without asking, and such a hook can approve writes") {
 		t.Error(got)
 	}
 }
