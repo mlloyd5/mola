@@ -485,7 +485,8 @@ func (s *state) addRepository(ctx context.Context, repo *checkout) error {
 	if err != nil {
 		return err
 	}
-	s.control.set(filepath.Join(now.common, "config"), config.sum+now.hooks) // which config can name
+	s.control.set(filepath.Join(now.common, "config"), config.sum)
+	s.control.setItem(item{repo.root, hooksPath}, now.hooks) // which an include can change
 	s.settings = append(s.settings, config.files...)
 	for _, path := range append(config.files, filepath.Join(now.gitDir, "commondir"), filepath.Join(now.common, "commondir")) {
 		if err := s.control.add(path); err != nil {
@@ -553,7 +554,7 @@ func (s scope) read(ctx context.Context, out *tree) error {
 }
 
 func (p plan) show(i item) string {
-	if strings.HasPrefix(i.name, "refs/") || i.name == "HEAD" {
+	if strings.HasPrefix(i.name, "refs/") || i.name == "HEAD" || i.name == hooksPath {
 		if i.root == p.home {
 			return i.name
 		}
@@ -580,6 +581,9 @@ type checkout struct {
 func (c *checkout) info() []string {
 	return []string{filepath.Join(c.common, "info", "exclude"), filepath.Join(c.common, "info", "attributes")}
 }
+
+// hooksPath is what a report calls the directory of the hooks.
+const hooksPath = "core.hooksPath"
 
 // lfsConfig is a tracked file that can tell Git LFS which server to ask.
 func (c *checkout) lfsConfig() string { return filepath.Join(c.root, ".lfsconfig") }
@@ -717,7 +721,7 @@ func (c *checkout) holds(path string) bool {
 func recorded(entry string) bool {
 	key, _, _ := strings.Cut(entry, "\n")
 	return strings.HasPrefix(key, "branch.") || strings.HasPrefix(key, "worktrunk.") ||
-		key == "lfs.repositoryformatversion" || strings.HasPrefix(key, "lfs.") && strings.HasSuffix(key, ".access")
+		key == "lfs.repositoryformatversion" || strings.HasPrefix(key, "lfs.") && (strings.HasSuffix(key, ".access") || strings.HasSuffix(key, ".locksverify"))
 }
 
 // includes returns the file that an entry of the config file from includes, if

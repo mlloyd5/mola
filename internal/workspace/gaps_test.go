@@ -293,9 +293,16 @@ func TestConfigThatIsNotAChange(t *testing.T) {
 			run(t, dir, "commit", "-qm", "inc")
 			run(t, dir, "config", "includeIf.onbranch:feature/**.path", "../feat.inc")
 		}, func(dir string) { run(t, dir, "switch", "-qc", "feature/x") }, ""},
+		{"hooks of another branch", func(dir string) {
+			write(t, dir, "feat.inc", "[core]\n\thooksPath = .githooks\n")
+			run(t, dir, "add", "feat.inc")
+			run(t, dir, "commit", "-qm", "inc")
+			run(t, dir, "config", "includeIf.onbranch:feature/**.path", "../feat.inc")
+		}, func(dir string) { run(t, dir, "switch", "-qc", "feature/x") }, "control core.hooksPath"},
 		{"what Git LFS notes", nil, func(dir string) {
 			run(t, dir, "config", "lfs.repositoryformatversion", "0")
 			run(t, dir, "config", "lfs.https://localhost/x.access", "basic")
+			run(t, dir, "config", "lfs.https://localhost/x.locksverify", "false")
 		}, ""},
 		{"LFS server", nil, func(dir string) { write(t, dir, ".lfsconfig", "[lfs]\n\turl = http://localhost:1\n") }, "control .lfsconfig"},
 	})

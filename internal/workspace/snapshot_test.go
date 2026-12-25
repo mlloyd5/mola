@@ -119,7 +119,7 @@ func TestSnapshotOfControlAndProtectedFiles(t *testing.T) {
 		{"ignored agent settings", func(dir string) { write(t, dir, ".claude/settings.local.json", "{}") }, "control .claude/settings.local.json"},
 		{"MCP servers", func(dir string) { write(t, dir, ".mcp.json", "{}") }, "control .mcp.json"},
 		{"Git hook", func(dir string) { write(t, dir, ".git/hooks/pre-commit", "x") }, "control .git/hooks/pre-commit"},
-		{"Git config", func(dir string) { run(t, dir, "config", "core.hooksPath", "/tmp/x") }, "control .git/config"},
+		{"Git config", func(dir string) { run(t, dir, "config", "core.hooksPath", "/tmp/x") }, "control .git/config, control core.hooksPath"},
 		{"test", func(dir string) { write(t, dir, "deep/er/x_test.go", "no\n") }, "protected deep/er/x_test.go"},
 		{"new test", func(dir string) { write(t, dir, "new/y_test.go", "no\n") }, "protected new/y_test.go"},
 		{"ignored file", func(dir string) { write(t, dir, ".env", "K=2\n") }, "protected .env"},
