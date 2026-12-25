@@ -18,6 +18,14 @@ var (
 	// bash -euo pipefail.
 	codeOption  = regexp.MustCompile(`^-[a-z]*c$`)
 	valueOption = regexp.MustCompile(`^-[a-z]*o$`)
+
+	// What a command writes, or only looks at: the word after an option, its
+	// last argument, or all of them. A script of the project can have one of
+	// these names too, and mean something else.
+	outputOption = regexp.MustCompile(`^(-o|--?out(put|file|-file)?)$`)
+	writesLast   = regexp.MustCompile(`^((/usr)?/bin/)?(cp|mv|ln|install)$`)
+	runsNoArg    = regexp.MustCompile(`^((/usr)?/bin/)?(tee|touch|rm|chmod|strip|test|\[)$`)
+	number       = regexp.MustCompile(`^[0-9]+$`)
 )
 
 // word is a word of a shell command, without its quotes.
@@ -36,7 +44,7 @@ const (
 )
 
 // shellWords splits a command into words, roughly as sh does. It is there to
-// find scripts, so it leaves out what > writes to, and looks into
+// find scripts, so it leaves out files that the command writes, and looks into
 // quotes that hold a command of their own. Text in quotes can hold a # that
 // starts no comment, so the caller says whether there are any.
 func shellWords(run string, comments bool) []word {
@@ -48,7 +56,10 @@ func shellWords(run string, comments bool) []word {
 		started bool // "" is a word too
 		inShell bool // the interpreter is a shell, so its code is a command
 		target  bool // the next word is where > writes to
+		output  bool // the next word is where an option like -o writes to
 		next    = wordCommand
+		command string // the program that the arguments are for
+		last    = -1   // its last argument, in out
 	)
 	end := func() {
 		if !started {
@@ -61,8 +72,8 @@ func shellWords(run string, comments bool) []word {
 		if code := next == wordCode && inShell; code || strings.Contains(w.text, "$(") || strings.Contains(w.text, "`") {
 			inside = shellWords(w.text, code)
 		}
-		if target {
-			target = false
+		if target || output {
+			target, output = false, false
 			out = append(out, inside...)
 			return
 		}
@@ -76,7 +87,7 @@ func shellWords(run string, comments bool) []word {
 			default:
 				// Without a slash the shell looks in $PATH.
 				w.runs = strings.Contains(w.text, "/")
-				next = wordArg
+				next, command = wordArg, w.text
 			}
 		case wordScript:
 			switch {
@@ -93,8 +104,23 @@ func shellWords(run string, comments bool) []word {
 			next = wordArg
 		case wordValue:
 			next = wordScript
+		case wordArg:
+			if runsNoArg.MatchString(command) {
+				out = append(out, inside...)
+				return
+			}
+			// xargs -o takes no file, and a script can follow it.
+			output = outputOption.MatchString(w.text) && filepath.Base(command) != "xargs"
+			last = len(out)
 		}
 		out = append(append(out, w), inside...)
+	}
+	endCommand := func() {
+		end()
+		if last >= 0 && writesLast.MatchString(command) {
+			out = slices.Delete(out, last, last+1)
+		}
+		next, command, last, output = wordCommand, "", -1, false
 	}
 	for i := 0; i < len(run); i++ {
 		c := run[i]
@@ -117,18 +143,21 @@ func shellWords(run string, comments bool) []word {
 		case c == ' ' || c == '\t' || c == '<':
 			end()
 		case c == '>':
+			if number.MatchString(text.String()) { // 2>
+				text.Reset()
+				started = false
+			}
 			end()
 			target = true
 		case c == '&' && target: // >&2
 		case strings.IndexByte(";|&()\n`", c) >= 0:
-			end()
-			next = wordCommand
+			endCommand()
 		default:
 			text.WriteByte(c)
 			started = true
 		}
 	}
-	end()
+	endCommand()
 	if quote != 0 {
 		// sh would not run this, so the quote is no quote: an apostrophe in a
 		// here-document, say. It must not hide the scripts that come after it.
@@ -139,8 +168,8 @@ func shellWords(run string, comments bool) []word {
 
 // scriptsIn lists the project's own scripts that a hook's command runs,
 // relative to the project directory. Files that it only reads or writes are
-// left out: an agent may be there to change them. For a program that Mola
-// doesn't know, as in xargs x.sh, an executable argument counts as a script.
+// left out: an agent may be there to change them. An executable argument counts
+// as a script, as in xargs x.sh, unless the command is known not to run it.
 func (p *Project) scriptsIn(run string) []string {
 	var out []string
 	add := func(path string) {

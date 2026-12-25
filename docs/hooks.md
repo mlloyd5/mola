@@ -130,7 +130,7 @@ The scripts are those in the project directory that a `run` names in one of thes
 - a relative path as the first word: `./scripts/check.sh`
 - a path that starts with `$MOLA_PROJECT/`, `$HOME/` or `~/`, or an absolute one, if it is a command (`make && "$MOLA_PROJECT/scripts/check.sh"`), if an interpreter runs it (`sh "$MOLA_PROJECT/scripts/check.sh"`), or if it is an executable file that the command gets as an argument (`xargs "$MOLA_PROJECT/scripts/check.sh"`)
 
-A file that the command only reads or writes, as in `grep -q done "$MOLA_PROJECT/notes.md"`, may change.
+A file that the command only reads or writes, as in `grep -q done "$MOLA_PROJECT/notes.md"`, may change. So may an executable that a command writes, if Mola can tell: after `>`, `-o`, `--output` or `--out`, and as the last argument of `cp`, `mv`, `ln` or `install`. Arguments of `tee`, `touch`, `rm`, `chmod`, `strip` and `test` don't count either. If a hook builds a program in the project directory another way, or a hook also runs it from there, the next hook finds it changed and stops the run. Build it in the workdir or a temporary directory instead.
 
 A script that is named another way **isn't compared**, and neither is one outside the project directory. Examples are a variable of your own and `cd "$MOLA_PROJECT"` before a relative path.
 

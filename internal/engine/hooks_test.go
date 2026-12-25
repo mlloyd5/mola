@@ -359,6 +359,31 @@ func TestAgentCannotReplaceANamedCheck(t *testing.T) {
 	}
 }
 
+// One hook may build what is there from an earlier build, for the next to look at.
+func TestHookMayRebuildAnExecutable(t *testing.T) {
+	const flow = `steps:
+  x:
+    agent: a
+    prompt: hi
+    after:
+      - {name: build, run: './build.sh -o "$MOLA_PROJECT/bin/app"'}
+      - {name: there, run: 'test -x "$MOLA_PROJECT/bin/app"'}
+`
+	e, _ := scripted(t, "cat", "", flow)
+	dir := e.Project.Dir
+	must(t, os.Mkdir(filepath.Join(dir, "bin"), 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "bin/app"), []byte("old\n"), 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "build.sh"), []byte("#!/bin/sh\necho new >\"$2\"\n"), 0o755))
+	p, err := config.Load(dir)
+	must(t, err)
+	e.Project = p
+	r, _ := runFlow(t, e, p.Flows["f"], nil)
+	wantSucceeded(t, r)
+	if got := read(t, dir, "bin/app"); got != "new\n" {
+		t.Error(got)
+	}
+}
+
 func TestRefusedStartKeepsTheEvent(t *testing.T) {
 	ctx := t.Context()
 	e, fl := scripted(t, "cat", "", "steps:\n  x: {agent: a, prompt: hi, after: [{name: h, run: 'true'}]}\n")
