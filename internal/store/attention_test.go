@@ -52,7 +52,7 @@ func TestFailures(t *testing.T) {
 	check(s.Dismiss(ctx, DismissRun, "dismissed"))
 	ids := func(since time.Time) []string {
 		t.Helper()
-		runs, err := s.Failures(ctx, since, 10)
+		runs, err := s.Failures(ctx, since, 10, nil)
 		check(err)
 		var out []string
 		for _, r := range runs {
@@ -62,6 +62,11 @@ func TestFailures(t *testing.T) {
 	}
 	if got, want := ids(base), []string{"other-flow", "other-ticket", "limit", "plain"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+	// Skipped runs don't use up the limit.
+	runs, err := s.Failures(ctx, base, 2, func(r Run) bool { return r.Flow == "g" })
+	if check(err); len(runs) != 2 || runs[0].ID != "other-ticket" || runs[1].ID != "limit" {
+		t.Fatal("with g skipped:", runs)
 	}
 	if got := ids(time.Now()); len(got) != 0 {
 		t.Fatal("old failures listed", got)

@@ -29,8 +29,9 @@ const reconciled = "interrupted; reconciled by operator"
 // Failures lists runs since the given time that ended badly and still need a
 // look, newest first. It leaves out runs that were dismissed or reconciled,
 // those waiting in the inbox, and those followed by a running or successful
-// run for the same event, the same ticket or the next scheduled time.
-func (s *Store) Failures(ctx context.Context, since time.Time, limit int) ([]Run, error) {
+// run for the same event, the same ticket or the next scheduled time. Runs
+// that skip accepts, if it isn't nil, are left out too and don't use up limit.
+func (s *Store) Failures(ctx context.Context, since time.Time, limit int, skip func(Run) bool) ([]Run, error) {
 	// Saved events can be redaction markers, so check before reading the
 	// ticket from them.
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.flow,r.event_id,r.event,r.status,r.error,r.cost_usd,r.steps,r.started_at,r.finished_at
@@ -40,18 +41,20 @@ func (s *Store) Failures(ctx context.Context, since time.Time, limit int) ([]Run
  AND NOT EXISTS(SELECT 1 FROM runs n WHERE n.flow=r.flow AND n.started_at>r.started_at AND n.status IN ('running','succeeded')
   AND (n.event_id=r.event_id OR (n.event_id LIKE 'cron:%' AND r.event_id LIKE 'cron:%')
    OR CASE WHEN json_valid(n.event) THEN json_extract(n.event,'$.issue') END=CASE WHEN json_valid(r.event) THEN json_extract(r.event,'$.issue') END))
- ORDER BY r.started_at DESC LIMIT ?`, since.UTC().Format(ts), reconciled, limit)
+ ORDER BY r.started_at DESC`, since.UTC().Format(ts), reconciled)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Run
-	for rows.Next() {
+	for len(out) < limit && rows.Next() {
 		r, err := scanRun(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, *r)
+		if skip == nil || !skip(*r) {
+			out = append(out, *r)
+		}
 	}
 	return out, rows.Err()
 }
