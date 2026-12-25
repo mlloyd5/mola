@@ -50,6 +50,17 @@ func sendsTo(p *config.Project, a config.Agent) string {
 	return "unknown vendor; it depends on how the command is set up"
 }
 
+// costLine is empty if the CLI reports the cost itself.
+func costLine(p *config.Project, a config.Agent) string {
+	switch {
+	case p.Price(a) != nil:
+		return "estimated from its tokens and prices in mola.yaml"
+	case p.Unpriced(a):
+		return "unknown, so max_cost_usd counts it as $0"
+	}
+	return ""
+}
+
 // agentLines describes one agent, a label and its value per line.
 func agentLines(p *config.Project, name string) []string {
 	a := p.Agents[name]
@@ -74,6 +85,9 @@ func agentLines(p *config.Project, name string) []string {
 		lines = append(lines, label("memory", a.Memory))
 	}
 	lines = append(lines, label("sends to", sendsTo(p, a)))
+	if cost := costLine(p, a); cost != "" {
+		lines = append(lines, label("cost", cost))
+	}
 	h, err := p.Harness(a.Harness)
 	limiter, _ := h.(harness.Limiter)
 	if err == nil && limiter != nil {
@@ -163,7 +177,7 @@ func quoteArgs(args []string) string {
 // warnLimits tells mola validate's reader where a limit covers less than it
 // seems to, or can be broken by something other than the agent.
 func warnLimits(ctx context.Context, p *config.Project) error {
-	warnings := p.SharedWorkdirWarnings()
+	warnings := append(p.SharedWorkdirWarnings(), p.UnpricedWarnings()...)
 	for _, u := range p.Uses() {
 		a := p.Agents[u.Agent]
 		if !a.Checked() || u.Dir == "" || u.Worktree {

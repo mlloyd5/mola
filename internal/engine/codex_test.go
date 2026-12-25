@@ -1,12 +1,14 @@
 package engine
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/store"
 )
 
 // codexProject is a Git project whose codex saves its prompt and arguments in
@@ -36,6 +38,26 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tok
 	gitT(t, dir, "add", ".")
 	gitT(t, dir, "commit", "-qm", "init")
 	return e, fl
+}
+
+func TestPricedCallsCountTowardsLimits(t *testing.T) {
+	const flow = "limits: {max_cost_usd: 10}\nsteps:\n  x: {agent: a, prompt: hi, next: y}\n  y: {agent: a, prompt: again}\n"
+	e, fl := codexProject(t, "prices: {gpt-x: {in: 2, out: 9}}\n", "timeout: 1m", "", flow)
+	r, _ := runFlow(t, e, fl, nil)
+	c := onlyCall(t, e, r.ID)
+	if !c.Known || !c.Estimated || math.Abs(c.Cost-11) > 1e-9 || c.SessionID != "t1" {
+		t.Fatalf("%+v", c)
+	}
+	if r.Status != store.StatusLimit || math.Abs(r.CostUSD-11) > 1e-9 {
+		t.Fatalf("%s $%f %s", r.Status, r.CostUSD, r.Error)
+	}
+	// Without a price it is as before: unknown, and $0 for max_cost_usd.
+	e, fl = codexProject(t, "", "timeout: 1m", "", "limits: {max_cost_usd: 10}\n"+oneCall)
+	r, _ = runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	if c := onlyCall(t, e, r.ID); c.Known || c.Estimated || c.Cost != 0 || c.Input != 1000000 {
+		t.Fatalf("%+v", c)
+	}
 }
 
 func TestCodexReaderIsCheckedAndGuidedOnce(t *testing.T) {

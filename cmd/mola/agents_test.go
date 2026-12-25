@@ -25,12 +25,16 @@ func agentProject(t *testing.T, yaml string) *config.Project {
 func TestAgentsCommand(t *testing.T) {
 	p := agentProject(t, `
 vendors: [anthropic, openai]
+prices: {gpt-x: {in: 1, out: 2}}
+harnesses: {mine: {command: [cat]}}
 agents:
   reviewer: {harness: claude-code, model: m1, access: read, limits: {turns: 30, usd: 2}, timeout: 45m, effort: high, protect: ["**/*_test.go"], env_pass: [OPENAI_API_KEY]}
   owner: {harness: claude-code, access: full, args: [--permission-mode, bypassPermissions, --token=hunter2secret], env: {API_TOKEN: hunter2secret}}
   opened: {harness: claude-code, access: edit, commands: [go test *], args: ['--settings={}', --mcp-config, x.json, --settings, y.json]}
-  plain: {harness: codex}
+  plain: {harness: codex, model: gpt-y}
   coder: {harness: codex, model: gpt-x, access: edit, args: [-c, mcp_servers.x.url=y]}
+  own: {harness: mine}
+  dry: {harness: echo}
   both: {pool: [reviewer, plain]}
 `)
 	var out strings.Builder
@@ -47,10 +51,14 @@ agents:
 		"(set by you, not checked)\n",
 		"not enforced  Mola passes no permission flags",
 		"not enforced  --settings, --mcp-config in args can allow more than access and commands do, or run hooks\n",
-		"plain\n  runs          codex, the CLI's default model\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n  sends to      openai\n",
+		"plain\n  runs          codex, gpt-y\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n  sends to      openai\n  cost          unknown, so max_cost_usd counts it as $0\n",
 		"CLI gets      --ephemeral --sandbox workspace-write -c 'approval_policy=\"never\"' -c 'web_search=\"disabled\"'\n",
+		"cost          estimated from its tokens and prices in mola.yaml\n",
 		"not enforced  -c mcp_servers.x.url in args can allow more than access does, or run hooks\n",
 		"not enforced  the sandbox keeps .git read-only, so this agent can't commit\n",
+		"sends to      unknown vendor; it depends on how the command is set up\n  cost          unknown",
+		"sends to      nobody; it calls no model\n",
+		"sends to      anthropic\n",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())

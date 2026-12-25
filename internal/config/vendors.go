@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -11,6 +12,15 @@ import (
 
 // defaultVendors may receive code and prompts if mola.yaml doesn't say.
 var defaultVendors = []string{"anthropic"}
+
+// Price is what a model costs, in USD per million tokens. Only the first two
+// are required: a provider without a rate for its cache charges the input's.
+type Price struct {
+	In         *float64 `yaml:"in"`
+	Out        *float64 `yaml:"out"`
+	CacheRead  *float64 `yaml:"cache_read"`
+	CacheWrite *float64 `yaml:"cache_write"`
+}
 
 // Vendor returns the company that the agent's CLI sends code and prompts to,
 // or "" if Mola can't tell. A custom command can have a built-in one's name.
@@ -60,4 +70,79 @@ func (p *Project) checkVendors() error {
 		fix = "To allow that, change vendors in mola.yaml to"
 	}
 	return fmt.Errorf("%s, which this project doesn't allow. %s:\n\nvendors: [%s]\n", strings.Join(refused, "; "), fix, strings.Join(want, ", "))
+}
+
+func (p *Project) checkPrices() error {
+	for _, model := range slices.Sorted(maps.Keys(p.Prices)) {
+		price := p.Prices[model]
+		if price.In == nil || price.Out == nil {
+			return fmt.Errorf("prices: %s needs in and out, in USD per million tokens", model)
+		}
+		for _, v := range []*float64{price.In, price.Out, price.CacheRead, price.CacheWrite} {
+			if v != nil && (!(*v >= 0) || math.IsInf(*v, 0)) {
+				return fmt.Errorf("prices: %s must have finite prices that aren't negative", model)
+			}
+		}
+	}
+	if len(p.Prices) == 0 {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(p.Agents)) {
+		if a := p.Agents[name]; a.Model == "" && p.CostSource(a) == harness.CostPriced {
+			return fmt.Errorf("agent %s: set model, because %s doesn't report which one it used and prices are looked up by model", name, a.Harness)
+		}
+	}
+	return nil
+}
+
+// CostSource says how Mola learns what the agent's calls cost.
+func (p *Project) CostSource(a Agent) string {
+	if p.Custom(a) {
+		return harness.CostUnknown
+	}
+	return harness.CostSource(a.Harness)
+}
+
+// Price returns the price for the agent's calls, or nil if its CLI reports the
+// cost itself or there is no price for its model.
+func (p *Project) Price(a Agent) *harness.Price {
+	price, ok := p.Prices[a.Model]
+	if !ok || p.CostSource(a) != harness.CostPriced {
+		return nil
+	}
+	or := func(v *float64) float64 {
+		if v == nil {
+			return *price.In
+		}
+		return *v
+	}
+	return &harness.Price{In: *price.In, Out: *price.Out, CacheRead: or(price.CacheRead), CacheWrite: or(price.CacheWrite)}
+}
+
+// Unpriced reports whether nobody will know what the agent's calls cost.
+func (p *Project) Unpriced(a Agent) bool {
+	return p.CostSource(a) != harness.CostReported && p.Price(a) == nil
+}
+
+// UnpricedWarnings lists agents whose calls slip past a flow's max_cost_usd.
+func (p *Project) UnpricedWarnings() []string {
+	var out []string
+	for _, u := range p.Uses() {
+		a := p.Agents[u.Agent]
+		if p.Flows[u.Flow].Limits.MaxCostUSD <= 0 || !p.Unpriced(a) {
+			continue
+		}
+		fix := "use timeout, max_steps or max_duration to limit it"
+		if p.CostSource(a) == harness.CostPriced {
+			fix = "set its model and add that to prices in mola.yaml"
+			if a.Model != "" {
+				fix = fmt.Sprintf("add %q to prices in mola.yaml", a.Model)
+			}
+		}
+		w := fmt.Sprintf("%s: max_cost_usd counts calls by %s as $0, because %s doesn't report what they cost; %s", u.Flow, u.Agent, a.Harness, fix)
+		if !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
