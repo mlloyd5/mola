@@ -401,6 +401,26 @@ func councilRuns(p *config.Project) func(context.Context, string) (bool, error) 
 	}
 }
 
+// triageFailed is the error of a sweep that judged some tickets and not others.
+// Its last line sums up the sweep, because that is all the dashboard shows of a
+// worker that stops at once.
+func triageFailed(judged int, err error) error {
+	errs := []error{err}
+	if all, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = all.Unwrap()
+	}
+	left := ""
+	if out := (*server.Outage)(nil); errors.As(err, &out) {
+		left = fmt.Sprintf(", %d not tried", out.Left)
+		errs = errs[:len(errs)-1] // it comes last
+	}
+	first := strings.ReplaceAll(errs[0].Error(), "\n", "; ")
+	if len(errs) == 1 {
+		return fmt.Errorf("judged %s; %s", countTickets(judged), first)
+	}
+	return fmt.Errorf("%w\njudged %s; no verdict on %d%s. First: %s", err, countTickets(judged), len(errs), left, first)
+}
+
 // cmdTriage runs the council now instead of waiting for mola serve.
 func cmdTriage(ctx context.Context, srv *server.Server, args []string, w io.Writer) error {
 	fs := newFlags("triage")
@@ -423,7 +443,10 @@ func cmdTriage(ctx context.Context, srv *server.Server, args []string, w io.Writ
 	defer src.Close()
 	if fs.NArg() == 0 {
 		n, err := srv.Triage(ctx, src, store.CouncilNow)
-		fmt.Fprintf(w, "judged %s\n", countTickets(n))
+		if err != nil {
+			return triageFailed(n, err)
+		}
+		_, err = fmt.Fprintf(w, "judged %s\n", countTickets(n))
 		return err
 	}
 	t, err := src.Show(ctx, fs.Arg(0))
