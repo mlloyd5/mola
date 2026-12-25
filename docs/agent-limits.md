@@ -82,7 +82,13 @@ If something changed that shouldn't have, the call ends as `violation`, its step
 
 ### Directories outside Git
 
-An attached repo can be a plain directory. If the agent may only read it, Mola compares the type, mode, size, times and link target of everything in it, not the content. Reading or opening a file is not a change, but writing it again with the same content is. Nothing in there is ignored, except `.DS_Store`, Mola's state directory, `.claude/worktrees/` and what the agent may write. Links are not followed.
+An attached repo can be a plain directory. If the agent may only read it, Mola compares this, but no content:
+
+- of a file: permissions, size, the time of the last modification and the time that the system last changed its record of the file (ctime)
+- of a link: where it leads
+- of a directory: permissions, and which files and directories are in it
+
+Reading or opening a file is not a change, but writing it again with the same content is. The ctime isn't compared if the file got or lost a hard link, or if macOS noted that someone opened it, since both change it too. So a changed file goes unnoticed if it also has its old size, its modification time is set back, and one of these two happened. Nothing in there is ignored, except `.DS_Store`, Mola's state directory, `.claude/worktrees/` and what the agent may write. Links are not followed.
 
 Git repositories inside the directory are compared like attached ones, also other worktrees of your project's repository. Files that they ignore don't count. If you attach a directory that contains your project, your own edits in it count as well.
 
@@ -131,14 +137,14 @@ Two files can still leave LFS pointers in a new worktree instead of the real fil
 
 Husky keeps its hooks in `.husky/_`, which Git ignores and every install writes again. A new worktree doesn't have them yet. A new hook there is fine if the same file was in the project's checkout, or in the main checkout of the repository, before the call. So install the dependencies there once before you let an agent do it. A hook that differs, or one that was there before and changed, ends the call as `violation`.
 
+Git LFS adds its own hooks where they are missing as soon as an agent's Git reads or adds an LFS file, and sometimes for a plain `git status`. These are `post-checkout`, `post-commit`, `post-merge` and `pre-push`. A new one is fine if its text is exactly what Git LFS writes. Mola knows the text of version 3.8.1 and three that earlier versions wrote. If your version writes another one, run `git lfs install --local` before the flow, or in a [`before` hook](hooks.md) of the step if the directory for hooks isn't in new worktrees.
+
 ### Changes by something else
 
 Mola can't see who changed a file, which is why the message says "by the agent or by something else". These also end a call as `violation`:
 
 - You edit or commit in the same checkout while the agent works there. With `edit` in a worktree, that includes the project's own checkout.
 - With `none` or `read` outside a worktree that Mola created, someone makes a branch or tag anywhere in the repository, including in another worktree.
-Git LFS adds its own hooks where they are missing as soon as an agent's Git reads or adds an LFS file, and sometimes for a plain `git status`. These are `post-checkout`, `post-commit`, `post-merge` and `pre-push`. A new one is fine if its text is exactly what Git LFS writes. Mola knows the text of version 3.8.1 and three that earlier versions wrote. If your version writes another one, run `git lfs install --local` before the flow, or in a [`before` hook](hooks.md) of the step if the directory for hooks isn't in new worktrees.
-
 - Another flow changes the same checkout. `mola validate` warns about flows with a trigger where that can happen.
 - With `protect`, an install replaces ignored files that match and were already there.
 
