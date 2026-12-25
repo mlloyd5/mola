@@ -1,13 +1,17 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/plan"
+	"github.com/mlloyd5/mola/internal/store"
 )
 
 // onPlans is the Plans screen of a project with one plan, x, over real tickets
@@ -271,4 +275,115 @@ func TestStartingAPlanNeedsTheTextThatWasRead(t *testing.T) {
 	if c.ask("n"); c.m.confirm == nil {
 		t.Fatal(c.text())
 	}
+}
+
+// What stands between the operator and a finished plan is said as it is.
+func TestClosingAPlanWhoseFileDiffers(t *testing.T) {
+	b, c := onPlans(t)
+	b.ok("plan", "apply", "x", "-yes")
+	ids := b.ids("x")
+	x := func(want string) {
+		t.Helper()
+		c.refresh()
+		c.m.selectRow(1)
+		c.m.message = ""
+		if c.press("x"); c.m.confirm != nil || !strings.Contains(c.m.message, want) {
+			t.Errorf("x said %q, want %q", c.m.message, want)
+		}
+	}
+	b.write("plans/x.md", threeTasks+"\n")
+	x("tasks are open")
+	b.ok("ticket", "close", ids["a"])
+	b.ok("ticket", "close", ids["b"])
+	b.ok("ticket", "close", ids["c"])
+	x("apply it first")
+	b.write("plans/x.md", strings.Replace(threeTasks, "[a, b]", "[zz]", 1))
+	x("has errors")
+	c.check(os.Remove(filepath.Join(b.dir, "plans/x.md")))
+	c.refresh()
+	contains(t, c.text(), "file gone", "x closes the plan")
+	c.decide("x")
+	if got := show(t, b.dir, ids[""]); got.Status != "closed" {
+		t.Error("the epic is", got.Status)
+	}
+}
+
+// Whatever keeps the file from being applied, a start says that it uses the
+// tickets.
+func TestStartSaysWhenTheFileDiffers(t *testing.T) {
+	b, c := onPlans(t)
+	b.ok("plan", "apply", "x", "-yes")
+	ask := func(want string) {
+		t.Helper()
+		c.refresh()
+		c.m.selectRow(1)
+		c.ask("n")
+		contains(t, c.text(), want+"; this starts the tickets as they are.")
+		c.press("esc")
+	}
+	b.write("plans/x.md", threeTasks+"\n")
+	ask("The file changed since it was applied")
+	b.write("plans/x.md", strings.Replace(threeTasks, "[a, b]", "[zz]", 1))
+	ask("The file has errors now")
+	c.check(os.Remove(filepath.Join(b.dir, "plans/x.md")))
+	ask("The file is gone")
+}
+
+// The plan's row says that finished tasks wait for the operator, and what all
+// of its runs took and cost, also once they are closed.
+func TestPlanSaysWhatWaitsAndWhatItCost(t *testing.T) {
+	b, c := onPlans(t)
+	b.ok("plan", "apply", "x", "-yes")
+	b.ok("plan", "start", "x", "-yes")
+	ids := b.ids("x")
+	db := c.m.eng.Store
+	run, err := db.TicketRuns(t.Context(), []string{ids["a"], ids["b"]})
+	c.check(err)
+	start := run[ids["a"]][0].StartedAt
+	for i, id := range []string{ids["a"], ids["b"], ids["a"]} {
+		fin := start.Add(time.Duration(i+1) * time.Hour)
+		r := &store.Run{ID: fmt.Sprint("later-", i), Flow: "build", Event: `{"issue":"` + id + `"}`, Status: store.StatusRunning, StartedAt: fin.Add(-10 * time.Minute)}
+		c.check(db.CreateRun(t.Context(), r))
+		r.Status, r.CostUSD, r.FinishedAt = store.StatusSucceeded, 1.25, &fin
+		c.check(db.FinishRun(t.Context(), r))
+	}
+	c.refresh()
+	c.m.selectRow(1)
+	contains(t, c.text(), "2 wait for you below: enter reads one, then a or c accepts its work", "$3.7500")
+	if text := strings.Join(c.m.textOf(c.m.rows()[1]), "\n"); !strings.Contains(text, "5 runs · $3.7500 · 30m") {
+		t.Error(text)
+	}
+
+	c.choose(ids["a"])
+	c.decide("c")
+	c.refresh()
+	c.choose(ids["a"])
+	row := c.m.rows()[c.m.pos]
+	if row.word != "closed" || row.run != "later-2" || !strings.Contains(row.tail, "10m0s") || !strings.Contains(row.tail, "$1.2500") {
+		t.Fatalf("%+v", row)
+	}
+	c.press("enter")
+	contains(t, c.text(), "closed · "+ids["a"], "Description")
+	c.press("esc")
+	c.press("t")
+	if c.m.run != "later-2" {
+		t.Error("t opened", c.m.run)
+	}
+	c.press("esc")
+
+	c.closeAll(b, ids["b"], ids["c"])
+	contains(t, c.text(), "x  done", "$3.7500")
+	c.choose("x  done")
+	c.decide("x")
+	c.refresh()
+	contains(t, c.text(), "x  closed", "$3.7500")
+}
+
+// closeAll closes tickets from outside the dashboard.
+func (c *console) closeAll(b *bench, ids ...string) {
+	c.t.Helper()
+	for _, id := range ids {
+		b.ok("ticket", "close", id)
+	}
+	c.refresh()
 }

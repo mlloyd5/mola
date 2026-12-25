@@ -120,7 +120,7 @@ func (m dashboard) pane(width, height int) []string {
 
 // rest names the key that shows all of the selected row's text.
 func (m dashboard) rest() string {
-	if r := m.rows()[m.pos]; r.text == nil && (r.run != "" && m.run == "" || r.tab != 0) {
+	if r := m.rows()[m.pos]; !r.readable() && (r.run != "" && m.run == "" || r.tab != 0) {
 		return "enter opens it"
 	}
 	return "enter reads the rest"

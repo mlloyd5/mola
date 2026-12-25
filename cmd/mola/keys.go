@@ -187,10 +187,13 @@ func rowKeys(r entry) string {
 	return keys + " enter " + opens(r) + "  "
 }
 
+// readable rows have a text of their own, which enter opens before a timeline.
+func (r entry) readable() bool { return r.text != nil || r.about != nil }
+
 // opens says what enter does on r.
 func opens(r entry) string {
 	switch {
-	case r.text != nil:
+	case r.readable():
 		return "read"
 	case r.tab != 0:
 		return "open"
@@ -230,7 +233,7 @@ func (m dashboard) help() []string {
 			line("d", "patch: read what it changes")
 		}
 		line("enter", map[string]string{"read": "read it", "open": "open that screen", "timeline": "its steps, calls and hooks"}[opens(r)])
-		if r.text != nil && r.run != "" {
+		if r.readable() && r.run != "" && m.run == "" {
 			line("t", "the timeline of its run")
 		}
 		if len(r.cannot) > 0 {

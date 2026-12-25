@@ -307,7 +307,8 @@ type planned struct {
 	blocked  map[string]string // task key to what it waits for
 	checks   map[string]string // task key to its check and how that ended
 	work     map[string]routeRow
-	err      error // why the rest could not be read
+	runs     map[string][]store.Run // by ticket, also closed ones; only read for the dashboard
+	err      error                  // why the rest could not be read
 }
 
 // loader reads and checks the file of a plan, as plan.Load does.

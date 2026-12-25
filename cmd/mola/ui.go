@@ -586,7 +586,7 @@ func (m dashboard) update(msg tea.Msg) (dashboard, tea.Cmd) {
 				m.tab, m.filter = row.tab, ""
 				m.unmark()
 				cmd = m.show()
-			case key == "enter" && (row.text != nil || row.run == "" || m.run != ""):
+			case key == "enter" && (row.readable() || row.run == "" || m.run != ""):
 				m.lost = false // this row was chosen
 				m.title, m.offset, m.open = cmp.Or(row.title, "it"), 0, &row
 				m.text = m.wrap(m.textOf(row), m.width)

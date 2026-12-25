@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -262,10 +263,11 @@ func (s *site) readWork(ctx context.Context, eng *engine.Engine) siteWork {
 		}
 	}
 	work := byTicket(rows)
+	runs, ranErr := planRuns(ctx, eng.Store, w.plans)
 	for _, pd := range w.plans {
-		pd.work = work
+		pd.work, pd.runs = work, runs
 		if pd.err == nil {
-			pd.err = err
+			pd.err = cmp.Or(err, ranErr)
 		}
 		for key, m := range pd.tickets.Tasks {
 			if r, open := work[m.ID]; open && pd.err == nil {

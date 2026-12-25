@@ -9,11 +9,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/plan"
+	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
 )
@@ -44,7 +47,7 @@ func (pd *planned) standing() string {
 		return planGone
 	case pd.file.Hash != pd.tickets.Hash:
 		return planChanged
-	case !slices.ContainsFunc(pd.order(), func(k string) bool { return pd.state(k) != "closed" }):
+	case !pd.open():
 		return planDone
 	}
 	return planApplied
@@ -138,6 +141,10 @@ func (s *snapshot) plan(p *site, eng *engine.Engine, pd *planned, width int) []s
 	}
 	e.detail = pd.advice()
 	e.about = planText(pd, st, e.detail, scan.Redact)
+	if d, cost, known, n := pd.spent(s.at); n > 0 {
+		e.tail = spent(clock(d), cost, known)
+		e.about = slices.Insert(e.about, 4, fmt.Sprintf("%s · %s · %s in all", plural(n, "run"), dollars(cost, known), clock(d)))
+	}
 	planActions(&e, p, eng, pd, st)
 	s.rows = append(s.rows, e)
 	heading := len(s.rows) - 1
@@ -167,6 +174,9 @@ func (pd *planned) advice() string {
 	case planNew:
 		return "a shows the tickets that " + path + " would become"
 	case planGone:
+		if !pd.open() {
+			return path + " is gone, and every task is closed: x closes the plan"
+		}
 		return path + " is gone; its tickets stay"
 	case planChanged:
 		return path + " changed since it was applied: a shows how"
@@ -175,10 +185,40 @@ func (pd *planned) advice() string {
 	case planClosed:
 		return "Closed"
 	}
-	if n := len(pd.ready()); n > 0 {
-		return fmt.Sprintf("%d can start: n shows what would run", n)
+	n := map[string]int{}
+	for _, key := range pd.order() {
+		n[pd.state(key)]++
 	}
-	return "Nothing can start now; its tasks say what they wait for"
+	var next []string
+	if cut := n[workCut]; cut > 0 {
+		next = append(next, fmt.Sprintf("%d interrupted below: r releases it, m marks its run failed", cut))
+	}
+	if ended := n[workReview] + n[workFailed]; ended == 1 {
+		next = append(next, "1 waits for you below: enter reads it, then a or c accepts its work")
+	} else if ended > 1 {
+		next = append(next, fmt.Sprintf("%d wait for you below: enter reads one, then a or c accepts its work", ended))
+	}
+	if ready := len(pd.ready()); ready > 0 {
+		next = append(next, fmt.Sprintf("%d can start: n shows what would run", ready))
+	}
+	return cmp.Or(strings.Join(next, " · "), "Nothing can start now; its tasks say what they wait for")
+}
+
+// open reports whether any of the plan's tasks isn't closed.
+func (pd *planned) open() bool {
+	return slices.ContainsFunc(pd.order(), func(k string) bool { return pd.state(k) != "closed" })
+}
+
+// spent sums up every run of the plan's tickets, also those that failed or came
+// before the last.
+func (pd *planned) spent(at time.Time) (d time.Duration, cost float64, known bool, n int) {
+	known = true
+	for _, m := range pd.tickets.Tasks {
+		for _, r := range pd.runs[m.ID] {
+			d, cost, known, n = d+took(&r, at), cost+r.CostUSD, known && r.CostKnown, n+1
+		}
+	}
+	return d, cost, known, n
 }
 
 // ready are the tasks that can start.
@@ -236,8 +276,8 @@ func planActions(e *entry, p *site, eng *engine.Engine, pd *planned, st string) 
 	case len(rows) > 0 && st != planClosed:
 		a := startPicks(picksOf(p, eng, rows), pd.left())
 		a.about = "the " + countTickets(len(rows)) + " that can start, after showing what would run"
-		if st == planChanged {
-			a.list = append([]string{"", "The file changed since it was applied; this starts the tickets as they are."}, a.list...)
+		if note := map[string]string{planChanged: "The file changed since it was applied", planErrors: "The file has errors now", planGone: "The file is gone"}[st]; note != "" {
+			a.list = append([]string{"", note + "; this starts the tickets as they are."}, a.list...)
 		}
 		e.actions = append(e.actions, a)
 	default:
@@ -248,10 +288,16 @@ func planActions(e *entry, p *site, eng *engine.Engine, pd *planned, st string) 
 	} else {
 		no("e", "edit", "its file is gone")
 	}
-	if st == planDone {
-		e.actions = append(e.actions, closePlan(p, eng, pd.tickets.Epic.Common()))
-	} else if pd.tickets.Epic != nil && st != planClosed {
+	switch {
+	case pd.tickets.Epic == nil || st == planClosed:
+	case pd.open():
 		no("x", "close", "some of its tasks are open")
+	case st == planChanged:
+		no("x", "close", "its file changed since it was applied; apply it first")
+	case st == planErrors:
+		no("x", "close", "its file has errors; correct it and apply it first")
+	default:
+		e.actions = append(e.actions, closePlan(p, eng, pd.tickets.Epic.Common()))
 	}
 }
 
@@ -343,6 +389,10 @@ func (s *snapshot) task(p *site, eng *engine.Engine, pd *planned, key string, wi
 		row.title, row.detail = m.ID, "Closed"
 		row.about = append([]string{m.Title, "", "closed · " + m.ID, "", "Description"}, strings.Split(eng.Store.Secrets.Redact(m.Description), "\n")...)
 		row.cannot = []noKey{{"n", "start", "it is closed"}}
+		if last := pd.last(eng.Project, m.ID); last != nil {
+			row.run, row.more, row.head = last.ID, runEvidence(eng, last.ID), 3
+			row.tail = spent(clock(took(last, s.at)), last.CostUSD, last.CostKnown)
+		}
 		return row.key
 	}
 	row.detail = eng.Store.Secrets.Redact(r.reason())
@@ -358,6 +408,16 @@ func (s *snapshot) task(p *site, eng *engine.Engine, pd *planned, key string, wi
 		row.head++
 	}
 	return row.key
+}
+
+// last is the latest run that worked on a ticket, not one that only judged it.
+func (pd *planned) last(p *config.Project, id string) *store.Run {
+	for _, r := range slices.Backward(pd.runs[id]) {
+		if c := p.Tickets.Council; c == nil || r.Flow != c.Flow {
+			return &r
+		}
+	}
+	return nil
 }
 
 // applyPlan shows what applying the plan changes and, after a yes, does what
