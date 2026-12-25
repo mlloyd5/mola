@@ -247,6 +247,10 @@ func (s *Store) StartRun(ctx context.Context, r *Run, token string) error {
 	if err != nil {
 		return err
 	}
+	// This version indexes the run's text as it is saved.
+	if _, err = tx.ExecContext(ctx, "DELETE FROM search_backlog WHERE run_id=?", r.ID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -317,6 +321,9 @@ func (s *Store) AddStep(ctx context.Context, st *StepRecord, candidates ...Candi
 		return err
 	}
 	if err := s.insertCandidates(ctx, tx, st, candidates); err != nil {
+		return err
+	}
+	if _, err := s.indexSteps(ctx, tx, st.RunID, st.Seq); err != nil {
 		return err
 	}
 	return tx.Commit()

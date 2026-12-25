@@ -17,6 +17,7 @@ import (
 // reward_ranges, measurements, baseline_history or attempt_generation.
 var migrations = []string{
 	callLogMigration,
+	searchMigration,
 }
 
 // migrate applies the steps db lacks, all or none. Another process may be

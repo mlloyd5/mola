@@ -110,6 +110,9 @@ func (s *Store) StartInvocation(ctx context.Context, i Invocation) error {
 		if err = s.savePrompt(ctx, tx, i.PromptHash, i.Prompt); err != nil {
 			return err
 		}
+		if _, err = s.indexPrompt(ctx, tx, i.RunID, i.PromptHash); err != nil {
+			return err
+		}
 	}
 	b, err := readBudget(ctx, tx, i.RunID)
 	if err != nil {
@@ -147,6 +150,9 @@ func (s *Store) EndInvocation(ctx context.Context, i Invocation) error {
 		if _, err = tx.ExecContext(ctx, "UPDATE arm_pulls SET cost_usd=? WHERE id=? AND run_id=?", i.Cost, i.PullID, i.RunID); err != nil {
 			return err
 		}
+	}
+	if _, err = s.indexCalls(ctx, tx, i.RunID, i.Seq, i.Branch); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
