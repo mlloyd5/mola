@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,9 +36,9 @@ func New(t config.Trigger, projectDir string, defaultEvery time.Duration) (Polle
 	case "manual", config.TriggerCouncil: // the council runs from the triage loop
 		return nil, nil
 	case "cron":
-		sched, err := cron.ParseStandard(t.Schedule)
+		sched, err := schedule(t.Schedule)
 		if err != nil {
-			return nil, fmt.Errorf("cron schedule %q: %w", t.Schedule, err)
+			return nil, err
 		}
 		return &Cron{Schedule: sched, Backfill: t.Backfill, Now: time.Now}, nil
 	case "script":
@@ -50,6 +51,46 @@ func New(t config.Trigger, projectDir string, defaultEvery time.Duration) (Polle
 		return &GitHubPR{Repos: t.Repos, State: state, Backfill: t.Backfill, Every: every, Dir: projectDir}, nil
 	}
 	return nil, fmt.Errorf("unknown trigger type %q", t.Type)
+}
+
+func schedule(s string) (cron.Schedule, error) {
+	// The parser panics on a time zone alone.
+	if strings.HasPrefix(s, "TZ=") || strings.HasPrefix(s, "CRON_TZ=") {
+		if !strings.Contains(s, " ") {
+			return nil, fmt.Errorf("cron schedule %q: no fields after the time zone", s)
+		}
+	}
+	sched, err := cron.ParseStandard(s)
+	if err != nil {
+		return nil, fmt.Errorf("cron schedule %q: %w", s, err)
+	}
+	return sched, nil
+}
+
+// Check finds what would keep a trigger from ever starting its flow, without
+// asking GitHub or running a script. Only mola validate refuses that: someone
+// may start the flow by hand.
+func Check(t config.Trigger) error {
+	switch t.Type {
+	case "cron":
+		sched, err := schedule(t.Schedule)
+		if err != nil {
+			return err
+		}
+		if sched.Next(time.Now()).IsZero() {
+			return fmt.Errorf("cron schedule %q: there is no such day", t.Schedule)
+		}
+	case "github_pr":
+		if prStates[t.State] == "" {
+			return fmt.Errorf("github_pr state must be open, closed, merged or all, not %q", t.State)
+		}
+		for _, repo := range t.Repos {
+			if !repoName.MatchString(repo) {
+				return fmt.Errorf("github_pr repos: %q must have the form owner/name", repo)
+			}
+		}
+	}
+	return nil
 }
 
 // Cron fires once per scheduled time. Missed times collapse into one event.
@@ -74,7 +115,7 @@ func (c *Cron) Poll(_ context.Context, cursor string) ([]event.Event, string, er
 		return nil, "", fmt.Errorf("bad cron cursor %q: %w", cursor, err)
 	}
 	var due time.Time
-	for n := c.Schedule.Next(last); !n.After(now); n = c.Schedule.Next(n) {
+	for n := c.Schedule.Next(last); !n.IsZero() && !n.After(now); n = c.Schedule.Next(n) {
 		due = n
 	}
 	if due.IsZero() {
@@ -176,6 +217,11 @@ const prQuery = `query($owner:String!,$name:String!,$after:String){
  pageInfo{hasNextPage endCursor}
  }}}`
 
+// prStates are the values of state, with what GitHub calls them.
+var prStates = map[string]string{"": "OPEN", "open": "OPEN", "merged": "MERGED", "closed": "CLOSED,MERGED", "all": "OPEN,CLOSED,MERGED"}
+
+var repoName = regexp.MustCompile(`^[^/\s]+/[^/\s]+$`)
+
 type prPage struct {
 	Nodes    []map[string]any
 	PageInfo struct {
@@ -186,7 +232,7 @@ type prPage struct {
 
 func (g *GitHubPR) page(ctx context.Context, repo, after string) (*prPage, error) {
 	owner, name, ok := strings.Cut(repo, "/")
-	states := map[string]string{"": "OPEN", "open": "OPEN", "merged": "MERGED", "closed": "CLOSED,MERGED", "all": "OPEN,CLOSED,MERGED"}[g.State]
+	states := prStates[g.State]
 	if !ok || owner == "" || name == "" || states == "" {
 		return nil, fmt.Errorf("invalid repository or state")
 	}

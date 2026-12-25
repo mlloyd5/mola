@@ -66,6 +66,7 @@ func TestDocsProblemsAreFound(t *testing.T) {
 		{"new type in the code", "internal/config/log.go", "type Log struct {", "type Other struct {\n\tLevel string `yaml:\"level\"`\n}\n\ntype Log struct {", "internal/config: the type Other isn't in configDocs"},
 		{"unknown key in an example", "docs/index.md", "    model: ", "    modell: ", "docs/index.md: the project with mola.yaml and flows/change.yaml doesn't load"},
 		{"example that needs another file", "README.md", "agent: builder", "agent: painter", "README.md: the project with mola.yaml and flows/change.yaml doesn't load"},
+		{"template with a mistake", "docs/flow-reference.md", "{{ len .Steps.draft.Output }}", "{{ len .Steps.first.Output }}", "docs/flow-reference.md: mola validate finds a mistake in the project with flows/slogan.yaml and mola.yaml"},
 		{"mark without a block", "README.md", "<!-- file: mola.yaml -->", "<!-- file: mola.yaml -->\n\ntext", "README.md: no block of code after the mark of mola.yaml"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -555,8 +556,11 @@ func (d *docs) projects(t *testing.T) {
 			if len(files) == 0 {
 				return
 			}
-			if _, err := config.Load(dir); err != nil {
+			p, err := config.Load(dir)
+			if err != nil {
 				d.problem(name, "the project with %s doesn't load: %v", strings.Join(files, " and "), err)
+			} else if warnings, err := checkFlows(p); err != nil || len(warnings) > 0 {
+				d.problem(name, "mola validate finds a mistake in the project with %s: %q %v", strings.Join(files, " and "), warnings, err)
 			}
 			files = nil
 		}

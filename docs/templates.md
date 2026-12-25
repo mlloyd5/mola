@@ -190,10 +190,11 @@ A finding has `.ID`, `.Severity`, `.Title`, `.File`, `.LineStart`, `.LineEnd`, `
 | The same inside `quote` | Gives `'<nil>'` |
 | A field of a missing field, as in `{{ .Event.nope.name }}` | The step fails |
 | A step that hasn't run, as in `{{ .Steps.later.Output }}` | The step fails |
-| A repository that `mola.yaml` doesn't name | The step fails |
-| A field that Mola doesn't have, as in `{{ .Evnt }}` | The step fails |
+| A repository that `mola.yaml` doesn't name | `mola validate` refuses it. The step fails |
+| A step that the flow doesn't have | `mola validate` warns. The step fails |
+| A field that Mola doesn't have, as in `{{ .Evnt }}` | `mola validate` warns. The step fails |
 
-`mola validate` finds none of these. Use `default` for a field that can be missing, and try each path of a flow once with the `echo` harness.
+`mola validate` can't know the others before a run. It does refuse a template with a mistake in its syntax. Use `default` for a field that can be missing, and try each path of a flow once with the `echo` harness.
 
 ## Event fields
 

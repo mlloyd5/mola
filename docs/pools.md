@@ -58,7 +58,7 @@ Your counts will differ, because the pool tries members at random to some degree
 |---|---|---|
 | `pool` | | The members: names of other agents. A pool can't be in a pool |
 | `strategy` | `thompson` | How to pick, see below |
-| `epsilon` | 0 | For `epsilon`: how often to pick at random, from 0 to 1. Other strategies ignore it |
+| `epsilon` | 0 | For `epsilon`: how often to pick at random, from 0 to 1. Other strategies ignore it, and `mola validate` says so |
 | `sticky` | `true` | One member for the whole run. `false` picks again on each visit of a step |
 | `reward` | `run` | What counts as success, see [Rewards](#rewards) |
 | `reward_objective` | | For `reward: score`: the score step to use |
@@ -73,7 +73,7 @@ Model, limits, `access`, `env`, `timeout` and everything else belong to the memb
 |---|---|
 | `thompson` | At random, in proportion to how likely each member is to be the best. It explores less as it gets surer. A good default |
 | `ucb` | The highest mean plus a bonus for members with few results |
-| `epsilon` | The highest mean, except for a share of `epsilon` at random. With `epsilon` left at 0 it never explores after `min_pulls` |
+| `epsilon` | The highest mean, except for a share of `epsilon` at random. Without `epsilon` it never explores after `min_pulls`, and `mola validate` warns |
 | `round_robin` | The member with the fewest results. It learns nothing, and is good for an even comparison |
 
 A pool doesn't retry. If the member it picked fails, the step fails.
@@ -111,7 +111,7 @@ The reward is a number, normally from 0 to 1. Not every one makes sense everywhe
 | `verified` | The winner's measured score, scaled, once it is promoted | no | with `measure_seed: true` | no |
 | `improvement` | How much the winner's measured score beats the baseline, divided by the width of `reward_range`, once it is promoted | no | with `measure_seed: true` | no |
 
-- **`score` in a prompt step** takes the best score of the flow's score step. If more than one score step ran, name one in `reward_objective`. If the step didn't run, or the choice isn't clear, the run doesn't count. `validate` doesn't check that `reward_objective` names a step that exists.
+- **`score` in a prompt step** takes the best score of the flow's score step. If more than one score step ran, name one in `reward_objective`. If the step didn't run, or the choice isn't clear, the run doesn't count. `mola validate` warns if `reward_objective` names no score step.
 - **`score` in a branch** takes the branch's own score, whether it won or not. A failed branch gets 0.
 - **`promoted`, `verified` and `improvement`** pay 0 to losers at once. The winner's result stays open until you promote it, and doesn't count before that. If you never do, it never counts.
 
@@ -126,7 +126,7 @@ The reward is a number, normally from 0 to 1. Not every one makes sense everywhe
     cost_weight: 2          # $0.10 costs 0.2 of the reward
 ```
 
-The reward goes down by `cost_weight` times what the member's calls cost, and can become negative. **If the cost of a call isn't known, the result doesn't count at all.** Custom commands never report a cost, and Codex and Antigravity need [`prices`](vendors.md#prices). Leave `cost_weight` out for pools with such members.
+The reward goes down by `cost_weight` times what the member's calls cost, and can become negative. **If the cost of a call isn't known, the result doesn't count at all.** Custom commands never report a cost, and Codex and Antigravity need [`prices`](vendors.md#prices). Leave `cost_weight` out for pools with such members. `mola validate` warns about them.
 
 ### One result for each run
 

@@ -123,7 +123,7 @@ level=ERROR msg="poll failed" flow=tick err="config changed since mola started; 
 | `flow reached fail` | An edge led to `fail`, as the flow says | See which step chose it |
 | `bad character U+002D '-'` | A step ID with a dash can't be used as `.Steps.my-step` | Write `index .Steps "my-step"` |
 | `workdir: the template ... gave an empty path` | The step's or agent's `workdir` came out empty, so there is nowhere to work. `.WinnerWorkdir` is empty after `select: all` or a missed `quorum` | Send that case to another step with `else`, or use a field that is always there |
-| `unknown repo "lib"` | `.Repos.lib` isn't under `repos` in `mola.yaml`. `validate` doesn't notice this | Add the repository |
+| `unknown repo "lib"` | `.Repos.lib` isn't under `repos` in `mola.yaml`. `mola validate` finds this too | Add the repository |
 | `the directory ... doesn't exist` | The `workdir` of the step or its agent isn't there. A relative one starts at the project | Correct it, or create the directory in an earlier step |
 | `claude: exec: "claude": executable file not found in $PATH` | The CLI isn't installed, or not on the `PATH` that Mola was started with | Run `mola doctor` |
 | `timed out` | The step took longer than its `timeout`, 30 minutes unless you set one | Look at what the step left behind, then set a longer `timeout` |
@@ -253,7 +253,7 @@ A run ends as `limit` when it reaches a limit. The error says which one:
 | `objective limit: policy differs from prior runs` | You changed the objective's limits. See [below](#at-limit) |
 | `objective limit: ... unpriced calls 1 (max 1.0000)` | `max_objective_cost_usd` stops as soon as the cost of one call isn't known |
 
-**A flow with retries needs more steps than it has.** Each attempt that an `after` hook refuses is a step and a visit. Three steps, of which one has `retries: 1`, need `max_steps: 4`.
+**A flow with retries needs more steps than it has.** Each attempt that an `after` hook refuses is a step and a visit. Three steps, of which one has `retries: 1`, need `max_steps: 4`. `mola validate` warns if even the shortest way through the flow has no room for them.
 
 The cost is known only after a call, so a run can spend more than `max_cost_usd`. A command of your own reports no cost, and counts as $0 there. With `max_objective_cost_usd` such a call blocks all further runs for the same work, so use `max_objective_runs` for these agents. See [Cost and telemetry](cost.md).
 

@@ -200,7 +200,7 @@ Prints the agent calls of a run as JSON: agent, model, outcome, time, tokens and
 mola validate [-v]
 ```
 
-Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it doesn't find](flow-reference.md#what-validate-doesnt-find).
+Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it finds](flow-reference.md#what-validate-finds), and what it can't.
 
 ```text
 ok: 6 agents, 1 flows

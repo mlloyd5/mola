@@ -331,4 +331,4 @@ Each condition is one value or a list, and all of them must hold. An epic never 
 | `ticket flows need limits.objective_fields: [issue]` | Add it, with `max_objective_runs` |
 | `route 1 accepts any ticket, so the routes after it can never match` | Move `match: {}` to the end |
 
-`mola validate` finds mistakes in the structure. It doesn't check that a model or a repository exists, or that a template works. Try a new flow with the `echo` harness first.
+`mola validate` finds mistakes in the structure. It doesn't check that a model or a repository exists, and finds [only some mistakes in templates](flow-reference.md#what-validate-finds). Try a new flow with the `echo` harness first.

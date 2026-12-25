@@ -8,7 +8,7 @@ nav_order: 3
 
 A flow is a YAML file in `flows/`. Its name is the file's name without `.yaml` or `.yml`. This page lists every key; [Flows and steps](flows.md) explains how to use them.
 
-**Sections:** [the flow](#the-flow) · [trigger](#trigger) · [limits](#limits) · [keys of every step](#keys-of-every-step) · [prompt](#prompt-steps) · [shell](#shell-steps) · [gate](#gate-steps) · [score](#score-steps) · [parallel](#parallel-steps) · [experiments](#keys-for-experiments) · [before and after](#before-and-after) · [what validate doesn't find](#what-validate-doesnt-find)
+**Sections:** [the flow](#the-flow) · [trigger](#trigger) · [limits](#limits) · [keys of every step](#keys-of-every-step) · [prompt](#prompt-steps) · [shell](#shell-steps) · [gate](#gate-steps) · [score](#score-steps) · [parallel](#parallel-steps) · [experiments](#keys-for-experiments) · [before and after](#before-and-after) · [what validate finds](#what-validate-finds)
 
 <!-- {% raw %} -->
 
@@ -163,7 +163,7 @@ Where a step can go:
 | score | no | required | required | optional | optional |
 | parallel | optional | no | only with `quorum` | no | no |
 
-Each target is the ID of a step, `done` (the run succeeds) or `fail` (the run fails). **Most keys that don't belong to the step's kind are ignored without a message**, for example `next` on a gate or `goal` on a shell step. `mola validate` refuses `before`, `after`, `skip_hooks`, `repos`, `review_input` and `output: review` where they can't work, `else` on a parallel step without a `quorum`, and a step of two kinds, such as one with `shell` and `prompt`.
+Each target is the ID of a step, `done` (the run succeeds) or `fail` (the run fails). **A key that doesn't belong to the step's kind has no effect**, for example `next` on a gate or `goal` on a shell step, and `mola validate` warns about it. It refuses `before`, `after`, `skip_hooks`, `repos`, `review_input` and `output: review` where they can't work, `else` on a parallel step without a `quorum`, and a step of two kinds, such as one with `shell` and `prompt`.
 
 ## Prompt steps
 
@@ -293,15 +293,29 @@ Exit code 0 accepts, 1 refuses, and anything else means that the hook is broken.
 
 <!-- {% endraw %} -->
 
-## What validate doesn't find
+## What validate finds
 
-`mola validate` finds unknown keys, missing ones, targets and agents that don't exist, and negative limits. These mistakes show only later:
+Every command refuses a project with unknown keys, missing ones, targets and agents that don't exist, or negative limits. `mola validate` also refuses what can never work, although your other flows still would:
+
+- A `schedule` that isn't valid, or that names a day that never comes
+- A wrong `state` or repository name for `github_pr`
+- A template with a mistake in its syntax, also in a `prompt_file`
+- A repository in a template, such as `.Repos.lib`, that `mola.yaml` doesn't name
+
+It warns about what is probably a mistake:
+
+- A key that belongs to another kind of step, such as `goal` on a shell step
+- A template with a field that Mola doesn't have, such as `.Evnt`, or with a step that the flow doesn't have
+- A `max_steps` that is too low for the retries of the hooks, even on the shortest way through the flow
+- A script that a `script` trigger runs and that doesn't exist
+- [Pool settings](pools.md#settings) that have no effect or keep the pool from learning
+
+These mistakes show only in a run:
 
 | Mistake | When you notice |
 |---|---|
-| A template with a mistake in its syntax, or with a field that Mola doesn't have, such as `.Evnt` | The step fails |
-| A `schedule` that isn't valid | `mola poll` and `mola serve` print an error |
-| A wrong `state` or repository name for `github_pr` | `mola poll` and `mola serve` print an error |
-| Most keys that belong to another kind of step, such as `goal` on a shell step | Never. They have no effect |
+| A field that the event, `vars` or a step's JSON doesn't have | The template prints `<no value>`, or the step fails. See [missing values](templates.md#missing-values) |
+| A step that hasn't run yet when a template asks for it | The step fails |
+| A mistake in a shell command | The step fails |
 
 So run a new flow once by hand, with `echo` in place of its agents, before you let `mola serve` start it.

@@ -44,7 +44,7 @@ mola: run limit: max_cost_usd 1.00 exceeded (spent 1.2000) after step build
 
 What to know:
 
-- **`max_steps` counts every visit.** A loop of two steps uses two for each round, and each retry by an [`after` hook](hooks.md#retries) is one more. Leave room for them, or the run stops before its last step.
+- **`max_steps` counts every visit.** A loop of two steps uses two for each round, and each retry by an [`after` hook](hooks.md#retries) is one more. Leave room for them, or the run stops before its last step. `mola validate` warns if there is none even on the shortest way.
 - **`max_cost_usd` is soft.** Mola looks at it between steps, so the last step can go over. The run above had a limit of $1 and calls of $0.40. A parallel step can go over by all of its branches: four of them ended at $1.60.
 - **A call of unknown cost counts as $0.** That is every custom command, and Codex and Antigravity without a [price](vendors.md#prices). `mola validate` warns about flows where that happens. Use `max_steps`, `max_duration` and `timeout` there.
 - What your scripts spend, for example with `curl` or another CLI, isn't seen at all.

@@ -220,6 +220,10 @@ func run(args []string) (result error) {
 				return err
 			}
 		}
+		doubts, err := checkFlows(proj)
+		if err != nil {
+			return err
+		}
 		warnings, err := proj.SecretWarnings()
 		if err != nil {
 			return err
@@ -233,7 +237,7 @@ func run(args []string) (result error) {
 		if err := warnLimits(context.Background(), proj); err != nil {
 			return err
 		}
-		for _, w := range append(proj.HookWarnings(), proj.ReviewWarnings()...) {
+		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings()) {
 			fmt.Fprintln(os.Stderr, "warning: "+displayName(w))
 		}
 		if *verbose {

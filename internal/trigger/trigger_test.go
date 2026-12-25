@@ -2,10 +2,13 @@ package trigger
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/robfig/cron/v3"
+
+	"github.com/mlloyd5/mola/internal/config"
 )
 
 func TestCronFiresOncePerSchedule(t *testing.T) {
@@ -46,5 +49,42 @@ func TestScriptTrigger(t *testing.T) {
 	}
 	if len(evs) != 2 || evs[0].ID != "a" || evs[1].ID[:7] != "sha256:" || cur != "c-0" {
 		t.Fatalf("evs=%+v cur=%q", evs, cur)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	for _, c := range []struct {
+		trigger config.Trigger
+		want    string // "" if it is fine
+	}{
+		{config.Trigger{Type: "manual"}, ""},
+		{config.Trigger{Type: "ticket"}, ""},
+		{config.Trigger{Type: "cron", Schedule: "0 3 * * *"}, ""},
+		{config.Trigger{Type: "cron", Schedule: "0 0 29 2 *"}, ""},
+		{config.Trigger{Type: "cron", Schedule: "TZ=UTC @daily"}, ""},
+		{config.Trigger{Type: "cron", Schedule: "61 * * * *"}, "61 * * * *"},
+		{config.Trigger{Type: "cron", Schedule: "0 3 * *"}, "expected exactly 5 fields"},
+		{config.Trigger{Type: "cron", Schedule: "TZ=UTC"}, "no fields after the time zone"},
+		{config.Trigger{Type: "cron", Schedule: "0 0 30 2 *"}, "no such day"},
+		{config.Trigger{Type: "github_pr", Repos: []string{"o/r", "my-org/x.y_z"}}, ""},
+		{config.Trigger{Type: "github_pr", Repos: []string{"o/r"}, State: "all"}, ""},
+		{config.Trigger{Type: "github_pr", Repos: []string{"o/r"}, State: "opened"}, "open, closed, merged or all"},
+		{config.Trigger{Type: "github_pr", Repos: []string{"o/r", "r"}}, `"r" must have the form owner/name`},
+		{config.Trigger{Type: "github_pr", Repos: []string{"https://github.com/o/r"}}, "owner/name"},
+	} {
+		if err := Check(c.trigger); (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: %v", c.trigger, err)
+		}
+	}
+}
+
+// It used to look for the next time for ever.
+func TestCronThatNeverComes(t *testing.T) {
+	p, err := New(config.Trigger{Type: "cron", Schedule: "0 0 30 2 *"}, "", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evs, _, err := p.Poll(t.Context(), "2026-01-01T00:00:00Z"); err != nil || len(evs) != 0 {
+		t.Fatal(evs, err)
 	}
 }

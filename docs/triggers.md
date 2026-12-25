@@ -114,6 +114,7 @@ steps:
 - **The first check only starts counting** and runs nothing. After that, a check runs the flow if a scheduled time has passed since the last one.
 - If several times passed while nothing was watching, you get one run, for the latest.
 - `backfill: true` is accepted, but makes hardly a difference: the first check then also runs a time that was due within the last second.
+- `mola validate` refuses a schedule that isn't valid. So do `mola poll` and `mola serve`.
 - To run the flow now, use `mola run digest`. That run has no `scheduled_at`, so give it a `default`, as here.
 
 ### github_pr
