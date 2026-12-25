@@ -392,7 +392,12 @@ func TestMissingDatabases(t *testing.T) {
 }
 
 func TestDescribeMatchesTheTables(t *testing.T) {
-	m := open(t, populated(t).Options)
+	p := populated(t)
+	st, err := store.Open(p.Runs)
+	check(t, err)
+	defer st.Close()
+	check(t, st.AddStep(t.Context(), &store.StepRecord{RunID: "r1", Seq: 2, Step: "check", Kind: "shell", Status: "error", Error: "exit 1", Output: "the parser hit a timeout"}))
+	m := open(t, p.Options)
 	tables, err := m.Describe(t.Context())
 	check(t, err)
 	if len(tables) != 10 {
@@ -404,9 +409,11 @@ func TestDescribeMatchesTheTables(t *testing.T) {
 			t.Errorf("%s: %v rows, columns %v, described as %+v %v", x.Name, len(res.Rows), res.Columns, x, err)
 		}
 	}
+	// Each example finds something, once its IDs are those of a real run.
+	real := strings.NewReplacer("20260101-000000-ab12cd", "r1", "t-8k2p", p.bug, "seq=3", "seq=1")
 	for _, e := range Examples {
-		if _, err := m.Query(t.Context(), e.SQL); err != nil {
-			t.Errorf("example %q: %v", e.About, err)
+		if res, err := m.Query(t.Context(), real.Replace(e.SQL)); err != nil || len(res.Rows) == 0 {
+			t.Errorf("example %q: %+v %v", e.About, res, err)
 		}
 	}
 }

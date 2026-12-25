@@ -24,7 +24,7 @@ The usual way through is from coarse to fine: search for a few words, count and 
 |---|---|
 | `output` | What each step returned. For a parallel step, each branch's own reply and the judge's |
 | `error` | Why a step, branch or call failed, or a [hook](hooks.md) refused it. If one error quotes another, only the longer one is a hit |
-| `prompt` | What agents were asked. A prompt used many times is one hit, under the first run that used it |
+| `prompt` | What agents were asked. A prompt used many times is one hit, under one of the runs that used it: the first, or for runs from before the index the newest |
 | `ticket` | Titles, descriptions and acceptance |
 | `note` | Notes on tickets |
 | `finding` | Problems that [reviewers](reviews.md) reported. The rest of a complete review, its summary, is an `output` |
