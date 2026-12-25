@@ -216,7 +216,12 @@ func TestHookWarnings(t *testing.T) {
 		`sh "$MOLA_PROJECT/ok.sh" $MOLA_BRANCH`: "",
 		"# don't skip\nsh ok.sh":                "ok.sh from the agent's workdir",
 		"# don't skip\n./ok.sh":                 "",
-		`go build -o own.sh . && touch ok.sh`:   "",
+		// Mola can't know which file these are, only that it is one of the project's.
+		`"$MOLA_PROJECT/$MOLA_STEP.sh"`:       "can't tell which script $MOLA_PROJECT/$MOLA_STEP.sh is",
+		`sh "$MOLA_PROJECT/$(uname).sh"`:      "can't tell which script $MOLA_PROJECT/$(uname).sh is",
+		`sh "$MOLA_PROJECT"/o*.sh`:            "can't tell which script $MOLA_PROJECT/o*.sh is",
+		`"$TOOLS/bin/x" "$MOLA_PROJECT/$X"`:   "",
+		`go build -o own.sh . && touch ok.sh`: "",
 	} {
 		p, err := project(t, "agents: {a: {harness: echo}}\n",
 			map[string]string{"f": fmt.Sprintf(flow, fmt.Sprintf("{name: h, run: %q}", run))},
@@ -316,17 +321,23 @@ func TestScriptsBehindHooks(t *testing.T) {
 		`$MOLA_PROJECT/s/t.py -o && $MOLA_PROJECT/s/t.sh`:                        "s/t.py, s/t.sh",
 		`./s/install "$MOLA_PROJECT/s/t.sh"`:                                     "s/install, s/t.sh",
 		`xargs -o "$MOLA_PROJECT/s/t.sh"`:                                        "s/t.sh",
-		`grep -q done "$MOLA_PROJECT/notes.md"`:                                  "",
-		`python3 -c 'print(1)' "$MOLA_PROJECT/notes.md"`:                         "",
-		`echo ok >>"$MOLA_PROJECT/s/t.sh"`:                                       "",
-		`>"$MOLA_PROJECT/log" sh $MOLA_PROJECT/s/t.py`:                           "s/t.py",
-		`python3 -c 'open("'$MOLA_PROJECT/notes.md'")'`:                          "",
-		`cd "$MOLA_PROJECT" && make`:                                             "",
-		`/usr/bin/make x`:                                                        "",
-		`"$MOLA_PROJECT/../other/x.sh"`:                                          "",
-		`echo "$MOLA_PROJECT/s is (not) a script"`:                               "",
-		`sh "unclosed`: "",
-		``:             "",
+		// Nor is a path with a part that only the shell knows.
+		`"$MOLA_PROJECT/s/$MOLA_STEP.sh"`:                "",
+		`$MOLA_PROJECT/s/$(uname).sh`:                    "",
+		`"$MOLA_PROJECT/s/` + "`uname`" + `.sh"`:         "",
+		`sh "$MOLA_PROJECT"/s/*.sh`:                      "",
+		`sh "$MOLA_PROJECT/s/[a].sh"`:                    "s/[a].sh", // it exists
+		`grep -q done "$MOLA_PROJECT/notes.md"`:          "",
+		`python3 -c 'print(1)' "$MOLA_PROJECT/notes.md"`: "",
+		`echo ok >>"$MOLA_PROJECT/s/t.sh"`:               "",
+		`>"$MOLA_PROJECT/log" sh $MOLA_PROJECT/s/t.py`:   "s/t.py",
+		`python3 -c 'open("'$MOLA_PROJECT/notes.md'")'`:  "",
+		`cd "$MOLA_PROJECT" && make`:                     "",
+		`/usr/bin/make x`:                                "",
+		`"$MOLA_PROJECT/../other/x.sh"`:                  "",
+		`echo "$MOLA_PROJECT/s is (not) a script"`:       "",
+		`sh "unclosed`:                                   "",
+		``:                                               "",
 	} {
 		if got := strings.Join(p.scriptsIn(run), ", "); got != want {
 			t.Errorf("%s: %q, want %q", run, got, want)

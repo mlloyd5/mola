@@ -450,6 +450,9 @@ func (p *Project) HookWarnings() []string {
 				out = append(out, fmt.Sprintf("%s: %s finds its own directory, which is in the project, not where an agent in a worktree or another workdir works; use the current directory or $MOLA_WORKDIR", r.where, path))
 			}
 		}
+		if name := p.unknownScript(r.run); name != "" {
+			out = append(out, fmt.Sprintf("%s: can't tell which script %s is, so a change to it during a run won't be noticed; use no variable but $MOLA_PROJECT in its path, and no pattern", r.where, name))
+		}
 		for _, name := range p.agentScripts(r.run) {
 			out = append(out, fmt.Sprintf("%s runs %s from the agent's workdir, where the agent can change it; start the command with ./%s, or write \"$MOLA_PROJECT/%s\"", r.where, name, name, name))
 		}

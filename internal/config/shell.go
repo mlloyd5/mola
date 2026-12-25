@@ -197,24 +197,49 @@ func executable(info os.FileInfo) bool {
 	return info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
 
-// projectFile returns what an absolute path in a command names in the project
-// directory, relative to it, or "". The path can start with a variable that
-// has the same value in every hook. It needn't exist.
-func (p *Project) projectFile(word string) string {
+// unknownScript returns a path that a command runs, as written, if it is in
+// the project but only the shell can tell which file it is. Otherwise "".
+func (p *Project) unknownScript(run string) string {
+	for _, w := range shellWords(run, true) {
+		if _, ok := p.expand(w.text); !ok && w.runs && strings.Contains(w.text, "MOLA_PROJECT") {
+			return w.text
+		}
+	}
+	return ""
+}
+
+// expand fills in the variables of a path that have the same value in every
+// hook. ok is false if the path depends on anything else.
+func (p *Project) expand(word string) (path string, ok bool) {
 	if strings.HasPrefix(word, "~/") {
 		word = "$HOME" + word[1:]
 	}
-	path := filepath.Clean(os.Expand(word, func(name string) string {
+	// shellWords ends an unquoted word at the ( of $(.
+	ok = !strings.Contains(word, "$(") && !strings.HasSuffix(word, "$")
+	path = filepath.Clean(os.Expand(word, func(name string) string {
 		switch name {
 		case "MOLA_PROJECT":
 			return p.Dir
 		case "HOME":
 			return os.Getenv(name)
 		}
+		ok = false
 		return ""
 	}))
+	if ok && strings.ContainsAny(word, "*?[`") {
+		// In quotes these can be part of a name.
+		_, err := os.Stat(path)
+		ok = err == nil
+	}
+	return path, ok
+}
+
+// projectFile returns what an absolute path in a command names in the project
+// directory, relative to it, or "" if that isn't one file. It needn't exist.
+func (p *Project) projectFile(word string) string {
+	path, ok := p.expand(word)
 	project, err := os.Stat(p.Dir)
-	if err != nil || !filepath.IsAbs(path) {
+	if !ok || err != nil || !filepath.IsAbs(path) {
 		return ""
 	}
 	// Compared as files, since a link can give the project another name.

@@ -102,7 +102,7 @@ A hook runs in the directory the agent worked in: the call's workdir, or the bra
 
 **Its script comes from the project directory.** If `run` starts with a relative path (comments before it don't count), such as `./scripts/check.sh` or `scripts/check.sh`, Mola runs the copy next to `mola.yaml`, not the one in the worktree that the agent may have edited. So a script should use the current directory or `$MOLA_WORKDIR`. One that starts with `cd "$(dirname "$0")/.."` checks the project's own checkout and passes without looking at the agent's work. `gradlew` does the same: use `./gradlew -p "$MOLA_WORKDIR" test`.
 
-Only the first word is replaced. In `sh scripts/check.sh` or `./a.sh && ./b.sh`, `scripts/check.sh` and `./b.sh` come from the workdir; write `"$MOLA_PROJECT/scripts/check.sh"` instead. `mola validate` warns about both mistakes where it can recognize them, and about a script that doesn't exist.
+Only the first word is replaced. In `sh scripts/check.sh` or `./a.sh && ./b.sh`, `scripts/check.sh` and `./b.sh` come from the workdir; write `"$MOLA_PROJECT/scripts/check.sh"` instead. `mola validate` warns about both mistakes where it can recognize them, and about a script that doesn't exist or that it can't identify.
 
 Hooks get the [variables of every script](../README.md#templates), `MOLA_BRANCH_INDEX` and the others in a parallel step, and:
 
@@ -132,7 +132,7 @@ The scripts are those in the project directory that a `run` names in one of thes
 
 A file that the command only reads or writes, as in `grep -q done "$MOLA_PROJECT/notes.md"`, may change. So may an executable that a command writes, if Mola can tell: after `>`, `-o`, `--output` or `--out`, and as the last argument of `cp`, `mv`, `ln` or `install`. Arguments of `tee`, `touch`, `rm`, `chmod`, `strip` and `test` don't count either. If a hook builds a program in the project directory another way, or a hook also runs it from there, the next hook finds it changed and stops the run. Build it in the workdir or a temporary directory instead.
 
-A script that is named another way **isn't compared**, and neither is one outside the project directory. Examples are a variable of your own and `cd "$MOLA_PROJECT"` before a relative path.
+A script that is named another way **isn't compared**, and neither is one outside the project directory. Examples are a variable of your own, `cd "$MOLA_PROJECT"` before a relative path, and a path with another variable or a pattern in it, such as `"$MOLA_PROJECT/scripts/$MOLA_STEP.sh"`. `mola validate` warns about the last kind.
 
 Mola doesn't follow what a script or command uses in turn: a `Makefile`, a config file, the tests themselves. An agent can make `make test` pass by editing the `Makefile`. List such files under [`protect`](agent-limits.md#fields).
 
