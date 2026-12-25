@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/mlloyd5/mola/internal/proc"
 )
@@ -32,7 +34,7 @@ type Rules struct {
 }
 
 // Frozen is a directory in which nothing may change, except what is inside a
-// directory the agent may write.
+// directory the agent may write. It can itself be inside such a directory.
 type Frozen struct {
 	Dir   string
 	Whole bool // everything in the checkout that holds Dir
@@ -54,6 +56,7 @@ type Change struct{ Kind, Path string }
 type Snapshot struct {
 	plan   plan
 	before state
+	kept   []kept
 }
 
 // agentConfig names what the agent CLIs load from a directory: settings,
@@ -67,33 +70,33 @@ const maxHashed = 32 << 20
 // plan lists what to look at. It is made once, so a call that moves or breaks
 // a repository can't change where Mola looks afterwards.
 type plan struct {
+	rules   Rules
 	home    string   // paths in here are shown relative to it
 	control []string // files and directories
 	configs []string // Git config files
 	works   []workTree
 	frozen  []frozenTree
+	bases   map[string]string // the commits of checkouts the agent may commit in
 }
 
-// workTree is a directory the agent works in, with the Git pathspecs of what
-// it must leave alone there.
+// workTree is a directory the agent works in.
 type workTree struct {
-	dir              string
-	repo             *checkout // nil outside Git
-	control, protect []string
+	dir     string
+	repo    *checkout // nil outside Git
+	control []string  // Git pathspecs of the control files there
 }
 
-type frozenTree struct {
-	repo       *checkout
-	pathspecs  []string
-	head, refs bool
-}
-
-// item is a file below a directory, or something else about a checkout.
+// item is a file, or something else about the checkout at root.
 type item struct{ root, name string }
 
+// state is what the snapshot compares: the content of files, and of frozen
+// checkouts also what Git says about them.
 type state struct {
-	control, protected, frozen map[item]string
-	heads                      map[string]string // commit by checkout
+	control, protected *tree
+	frozen             map[item]string
+	scopes             []scope           // where files are protected
+	absent             map[string]string // submodules there that aren't checked out
+	listed             []listed
 }
 
 // Take records everything that r forbids changing.
@@ -103,8 +106,45 @@ func Take(ctx context.Context, r Rules) (*Snapshot, error) {
 		return nil, err
 	}
 	s := &Snapshot{plan: p}
-	s.before, err = p.capture(ctx)
-	return s, err
+	if s.before, err = p.capture(ctx); err != nil {
+		return nil, err
+	}
+	return s, s.keep(ctx)
+}
+
+// keep records what the index and the next commit may have.
+func (s *Snapshot) keep(ctx context.Context) error {
+	leaveOut := func(repo *checkout) []string { return append(exclude(repo, s.plan.rules.State), otherCheckouts) }
+	var scopes []scope
+	for _, w := range s.plan.works {
+		if specs := append(w.control, literal(w.repo, s.before.control.links)...); len(w.control) > 0 {
+			scopes = append(scopes, scope{kind: ChangeControl, repo: w.repo, dir: w.dir, specs: append(specs, leaveOut(w.repo)...)})
+		}
+	}
+	for _, p := range s.before.scopes {
+		p.specs = append(p.specs, literal(p.repo, s.before.protected.links)...)
+		scopes = append(scopes, p)
+	}
+	for _, sc := range scopes {
+		k, err := sc.keep(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if sc.kind == ChangeProtected {
+			if k.ignore, err = readIgnoreRules(ctx, sc.repo, leaveOut(sc.repo)); err != nil {
+				return err
+			}
+		}
+		s.kept = append(s.kept, k)
+	}
+	for _, l := range s.before.listed {
+		k, err := scope{kind: ChangeFrozen, repo: l.repo, dir: l.repo.root, specs: l.specs}.keep(ctx, l.names)
+		if err != nil {
+			return err
+		}
+		s.kept = append(s.kept, k)
+	}
+	return nil
 }
 
 // Changes compares the workspace with the snapshot. Each path is listed once.
@@ -113,36 +153,102 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	if err != nil {
 		return nil, err
 	}
-	control, protected := differ(s.before.control, after.control), differ(s.before.protected, after.protected)
-	for _, w := range s.plan.works {
-		if w.repo == nil {
-			continue
-		}
-		old, now := s.before.heads[w.repo.root], after.heads[w.repo.root]
-		c, err := w.committed(ctx, old, now, w.control, s.before.control)
+	protected, err := s.unexpected(ctx, differ(s.before.protected.files, after.protected.files))
+	if err != nil {
+		return nil, err
+	}
+	found := map[string][]item{
+		ChangeProtected: protected,
+		ChangeControl:   differ(s.before.control.files, after.control.files),
+		ChangeFrozen:    differ(s.before.frozen, after.frozen),
+	}
+	for _, k := range s.kept {
+		more, err := k.changed(ctx)
 		if err != nil {
 			return nil, err
 		}
-		p, err := w.committed(ctx, old, now, w.protect, s.before.protected)
-		if err != nil {
-			return nil, err
-		}
-		control, protected = append(control, c...), append(protected, p...)
+		found[k.kind] = append(found[k.kind], more...)
 	}
 	seen := map[string]bool{}
 	var out []Change
-	for _, group := range []struct {
-		kind  string
-		items []item
-	}{{ChangeProtected, protected}, {ChangeControl, control}, {ChangeFrozen, differ(s.before.frozen, after.frozen)}} {
-		for _, i := range group.items {
-			if path := s.plan.show(i); !seen[path] {
+	for _, kind := range []string{ChangeProtected, ChangeControl, ChangeFrozen} {
+		var paths []string
+		for _, i := range found[kind] {
+			paths = append(paths, s.plan.show(i))
+		}
+		slices.Sort(paths)
+		for _, path := range paths {
+			if !seen[path] {
 				seen[path] = true
-				out = append(out, Change{group.kind, path})
+				out = append(out, Change{kind, path})
 			}
 		}
 	}
 	return out, nil
+}
+
+// unexpected drops new files that match a protect pattern but come from
+// setting up a checkout: ones that Git already ignored before the call, such
+// as installed dependencies, and a submodule as it was recorded.
+func (s *Snapshot) unexpected(ctx context.Context, changes []item) ([]item, error) {
+	expected := map[item]bool{}
+	isNew := func(i item) bool { _, old := s.before.protected.files[i]; return !old }
+	for _, k := range s.kept {
+		if k.ignore == nil {
+			continue
+		}
+		var names []string
+		for _, i := range changes {
+			if rel, err := filepath.Rel(k.repo.root, i.name); err == nil && filepath.IsLocal(rel) && isNew(i) {
+				names = append(names, filepath.ToSlash(rel))
+			}
+		}
+		ignored, err := k.ignore.ignored(ctx, names)
+		if err != nil {
+			return nil, err
+		}
+		for name := range ignored {
+			expected[k.repo.file(name)] = true
+		}
+	}
+	for path, commit := range s.before.absent {
+		added := slices.DeleteFunc(slices.Clone(changes), func(i item) bool { return !below(path, i.name) || !isNew(i) })
+		if len(added) == 0 {
+			continue
+		}
+		edited, err := editedSince(ctx, path, commit)
+		if err != nil {
+			return nil, err
+		}
+		for _, i := range added {
+			if !slices.ContainsFunc(edited, func(dir string) bool { return below(dir, i.name) }) {
+				expected[i] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(changes, func(i item) bool { return expected[i] }), nil
+}
+
+// editedSince lists the files and directories in a submodule that aren't as
+// commit has them. If there is no telling, that is all of it.
+func editedSince(ctx context.Context, path, commit string) ([]string, error) {
+	repo, err := checkoutAt(ctx, path)
+	if err != nil || repo == nil {
+		return []string{path}, err
+	}
+	if _, message, err := tryGit(ctx, path, "rev-parse", "-q", "--verify", commit+"^{commit}"); err != nil || message != "" {
+		return []string{path}, err
+	}
+	t := frozenTree{repo: repo, commits: true, base: commit}
+	entries, err := lsFiles(ctx, path, []string{"--others", "--exclude-standard"}, t.specs())
+	if err != nil {
+		return nil, err
+	}
+	names, err := t.addSince(ctx, entries, map[item]string{})
+	for i, name := range names {
+		names[i] = filepath.Join(path, name)
+	}
+	return names, err
 }
 
 func (r Rules) plan(ctx context.Context) (plan, error) {
@@ -151,7 +257,7 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 	for i, dir := range r.Write {
 		r.Write[i] = realPath(dir)
 	}
-	p := plan{home: r.Workdir}
+	p := plan{rules: r, home: r.Workdir, bases: map[string]string{}}
 	project, err := findCheckout(ctx, r.Project)
 	if err != nil {
 		return p, err
@@ -171,16 +277,15 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 			p.home = repo.root
 		}
 		w := workTree{dir: dir, repo: repo}
+		if repo != nil && slices.Contains(r.Write, dir) {
+			if p.bases[repo.root], err = headCommit(ctx, repo.root); err != nil {
+				return p, err
+			}
+		}
 		if len(r.Control) > 0 {
 			paths := r.controlPaths(project, dir, repo)
 			p.addControl(repo, paths)
 			w.control = literal(repo, paths)
-		}
-		for _, pattern := range r.Protect {
-			w.protect = append(w.protect, ":(glob)"+pattern)
-		}
-		if len(w.protect) > 0 {
-			w.protect = append(w.protect, r.ignored(repo)...)
 		}
 		p.works = append(p.works, w)
 	}
@@ -189,34 +294,22 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		if err != nil {
 			return p, err
 		}
-		if repo != nil { // outside Git only control files are compared
-			p.frozen = append(p.frozen, r.freeze(f, repo))
+		if repo == nil { // outside Git only control files are compared
+			continue
 		}
+		// Refs belong to the repository. In a worktree that Mola made, other
+		// agents and the owner make branches that this one has no part in.
+		if work := p.works[0].repo; work != nil && work.common == repo.common && Within(r.State, r.Workdir) {
+			f.Refs = false
+		}
+		p.addControl(repo, nil)
+		p.frozen = append(p.frozen, r.freeze(f, repo, p.bases))
 	}
 	return p, nil
 }
 
-func (r Rules) freeze(f Frozen, repo *checkout) frozenTree {
-	t := frozenTree{repo: repo, pathspecs: []string{":(top)"}, head: true, refs: f.Refs}
-	if !f.Whole {
-		t.pathspecs = literal(repo, []string{realPath(f.Dir)})
-	}
-	t.pathspecs = append(t.pathspecs, r.ignored(repo)...)
-	for _, dir := range r.Write {
-		if !Within(repo.root, dir) {
-			continue
-		}
-		t.pathspecs = append(t.pathspecs, exclude(repo, dir)...)
-		t.head, t.refs = false, false // the agent may commit here
-	}
-	return t
-}
-
-// ignored leaves out what Mola writes itself, and Claude Code's worktrees,
-// which are other checkouts.
-func (r Rules) ignored(repo *checkout) []string {
-	return append(exclude(repo, r.State), ":(top,exclude,glob)**/.claude/worktrees/**")
-}
+// otherCheckouts leaves out Claude Code's worktrees, where others work.
+const otherCheckouts = ":(top,exclude,glob)**/.claude/worktrees/**"
 
 // controlPaths lists the control files that matter to an agent in dir: the
 // project's own, if dir is in a checkout of the same repository, and the agent
@@ -232,11 +325,7 @@ func (r Rules) controlPaths(project *checkout, dir string, repo *checkout) []str
 	var out []string
 	if base != "" {
 		for _, c := range r.Control {
-			if filepath.IsAbs(c) {
-				out = append(out, c)
-			} else {
-				out = append(out, filepath.Join(base, c))
-			}
+			out = append(out, trueCase(filepath.Join(base, c)))
 		}
 		out = append(out, agentConfigIn(base, repo)...)
 	}
@@ -264,15 +353,15 @@ func agentConfigIn(dir string, repo *checkout) []string {
 func (p *plan) addControl(repo *checkout, paths []string) {
 	p.control = unique(append(p.control, paths...))
 	if repo != nil {
-		p.control = unique(append(p.control, filepath.Join(repo.common, "hooks"), repo.hooks))
+		p.control = unique(append(append(p.control, filepath.Join(repo.common, "hooks"), repo.hooks), repo.info()...))
 		p.configs = unique(append(p.configs, filepath.Join(repo.common, "config"), filepath.Join(repo.gitDir, "config.worktree")))
 	}
 }
 
 func (p plan) capture(ctx context.Context) (state, error) {
-	s := state{control: map[item]string{}, protected: map[item]string{}, frozen: map[item]string{}, heads: map[string]string{}}
+	s := state{control: newTree(), protected: newTree(), frozen: map[item]string{}, absent: map[string]string{}}
 	for _, path := range p.control {
-		if err := addTree(s.control, path); err != nil {
+		if err := s.control.add(path); err != nil {
 			return s, err
 		}
 	}
@@ -281,148 +370,48 @@ func (p plan) capture(ctx context.Context) (state, error) {
 		if err != nil {
 			return s, err
 		}
-		s.control[item{"", path}] = config
+		s.control.files[item{"", path}] = config
 	}
 	for _, w := range p.works {
-		if w.repo == nil {
-			continue
+		if len(p.rules.Protect) == 0 {
+			break
 		}
-		var err error
-		if s.heads[w.repo.root], err = headCommit(ctx, w.repo.root); err != nil {
+		scopes, absent, err := p.rules.protected(ctx, w.repo, w.dir, p.rules.Protect)
+		if err != nil {
 			return s, err
 		}
-		if err = w.addProtected(ctx, s.protected); err != nil {
+		s.scopes = append(s.scopes, scopes...)
+		maps.Copy(s.absent, absent)
+	}
+	for _, sc := range s.scopes {
+		if err := sc.read(ctx, s.protected); err != nil {
 			return s, err
 		}
 	}
 	for _, t := range p.frozen {
-		if err := t.add(ctx, s.frozen); err != nil {
+		touched, err := t.add(ctx, p.bases, s.frozen)
+		if err != nil {
 			return s, err
 		}
+		s.listed = append(s.listed, touched...)
 	}
 	return s, nil
 }
 
-// addProtected reads every protected file, including ones Git ignores. Git's
-// own status can't be trusted here: an agent that can run Git can tell it to
+// read adds every file of a scope, including ones Git ignores. Git's own
+// status can't be trusted here: an agent that can run Git can tell it to
 // assume that a file is unchanged.
-func (w workTree) addProtected(ctx context.Context, out map[item]string) error {
-	if len(w.protect) == 0 {
-		return nil
-	}
-	list, err := git(ctx, w.dir, append([]string{"ls-files", "-z", "--full-name", "--cached", "--others", "--"}, w.protect...)...)
+func (s scope) read(ctx context.Context, out *tree) error {
+	entries, err := lsFiles(ctx, s.dir, []string{"--others"}, s.specs)
 	if err != nil {
 		return err
 	}
-	for name := range strings.SplitSeq(list, "\x00") {
-		if name == "" {
-			continue
-		}
-		sum, err := fingerprint(filepath.Join(w.repo.root, name))
-		if err != nil {
+	for _, e := range entries {
+		if err := out.addFile(filepath.Join(s.repo.root, e.name)); err != nil {
 			return err
-		}
-		if sum != "" {
-			out[item{w.repo.root, name}] = sum
 		}
 	}
 	return nil
-}
-
-// committed lists the files that commits between old and now changed, unless
-// they only saved what a file already held before the call.
-func (w workTree) committed(ctx context.Context, old, now string, pathspecs []string, before map[item]string) ([]item, error) {
-	if old == now || now == "" || len(pathspecs) == 0 {
-		return nil, nil
-	}
-	if old == "" { // the first commit
-		var err error
-		if old, err = git(ctx, w.dir, "hash-object", "-t", "tree", "/dev/null"); err != nil {
-			return nil, err
-		}
-	}
-	list, err := git(ctx, w.dir, append([]string{"diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", old, now, "--"}, pathspecs...)...)
-	if err != nil {
-		return nil, err
-	}
-	var out []item
-	for name := range strings.SplitSeq(list, "\x00") {
-		if name == "" {
-			continue
-		}
-		saved, err := blobHash(ctx, w.dir, now+":"+name)
-		if err != nil {
-			return nil, err
-		}
-		if _, held, _ := strings.Cut(before[w.item(name, before)], ":"); held != saved {
-			out = append(out, item{w.repo.root, name})
-		}
-	}
-	return out, nil
-}
-
-// item finds a file of the checkout among the control files, which are keyed
-// by absolute path, or the protected ones.
-func (w workTree) item(name string, in map[item]string) item {
-	abs := item{"", filepath.Join(w.repo.root, name)}
-	if _, ok := in[abs]; ok {
-		return abs
-	}
-	return item{w.repo.root, name}
-}
-
-// add records the uncommitted changes, with the content of each changed file.
-// Content Git ignores, and files inside a new directory, are not compared.
-func (t frozenTree) add(ctx context.Context, out map[item]string) error {
-	root := t.repo.root
-	status, err := git(ctx, root, append([]string{"status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal", "--ignore-submodules=none", "--"}, t.pathspecs...)...)
-	if err != nil {
-		return err
-	}
-	for entry := range strings.SplitSeq(status, "\x00") {
-		if len(entry) < 4 {
-			continue
-		}
-		name := entry[3:]
-		sum, err := fingerprint(filepath.Join(root, name))
-		if err != nil {
-			return err
-		}
-		out[item{root, name}] = entry[:2] + sum
-	}
-	if t.head {
-		// The branch as well as the commit, since two can share one commit.
-		branch, _, err := tryGit(ctx, root, "symbolic-ref", "-q", "HEAD")
-		if err != nil {
-			return err
-		}
-		commit, err := headCommit(ctx, root)
-		if err != nil {
-			return err
-		}
-		out[item{root, "HEAD"}] = branch + commit
-	}
-	if !t.refs {
-		return nil
-	}
-	refs, err := git(ctx, root, "for-each-ref", "--format=%(refname) %(objectname)")
-	if err != nil {
-		return err
-	}
-	for line := range strings.Lines(refs) {
-		name, id, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if sharedRef(name) {
-			continue
-		}
-		out[item{root, name}] = id
-	}
-	return nil
-}
-
-// sharedRef reports refs that change without anyone touching this checkout:
-// Mola's own branches in other runs, and what an editor fetches.
-func sharedRef(name string) bool {
-	return strings.HasPrefix(name, "refs/heads/mola/") || strings.HasPrefix(name, "refs/remotes/") || strings.HasPrefix(name, "refs/prefetch/")
 }
 
 func (p plan) show(i item) string {
@@ -458,9 +447,17 @@ func differ(before, after map[item]string) []item {
 	return out
 }
 
-// addTree records a file, or every file in a directory. A missing one leaves
-// no entry, so creating it shows as a change.
-func addTree(out map[item]string, path string) error {
+// tree holds the content of files, and of what the links among them lead to.
+type tree struct {
+	files map[item]string
+	links []string // what links lead to
+}
+
+func newTree() *tree { return &tree{files: map[item]string{}} }
+
+// add records a file, or every file in a directory. A missing one leaves no
+// entry, so creating it shows as a change.
+func (t *tree) add(path string) error {
 	info, err := os.Lstat(path)
 	if missing(err) {
 		return nil
@@ -468,16 +465,8 @@ func addTree(out map[item]string, path string) error {
 	if err != nil {
 		return err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		// Where it points matters, and so does what is there.
-		if out[item{"", path}], err = fingerprint(path); err != nil {
-			return err
-		}
-		if path, err = filepath.EvalSymlinks(path); missing(err) {
-			return nil
-		} else if err != nil {
-			return err
-		}
+	if !info.IsDir() {
+		return t.addFile(path)
 	}
 	return filepath.WalkDir(path, func(file string, d fs.DirEntry, err error) error {
 		if missing(err) {
@@ -492,12 +481,32 @@ func addTree(out map[item]string, path string) error {
 			}
 			return nil
 		}
-		sum, err := fingerprint(file)
-		if err == nil && sum != "" {
-			out[item{"", file}] = sum
-		}
-		return err
+		return t.addFile(file)
 	})
+}
+
+// addFile records a file. Where a link points matters, and so does what is
+// there: editing a script that a Git hook links to changes the hook.
+func (t *tree) addFile(path string) error {
+	sum, err := fingerprint(path)
+	if err != nil || sum == "" {
+		return err
+	}
+	t.files[item{"", path}] = sum
+	if !strings.HasPrefix(sum, "link:") {
+		return nil
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil // it leads nowhere, or in a circle
+	}
+	target = trueCase(target)
+	// A link to a directory around itself would make everything there count.
+	if slices.Contains(t.links, target) || below(target, path) {
+		return nil
+	}
+	t.links = append(t.links, target)
+	return t.add(target)
 }
 
 // fingerprint sums up one file as its kind, a colon and a hash of what it
@@ -544,19 +553,28 @@ type checkout struct {
 	common       string // the Git directory shared by all its working trees
 	gitDir       string
 	hooks        string // where Git looks for hooks, which config can change
+	format       string // of object IDs: sha1 or sha256
 }
+
+// info lists the files that can hide others from Git, or change how it reads
+// them, without being part of the checkout.
+func (c *checkout) info() []string {
+	return []string{filepath.Join(c.common, "info", "exclude"), filepath.Join(c.common, "info", "attributes")}
+}
+
+func (c *checkout) file(name string) item { return item{"", filepath.Join(c.root, name)} }
 
 // findCheckout returns nil if dir isn't in a Git working tree.
 func findCheckout(ctx context.Context, dir string) (*checkout, error) {
-	out, message, err := tryGit(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir", "--git-path", "hooks")
+	out, message, err := tryGit(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir", "--git-path", "hooks", "--show-object-format")
 	if err != nil || strings.Contains(message, "not a git repository") {
 		return nil, err
 	}
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	if message != "" || len(lines) != 4 {
+	if message != "" || len(lines) != 5 {
 		return nil, fmt.Errorf("git can't describe %s: %s%s", dir, message, out)
 	}
-	c := &checkout{root: realPath(lines[0]), common: realPath(lines[1]), gitDir: realPath(lines[2]), hooks: realPath(lines[3])}
+	c := &checkout{root: realPath(lines[0]), common: realPath(lines[1]), gitDir: realPath(lines[2]), hooks: realPath(lines[3]), format: lines[4]}
 	c.prefix, err = filepath.Rel(c.root, realPath(dir))
 	return c, err
 }
@@ -570,16 +588,6 @@ func InGit(ctx context.Context, dir string) (bool, error) {
 func headCommit(ctx context.Context, dir string) (string, error) {
 	commit, _, err := tryGit(ctx, dir, "rev-parse", "-q", "--verify", "HEAD^{commit}")
 	return strings.TrimSpace(commit), err // empty before the first commit
-}
-
-// blobHash hashes a file in a commit the way fingerprint does. It is empty if
-// the commit doesn't have the file.
-func blobHash(ctx context.Context, dir, name string) (string, error) {
-	data, message, err := tryGit(ctx, dir, "cat-file", "blob", name)
-	if err != nil || message != "" {
-		return "", err
-	}
-	return hash([]byte(data)), nil
 }
 
 // gitConfig returns the settings in one config file, without what Git and
@@ -605,12 +613,17 @@ func gitConfig(ctx context.Context, path string) (string, error) {
 	return hash([]byte(strings.Join(kept, "\x00"))), nil
 }
 
-// tryGit runs Git and returns its output or, if it failed, its message. The
-// agent may have changed the repository's config, so Git is told not to start
-// a file monitor from there, and to leave the index alone.
+// tryGit runs Git and returns its output or, if it failed, its message.
 func tryGit(ctx context.Context, dir string, args ...string) (out, message string, err error) {
-	args = append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Args: args, Dir: dir, Env: []string{"LC_ALL=C"}, Timeout: 2 * time.Minute})
+	return runGit(ctx, dir, "", args...)
+}
+
+// runGit is tryGit with something to read on stdin. The agent may have changed
+// the repository, so Git is told not to start a file monitor from its config,
+// not to show one commit in place of another, and to leave the index alone.
+func runGit(ctx context.Context, dir, stdin string, args ...string) (out, message string, err error) {
+	args = append([]string{"--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false"}, args...)
+	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Args: args, Dir: dir, Env: []string{"LC_ALL=C"}, Stdin: strings.NewReader(stdin), Timeout: 2 * time.Minute})
 	if err != nil {
 		return "", "", fmt.Errorf("git in %s: %w", dir, err)
 	}
@@ -660,16 +673,36 @@ func exclude(repo *checkout, dir string) []string {
 
 // Within reports whether path is dir or inside it, following symlinks.
 func Within(dir, path string) bool {
-	rel, err := filepath.Rel(realPath(dir), realPath(path))
+	return below(realPath(dir), realPath(path))
+}
+
+// Top returns the top of the Git working tree that holds dir, or dir itself if
+// there is none. It only looks for .git, so dir needn't exist.
+func Top(dir string) string {
+	dir = realPath(dir)
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			return d
+		}
+		if d == filepath.Dir(d) {
+			return dir
+		}
+	}
+}
+
+// below is Within for real paths.
+func below(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
 	return err == nil && filepath.IsLocal(rel)
 }
 
-// realPath resolves symlinks. For a path that doesn't exist yet, it resolves
-// the part that does.
+// realPath resolves symlinks and spells names as they are on disk, since Git
+// does too and its paths are compared with these. For a path that doesn't
+// exist yet, it resolves the part that does.
 func realPath(path string) string {
 	path = filepath.Clean(path)
 	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real
+		return trueCase(real)
 	}
 	if parent := filepath.Dir(path); parent != path {
 		return filepath.Join(realPath(parent), filepath.Base(path))
@@ -677,10 +710,46 @@ func realPath(path string) string {
 	return path
 }
 
+// trueCase corrects upper and lower case where the disk ignores it, as macOS
+// does by default.
+func trueCase(path string) string {
+	parent, name := filepath.Dir(path), filepath.Base(path)
+	if parent == path {
+		return path
+	}
+	dir := trueCase(parent)
+	info, err := os.Lstat(path)
+	swapped := swapCase(name)
+	if err != nil || swapped == name {
+		return filepath.Join(dir, name)
+	}
+	if other, err := os.Lstat(filepath.Join(parent, swapped)); err != nil || !os.SameFile(info, other) {
+		return filepath.Join(dir, name) // the disk tells them apart
+	}
+	entries, _ := os.ReadDir(parent)
+	for _, e := range entries {
+		if strings.EqualFold(e.Name(), name) {
+			return filepath.Join(dir, e.Name())
+		}
+	}
+	return filepath.Join(dir, name)
+}
+
+func swapCase(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsUpper(r) {
+			return unicode.ToLower(r)
+		}
+		return unicode.ToUpper(r)
+	}, s)
+}
+
 func unique(paths []string) []string {
+	seen := make(map[string]bool, len(paths))
 	var out []string
 	for _, path := range paths {
-		if !slices.Contains(out, path) {
+		if !seen[path] {
+			seen[path] = true
 			out = append(out, path)
 		}
 	}

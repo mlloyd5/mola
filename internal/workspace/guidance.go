@@ -4,9 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
-
-	"github.com/mlloyd5/mola/internal/proc"
 )
 
 // maxGuidance bounds what a repository can add to a prompt.
@@ -41,15 +38,14 @@ func Guidance(ctx context.Context, dir string) (name, text string, err error) {
 // readCommitted returns a file at the top of the last commit, following links
 // inside the repository. It is empty if there is no such file.
 func readCommitted(ctx context.Context, root, name string) (string, error) {
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: root, Args: []string{"cat-file", "--batch", "--follow-symlinks"},
-		Stdin: strings.NewReader("HEAD:" + name + "\n"), Timeout: 2 * time.Minute})
+	out, message, err := runGit(ctx, root, "HEAD:"+name+"\n", "cat-file", "--batch", "--follow-symlinks")
 	if err != nil {
 		return "", err
 	}
-	if r.ExitCode != 0 {
-		return "", fmt.Errorf("git cat-file in %s: %s", root, strings.TrimSpace(r.Stderr))
+	if message != "" {
+		return "", fmt.Errorf("git cat-file in %s: %s", root, message)
 	}
-	header, body, _ := strings.Cut(r.Stdout, "\n")
+	header, body, _ := strings.Cut(out, "\n")
 	// The answer is "<id> blob <size>", or says why there is no file.
 	if f := strings.Fields(header); len(f) != 3 || f[1] != "blob" {
 		return "", nil

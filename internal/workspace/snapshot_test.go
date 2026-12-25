@@ -176,7 +176,7 @@ func TestSnapshotOfAWorktree(t *testing.T) {
 		write(t, dir, "main.go", "stray\n")
 		write(t, dir, ".codex/config.toml", "x")
 	})
-	want := []string{"control mola.yaml", "control " + real + "/.codex/config.toml", "frozen " + real + "/.codex", "frozen " + real + "/main.go"}
+	want := []string{"control mola.yaml", "control " + real + "/.codex/config.toml", "frozen " + real + "/main.go"}
 	have := strings.Split(got, ", ")
 	slices.Sort(have)
 	slices.Sort(want)

@@ -84,7 +84,7 @@ func describe(changes []workspace.Change, access string) string {
 	names := map[string]string{
 		workspace.ChangeProtected: "protected files",
 		workspace.ChangeControl:   "control files",
-		workspace.ChangeFrozen:    "outside the workdir",
+		workspace.ChangeFrozen:    "read-only for this agent",
 	}
 	if access != harness.AccessEdit {
 		names[workspace.ChangeFrozen] = "although access is " + access

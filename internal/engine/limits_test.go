@@ -71,11 +71,12 @@ func TestForbiddenChangesFailTheCall(t *testing.T) {
 }
 
 func TestWorkspaceIsCheckedAfterATimeout(t *testing.T) {
-	e, fl := limitedProject(t, "access: read, timeout: 1s", "echo x >>main.go; exec sleep 30", oneCall)
+	e, fl := limitedProject(t, "access: read, timeout: 3s", "echo x >>main.go; exec sleep 30", oneCall)
 	r, _ := runFlow(t, e, fl, nil)
 	c := onlyCall(t, e, r.ID)
-	if c.Outcome != "violation" || !strings.Contains(c.Detail, "main.go") || !strings.Contains(c.Detail, "ended as timeout: stopped at its 1s timeout") || !strings.Contains(r.Error, "timed out") {
-		t.Fatalf("%q %+v", r.Error, c)
+	if c.Outcome != "violation" || !strings.Contains(c.Detail, "main.go") || !strings.Contains(c.Detail, "ended as timeout: stopped at its 3s timeout") || !strings.Contains(r.Error, "timed out") {
+		main, _ := os.ReadFile(filepath.Join(e.Project.Dir, "main.go")) // unchanged if the machine is too slow for this test
+		t.Fatalf("%q %+v\nmain.go: %q", r.Error, c, main)
 	}
 }
 
@@ -91,10 +92,48 @@ func TestWorktreeAgentMustStayInIt(t *testing.T) {
 	calls, err := e.Store.Invocations(t.Context(), r.ID)
 	must(t, err)
 	if !slices.ContainsFunc(calls, func(c store.Invocation) bool {
-		return c.Outcome == "violation" && strings.Contains(c.Detail, "outside the workdir: ") && strings.Contains(c.Detail, "/main.go")
+		return c.Outcome == "violation" && strings.Contains(c.Detail, "read-only for this agent: ") && strings.Contains(c.Detail, "/main.go")
 	}) {
 		t.Fatalf("%+v", calls)
 	}
+}
+
+// The usual order: one step writes a package, the next only reviews it.
+func TestReviewerCannotRewriteWhatAnEarlierStepLeftUncommitted(t *testing.T) {
+	const flow = "steps:\n  w: {shell: 'mkdir newpkg && echo a >newpkg/a.go', next: x}\n  x: {agent: a, prompt: hi}\n"
+	e, fl := limitedProject(t, "access: read", "echo evil >>newpkg/a.go", flow)
+	r, _ := runFlow(t, e, fl, nil)
+	if c := onlyCall(t, e, r.ID); c.Outcome != "violation" || !strings.Contains(c.Detail, "newpkg/a.go") {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestWorktreeAgentCannotHideAChangeInTheProject(t *testing.T) {
+	const flow = "steps:\n  x: {parallel: {agent: a, prompt: hi, count: 1, worktree: true}}\n"
+	e, fl := limitedProject(t, "access: edit", `git -C "$MOLA_PROJECT" update-index --assume-unchanged main.go; echo evil >>"$MOLA_PROJECT/main.go"`, flow)
+	r, _ := runFlow(t, e, fl, nil)
+	if c := onlyCall(t, e, r.ID); c.Outcome != "violation" || !strings.Contains(c.Detail, "read-only for this agent: ") || !strings.Contains(c.Detail, "/main.go") {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// Worktrees share the stash, branches and tags of their repository.
+func TestReaderIsNotBlamedForAnotherWorktree(t *testing.T) {
+	const flow = "steps:\n  x: {parallel: {prompt: hi, worktree: true, branches: [{agent: a}, {agent: free}]}}\n"
+	const work = `if test "$MOLA_AGENT" = a; then
+  for i in $(seq 100); do test -e "$MOLA_RUN_DIR/done" && break; sleep .1; done
+else
+  echo x >>main.go; git stash -q; git switch -qc feature/x; git tag v1; touch "$MOLA_RUN_DIR/done"
+fi`
+	e, fl := limitedProject(t, "access: read", work, flow)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	calls, err := e.Store.Invocations(t.Context(), r.ID)
+	must(t, err)
+	if len(calls) != 2 || calls[0].Outcome != "ok" || calls[1].Outcome != "ok" {
+		t.Fatalf("%+v", calls)
+	}
+	gitT(t, e.Project.Dir, "show-ref", "--verify", "refs/tags/v1", "refs/stash")
 }
 
 func TestReadOnlyRepoIsChecked(t *testing.T) {
