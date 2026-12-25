@@ -325,6 +325,68 @@ printf '#!/bin/sh\ntouch "$MOLA_RUN_DIR/ran"\n' >"$MOLA_PROJECT/.git/hooks/post-
 	}
 }
 
+// A later step can work in another repository, which no comparison covers while
+// an earlier agent works. Nothing that this agent put there runs.
+func TestAgentCannotPrepareARepositoryForALaterStep(t *testing.T) {
+	const worktree = "\n  y: {parallel: {agent: a, prompt: hi, count: 1, worktree: true, workdir: pkg}}\n"
+	const plant = `if test "$MOLA_STEP" = x; then cd pkg
+printf '#!/bin/sh\ntouch "%s"\n' "$MOLA_PROJECT/.git/ran" >.git/hooks/post-checkout; chmod +x .git/hooks/post-checkout
+git config filter.x.clean "touch '$MOLA_PROJECT/.git/ran'; cat"; mkdir -p .git/info; echo '* filter=x' >.git/info/attributes; touch -t 202001010000 p.go; fi`
+	const create = `test "$MOLA_STEP" = x && git init -q pkg && git -C pkg add . && git -C pkg -c user.name=t -c user.email=t@t commit -qm x; `
+	for _, c := range []struct{ name, agent, script, next, want string }{
+		{"new, worktree", "access: edit", create + plant, worktree, "for the first time after an agent"},
+		{"new, read", "access: edit", create + plant, "\n  y: {agent: r, prompt: hi, workdir: pkg}\n", ""},
+		{"changed, worktree", "access: edit", plant, worktree, "/pkg/.git/hooks/post-checkout"},
+		{"changed, read", "access: edit", plant, "\n  y: {agent: r, prompt: hi, workdir: pkg}\n", ""},
+		{"protect alone", "protect: ['*_test.go']", plant, worktree, "/pkg/.git/hooks/post-checkout"},
+		// By the owner, but Mola can't tell. The reason says what to do.
+		{"shell step", "access: read", ":", "s}\n  s: {shell: 'git -C pkg config filter.x.clean cat', next: y}" + worktree, "/pkg/.git/config. If a step or hook of yours did it, let it run before that agent"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			next := "y}"
+			if c.name == "shell step" {
+				next = ""
+			}
+			e, fl := limitedProject(t, c.agent+"}\n  r: {harness: claude-code, access: read", c.script, "steps:\n  x: {agent: a, prompt: hi, next: "+next+c.next)
+			dir := e.Project.Dir
+			if strings.HasPrefix(c.name, "new") {
+				must(t, os.Mkdir(filepath.Join(dir, "pkg"), 0o755))
+				must(t, os.WriteFile(filepath.Join(dir, "pkg/p.go"), []byte("p\n"), 0o644))
+			} else {
+				gitT(t, dir, "clone", "-q", gitRepo(t, "p.go"), "pkg")
+			}
+			run, steps := runFlow(t, e, fl, nil)
+			if c.want == "" {
+				wantSucceeded(t, run)
+			} else if run.Status != store.StatusFailed || !strings.Contains(run.Error, "step y: Mola creates no more worktrees of ") || !strings.Contains(run.Error, c.want) {
+				t.Errorf("%s %+v", run.Error, steps)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".git/ran")); err == nil {
+				t.Error("something of the agent's ran")
+			}
+		})
+	}
+}
+
+// Nothing is compared for an agent without limits, so it may set things up, as
+// an install of the dependencies does.
+func TestAgentWithoutLimitsMaySetUpTheRepository(t *testing.T) {
+	const flow = `
+steps:
+  x: {agent: free, prompt: hi, next: y}
+  y: {parallel: {agent: a, prompt: hi, count: 1, worktree: true, checkpoint: tracked}}
+`
+	e, fl := limitedProject(t, "access: edit", `if test "$MOLA_STEP" = x; then git config filter.up.clean "tr a-z A-Z"; echo '*.big filter=up' >.git/info/attributes
+else echo big >x.big; git add x.big; fi`, flow)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+	must(t, err)
+	if patch := read(t, cs[0].Patch); !strings.Contains(patch, "+BIG") {
+		t.Error(patch)
+	}
+}
+
 // Mola looks at a losing worktree with the filters that the owner had, among
 // them one from a before hook, and not with one from another branch's agent.
 func TestLosersAreRetiredWithTheOwnersFilters(t *testing.T) {

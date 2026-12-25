@@ -76,11 +76,11 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	if err != nil {
 		return "", err
 	}
-	env, err := overrides(ctx, w.Root)
+	c, err := mustFind(ctx, w.Root)
 	if err != nil {
 		return "", err
 	}
-	c, err := findCheckout(ctx, w.Root)
+	env, off, err := c.overrides(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -105,15 +105,26 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	if err != nil {
 		return "", err
 	}
-	for name := range strings.SplitSeq(names, "\x00") {
-		if !sensitive(name) {
+	all := strings.FieldsFunc(names, func(r rune) bool { return r == 0 })
+	unfiltered, err := c.filteredBy(ctx, off, all)
+	if err != nil {
+		return "", err
+	}
+	for _, name := range all {
+		filter := unfiltered[name]
+		if _, err := os.Lstat(filepath.Join(c.root, name)); missing(err) {
+			filter = "" // the patch has only what was committed
+		}
+		if !sensitive(name) && filter == "" {
 			continue
 		}
 		// It can be there only for a new modification time.
 		if changed, err := c.diff(ctx, c.root, literal(c, []string{filepath.Join(c.root, name)}), "diff", w.Base); err != nil {
 			return "", err
-		} else if len(changed) > 0 {
+		} else if len(changed) > 0 && sensitive(name) {
 			return "", fmt.Errorf("refusing checkpoint of sensitive path %q", name)
+		} else if len(changed) > 0 {
+			return "", fmt.Errorf("the patch would have the wrong content for %s: its Git filter %s is turned off, because it wasn't in the repository's config when the first agent started. Set the filter up before the flow, or in a before hook of its first agent, and run it again", name, filter)
 		}
 	}
 	patch, err := w.checkpointGit(ctx, env, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=dirty", w.Base, "--")

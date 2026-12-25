@@ -306,7 +306,7 @@ type blob struct{ name, id string }
 func (c *checkout) diff(ctx context.Context, dir string, specs []string, args ...string) ([]blob, error) {
 	// The agent, or its owner, may have set defaults for these in Git config.
 	all := append([]string{args[0], "--raw", "-z", "--no-abbrev", "--no-relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"}, args[1:]...)
-	out, err := gitFiltered(ctx, dir, append(append(all, "--"), specs...)...)
+	out, err := c.gitFiltered(ctx, dir, append(append(all, "--"), specs...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +401,7 @@ func (c *checkout) blobIDs(ctx context.Context, names []string, staged map[strin
 	for _, name := range ask {
 		in.WriteString(quotePath(name) + "\n")
 	}
-	out, message, err := filtered(ctx, c.root, in.String(), "hash-object", "--stdin-paths")
+	out, message, err := c.filtered(ctx, c.root, in.String(), "hash-object", "--stdin-paths")
 	if err != nil {
 		return nil, err
 	}

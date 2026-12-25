@@ -186,6 +186,33 @@ func TestCheckpointKeepsTheOwnersFilter(t *testing.T) {
 	}
 }
 
+// Without its filter, a file would be in the patch with the wrong content.
+func TestCheckpointNeedsItsFilters(t *testing.T) {
+	t.Parallel()
+	dir := guarded(t)
+	write(t, dir, ".gitattributes", "*.big filter=up\n")
+	write(t, dir, "x.big", "BIG\n")
+	write(t, dir, "gone.big", "BIG\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-qm", "big")
+	w, err := (&Batch{Backend: Git}).Create(t.Context(), dir, t.TempDir(), "r", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "config", "filter.up.clean", "tr a-z A-Z") // nobody saw it before the agent
+	remove(t, w.Root, "gone.big")
+	write(t, w.Root, "main.go", "edited\n")
+	aged(t, w.Root, "x.big")
+	path := filepath.Join(t.TempDir(), "p")
+	if _, err := w.Checkpoint(t.Context(), path, nil); err != nil {
+		t.Error("none of the changed files needs it:", err)
+	}
+	write(t, w.Root, "x.big", "big\nmore\n")
+	if _, err := w.Checkpoint(t.Context(), path+"2", nil); err == nil || !strings.Contains(err.Error(), "wrong content for x.big: its Git filter up is turned off") || !strings.Contains(err.Error(), "before hook of its first agent") {
+		t.Error(err)
+	}
+}
+
 // To see whether a patch applies, nobody needs the large files in it. The patch
 // can say where to download them.
 func TestAppliesDownloadsNothing(t *testing.T) {
@@ -376,7 +403,7 @@ func TestRedirectedRepository(t *testing.T) {
 			workdir := w.Root + "/deep/er"
 			rules := protectRules(workdir)
 			rules.Project = w.Repo
-			ctx := trust.Begin(t.Context(), workdir, w.Repo)
+			ctx := trust.Begin(t.Context(), true, workdir, w.Repo)
 			var got string
 			s, err := Take(ctx, rules)
 			if err != nil {
@@ -393,7 +420,7 @@ func TestRedirectedRepository(t *testing.T) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 			// The next step of the run.
-			ctx = trust.Begin(t.Context(), workdir, w.Repo)
+			ctx = trust.Begin(t.Context(), true, workdir, w.Repo)
 			Revision(ctx, workdir, "")
 			if s, err := Take(ctx, rules); err == nil {
 				s.Changes(ctx)
@@ -456,6 +483,30 @@ func TestExtensionsOfLFSDontRun(t *testing.T) {
 	}
 	if _, err := os.Stat(ran); err == nil {
 		t.Error("it ran")
+	}
+}
+
+// Its filter also writes to a directory that the config of the repository names.
+func TestLFSWritesNowhereElse(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "config"))
+	run(t, t.TempDir(), "lfs", "install", "--skip-repo")
+	dir, elsewhere := guarded(t), filepath.Join(t.TempDir(), "agents")
+	got := changes(t, frozenRules(dir), func() {
+		clone(t, dir, "dep")
+		write(t, dir, "dep/.gitattributes", "*.bin filter=lfs\n")
+		write(t, dir, "dep/a.bin", "content\n")
+		run(t, dir+"/dep", "add", ".")
+		run(t, dir+"/dep", "config", "lfs.storage", elsewhere)
+		write(t, dir, "dep/a.bin", "changed\n")
+	})
+	if !strings.Contains(got, "dep") {
+		t.Error("missed it:", got)
+	}
+	if _, err := os.Stat(elsewhere); err == nil {
+		t.Error("it wrote there")
 	}
 }
 

@@ -53,20 +53,27 @@ func (w *Checkout) Recorded() map[string]string {
 // left none, it trusts no filter of the repository's own config.
 func (w *Checkout) trusting(ctx context.Context) (context.Context, error) {
 	if w.trust != nil {
-		return context.WithValue(ctx, trustedKey{}, w.trust.of(w.common)), nil
+		return context.WithValue(ctx, trustedKey{}, map[string]filters{w.common: w.trust.of(w.common)}), nil
 	}
-	own, _, err := readFilters(ctx, w.Root)
-	maps.DeleteFunc(own, func(key, value string) bool { return w.Filters[key] != hash([]byte(value)) })
-	return context.WithValue(ctx, trustedKey{}, own), err
-}
-
-// overrides is the package's overrides for w.
-func (w *Checkout) overrides(ctx context.Context) ([]string, error) {
-	ctx, err := w.trusting(ctx)
+	c, err := mustFind(ctx, w.Root)
 	if err != nil {
 		return nil, err
 	}
-	return overrides(ctx, w.Root)
+	own, _, err := readFilters(ctx, w.Root)
+	maps.DeleteFunc(own, func(key, value string) bool { return w.Filters[key] != hash([]byte(value)) })
+	return context.WithValue(ctx, trustedKey{}, map[string]filters{c.common: own}), err
+}
+
+// overrides is the package's overrides for w.
+func (w *Checkout) overrides(ctx context.Context) (env []string, off map[string]bool, err error) {
+	if ctx, err = w.trusting(ctx); err != nil {
+		return nil, nil, err
+	}
+	c, err := mustFind(ctx, w.Root)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c.overrides(ctx)
 }
 
 func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*Checkout, error) {
@@ -80,7 +87,8 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if b.Trust == nil {
 		b.Trust = &Trust{}
 	}
-	if _, err := b.Trust.admit(ctx, repo); err != nil {
+	source, hooks, err := b.Trust.admit(ctx, repo)
+	if err != nil {
 		return nil, err
 	}
 	base := b.bases[repo]
@@ -106,11 +114,15 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if _, err := os.Lstat(w.Root); !os.IsNotExist(err) {
 		return nil, fmt.Errorf("workspace path unavailable: %s", w.Root)
 	}
+	var env []string
+	if source.ownHooks() { // Git would also take some from the new worktree, where an agent can have committed them
+		env = []string{gitConfig("core.hooksPath=" + hooks)}
+	}
 	switch b.Backend {
 	case Git:
-		_, err = command(ctx, repo, Git, "worktree", "add", "-b", w.Branch, w.Root, w.Base)
+		_, err = commandWith(ctx, repo, env, Git, "worktree", "add", "-b", w.Branch, w.Root, w.Base)
 	case Worktrunk:
-		_, err = command(ctx, repo, "wt", "switch", "--create", w.Branch, "--base", w.Base, "--path", w.Root, "--no-cd", "--no-hooks")
+		_, err = commandWith(ctx, repo, env, "wt", "switch", "--create", w.Branch, "--base", w.Base, "--path", w.Root, "--no-cd", "--no-hooks")
 	default:
 		return nil, fmt.Errorf("unknown workspace backend %q", b.Backend)
 	}
@@ -125,7 +137,7 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if head != w.Base {
 		return nil, fmt.Errorf("workspace %s: expected base %s, got %s", w.Root, w.Base, head)
 	}
-	c, err := b.Trust.admit(ctx, w.Root)
+	c, err := b.Trust.made(ctx, source, w.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +236,7 @@ func (w *Checkout) CheckRemovable(ctx context.Context, recordedHead string) erro
 	}
 	if dirty {
 		// Only a filter of the repository's own can be turned off.
-		if env, err := w.overrides(ctx); err != nil || len(env) == 0 {
+		if _, off, err := w.overrides(ctx); err != nil || len(off) == 0 {
 			return errors.Join(fmt.Errorf("workspace changed"), err)
 		}
 		return fmt.Errorf("workspace changed, or only seems to: Mola has no record that a filter in the repository's Git config was there before the run, so it didn't run it. If git status --ignored in %s lists nothing, remove it with git worktree remove", w.Root)
@@ -278,7 +290,7 @@ func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
 		return err
 	}
 	// Git looks at the files first, as Inspect did.
-	env, err := w.overrides(ctx)
+	env, _, err := w.overrides(ctx)
 	if err != nil {
 		return err
 	}

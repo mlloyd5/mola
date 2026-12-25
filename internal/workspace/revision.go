@@ -49,7 +49,7 @@ func (c *checkout) dirty(ctx context.Context, l look) (bool, error) {
 	if l.ignored {
 		args = append(args, "--ignored")
 	}
-	status, err := gitFiltered(ctx, c.root, append(append(args, "--"), l.specs...)...)
+	status, err := c.gitFiltered(ctx, c.root, append(append(args, "--"), l.specs...)...)
 	if err != nil {
 		return false, err
 	}

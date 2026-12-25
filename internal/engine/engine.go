@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -503,7 +504,12 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		}
 		return harness.Result{}, agentName, err
 	}
-	ctx = rs.trust.Begin(ctx, append([]string{workdir, e.Project.Dir}, dirs...)...)
+	seen := append([]string{workdir, e.Project.Dir}, dirs...)
+	limited := agent.Checked() || rs.review != nil
+	if limited {
+		seen = append(seen, e.workdirs(rs)...)
+	}
+	ctx = rs.trust.Begin(ctx, limited, seen...)
 	h, err := e.Project.Harness(agent.Harness)
 	if err != nil {
 		return harness.Result{}, agentName, err
@@ -650,6 +656,32 @@ func (e *Engine) resolveWorkdir(stepID, wdTmpl string, tctx *Context) (string, e
 		wd = filepath.Join(e.Project.Dir, wd)
 	}
 	return wd, nil
+}
+
+// workdirs lists the directories that any step of the flow may use, as far as
+// that can be told now. A template can need the result of an earlier step.
+func (e *Engine) workdirs(rs *runState) []string {
+	var dirs []string
+	for _, r := range e.Project.Repos {
+		dirs = append(dirs, r.Path)
+	}
+	add := func(st *config.Step, agent, tmpl string, tctx *Context) {
+		for _, name := range append([]string{agent}, e.Project.Agents[agent].Pool...) {
+			if dir, err := e.resolveWorkdir(st.ID, cmp.Or(tmpl, e.Project.Agents[name].Workdir), tctx); err == nil {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	for _, st := range rs.flow.Steps {
+		add(st, st.Agent, st.Workdir, rs.ctx)
+		if pa := st.Parallel; pa != nil {
+			add(st, pa.Judge, "", rs.ctx)
+			for i, b := range pa.Resolved() {
+				add(st, b.Agent, b.Workdir, e.branchContext(rs.ctx, &BranchInfo{Index: i, Agent: b.Agent}))
+			}
+		}
+	}
+	return dirs
 }
 
 func (e *Engine) execScore(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {

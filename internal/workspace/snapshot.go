@@ -53,7 +53,7 @@ type Change struct{ Kind, Path string }
 // can't tell who made a change, only that there is one.
 type Snapshot struct {
 	plan    plan
-	trusted filters
+	trusted map[string]filters
 	run     *Trust // nil if it wasn't taken for a run
 	before  state
 	kept    []kept
@@ -120,7 +120,7 @@ func Take(ctx context.Context, r Rules) (*Snapshot, error) {
 			return nil, err
 		}
 	}
-	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(filters), before: *newState()}
+	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(map[string]filters), before: *newState()}
 	s.run, _ = ctx.Value(runKey{}).(*Trust)
 	if err = p.captureControl(ctx, &s.before); err != nil {
 		return nil, err
@@ -176,18 +176,10 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	after := newState()
 	err := s.plan.captureControl(ctx, after)
 	if err != nil {
-		s.run.broke(s.plan.repos, "Mola could not compare it after a call")
+		s.run.broke(s.plan.repos, unclear)
 		return nil, err
 	}
-	control, err := s.before.control.changes(after.control)
-	control = slices.DeleteFunc(control, func(i item) bool { return s.before.installs(i, after.control.files[i]) })
-	if err != nil || len(control) > 0 {
-		var paths []string
-		for _, i := range control {
-			paths = append(paths, s.plan.show(i))
-		}
-		s.run.broke(s.plan.repos, "a call changed control files: "+strings.Join(paths, ", "))
-	}
+	control, err := s.before.controlChanges(after)
 	found := map[string][]item{ChangeControl: control}
 	errs := []error{err}
 	// Git may not be able to look at the rest of what a call tampered with.
@@ -211,6 +203,8 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 			found[k.kind] = append(found[k.kind], more...)
 		}
 	}
+	err = errors.Join(errs...)
+	s.breaks(found, err)
 	seen := map[string]bool{}
 	var out []Change
 	for _, kind := range []string{ChangeProtected, ChangeControl, ChangeFrozen} {
@@ -226,12 +220,51 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 			}
 		}
 	}
-	return out, errors.Join(errs...)
+	return out, err
+}
+
+const unclear = "Mola could not compare all of it after a call"
+
+// breaks tells the run if a call changed what a new worktree starts from: control
+// files, on disk or in what was staged or committed, and the commit or branch of
+// a checkout that must not change.
+func (s *Snapshot) breaks(found map[string][]item, err error) {
+	var control, moved []string
+	for _, i := range found[ChangeControl] {
+		control = append(control, s.plan.show(i))
+	}
+	for _, i := range found[ChangeFrozen] {
+		switch {
+		case i.root != "" && (i.name == "HEAD" || strings.HasPrefix(i.name, "refs/heads/")):
+			moved = append(moved, s.plan.show(i))
+		case slices.ContainsFunc(s.plan.control, func(dir string) bool { return below(dir, i.name) }):
+			control = append(control, s.plan.show(i))
+		}
+	}
+	var how []string
+	if len(control) > 0 {
+		how = append(how, "a call changed control files: "+strings.Join(unique(control), ", "))
+	}
+	if len(moved) > 0 {
+		how = append(how, "a call moved "+strings.Join(unique(moved), ", "))
+	}
+	if err != nil {
+		how = append(how, unclear)
+	}
+	if len(how) > 0 {
+		s.run.broke(s.plan.repos, strings.Join(how, "; "))
+	}
 }
 
 // Covers reports whether every directory that must not change is in Git.
 // Outside it, Changes notices only control files.
 func (s *Snapshot) Covers() bool { return len(s.plan.frozen) == len(s.plan.rules.Frozen) }
+
+// controlChanges lists the control files that aren't as they were in s.
+func (s *state) controlChanges(after *state) ([]item, error) {
+	found, err := s.control.changes(after.control)
+	return slices.DeleteFunc(found, func(i item) bool { return s.installs(i, after.control.files[i]) }), err
+}
 
 // installs reports a new hook that is the same in the checkout it came from.
 // Tools such as Husky keep hooks in a directory that Git ignores, so a new

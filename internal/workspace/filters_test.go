@@ -92,6 +92,28 @@ func TestFiltersFromBeforeTheCallRun(t *testing.T) {
 	}
 }
 
+// Two repositories can use one name for different filters.
+func TestFiltersArePerRepository(t *testing.T) {
+	t.Parallel()
+	dir, lib := guarded(t), guarded(t)
+	filterFiles(t, dir, "tr a-z A-Z")
+	filterFiles(t, lib, "tr a-z b-za")
+	rules := protectRules(dir, "s_test.go")
+	rules.Frozen = []Frozen{{Dir: lib, Whole: true}}
+	call := func() { run(t, dir, "add", "s_test.go"); run(t, dir, "commit", "-qm", "as it was") }
+	if got := changes(t, rules, call); got != "" {
+		t.Error(got)
+	}
+	ctx := (&Trust{}).Begin(t.Context(), true, dir, lib)
+	for _, repo := range []string{dir, lib} {
+		if c, err := findCheckout(ctx, repo); err != nil {
+			t.Error(err)
+		} else if env, _, err := c.overrides(ctx); err != nil || len(env) > 0 {
+			t.Error("another filter runs:", env, err)
+		}
+	}
+}
+
 // Files changed in a submodule still count as uncommitted.
 func TestRevisionLooksInSubmodules(t *testing.T) {
 	dir := repository(t)
