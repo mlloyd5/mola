@@ -27,15 +27,14 @@ func cmdAgents(ctx context.Context, p *config.Project, scan *secret.Scanner, nam
 	if len(names) == 0 {
 		names = slices.Sorted(maps.Keys(p.Agents))
 	}
+	versions := map[string]string{}
 	for i, name := range names {
 		if i > 0 {
 			fmt.Fprintln(out)
 		}
 		fmt.Fprintln(out, displayName(name))
 		lines := agentLines(p, name)
-		if q, err := qualifiedLine(ctx, p, name); err != nil {
-			return err
-		} else if q != "" {
+		if q := qualifiedLine(ctx, p, name, versions); q != "" {
 			lines = append(lines, q)
 		}
 		for _, line := range lines {
@@ -47,27 +46,32 @@ func cmdAgents(ctx context.Context, p *config.Project, scan *secret.Scanner, nam
 
 // qualifiedLine compares the version that passed mola doctor -live with the
 // installed one. It is empty for a harness without live checks, and the CLI is
-// asked for its version only if there is something to compare.
-func qualifiedLine(ctx context.Context, p *config.Project, name string) (string, error) {
+// asked for its version only if there is something to compare. versions keeps
+// the answers, because agents share CLIs and one that hangs takes a while.
+func qualifiedLine(ctx context.Context, p *config.Project, name string, versions map[string]string) string {
 	a := p.Agents[name]
 	cli, _ := harness.CLIOf(a.Harness)
 	if p.Custom(a) || !cli.Live {
-		return "", nil
+		return ""
 	}
 	q, err := readQualification(p, a.Harness)
 	if err != nil {
-		return "", err
+		return label("qualified", "unknown: "+err.Error())
 	}
 	now := ""
 	if q != nil {
 		env, unset := agentCLIEnv(a)
-		now, _ = cli.Version(ctx, env, unset) // unknown says enough
+		key := fmt.Sprintf("%q", []any{a.Harness, env, unset})
+		if _, ok := versions[key]; !ok {
+			versions[key], _ = cli.Version(ctx, env, unset) // unknown says enough
+		}
+		now = versions[key]
 	}
 	text := qualified(q, now)
 	if q == nil && a.Harness == "codex" {
 		text += ". This adapter follows Codex's documentation and has never run with the real CLI"
 	}
-	return label("qualified", text), nil
+	return label("qualified", text)
 }
 
 // sendsTo names the company that gets the agent's code and prompts.

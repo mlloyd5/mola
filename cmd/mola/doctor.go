@@ -44,7 +44,7 @@ func readQualification(p *config.Project, name string) (*qualification, error) {
 	}
 	var q qualification
 	if err := json.Unmarshal(b, &q); err != nil {
-		return nil, fmt.Errorf("%s: %w; delete it and run mola doctor -live again", path, err)
+		return nil, fmt.Errorf("%s can't be read: %w; mola doctor -live replaces it", path, err)
 	}
 	return &q, nil
 }
@@ -226,11 +226,11 @@ func (d *doctor) check(ctx context.Context, s subject) (*checkup, error) {
 	if !cli.Live {
 		return nil, nil
 	}
-	q, err := readQualification(d.p, s.name)
-	if err != nil {
-		return nil, err
+	if q, err := readQualification(d.p, s.name); err != nil {
+		d.line("qualified", "unknown: "+err.Error())
+	} else {
+		d.line("qualified", qualified(q, version))
 	}
-	d.line("qualified", qualified(q, version))
 	h, err := d.p.Harness(s.name)
 	if err != nil {
 		return nil, err

@@ -138,7 +138,7 @@ func TestDoctorLiveQualifies(t *testing.T) {
 	agents := func(name string) string {
 		t.Helper()
 		var out strings.Builder
-		if err := cmdAgents(t.Context(), d.p, d.p.Secrets(), []string{name}, &out); err != nil {
+		if err := cmdAgents(t.Context(), d.p, d.p.Secrets(), strings.Fields(name), &out); err != nil {
 			t.Fatal(err)
 		}
 		return out.String()
@@ -173,4 +173,39 @@ func TestDoctorLiveQualifies(t *testing.T) {
 	}
 	has(t, out, "denied write  failed: an agent with access: read created probe.txt")
 	has(t, agents("reviewer"), "qualified     no: denied write failed with 2.1.360 on ")
+
+	// A damaged result hides neither the other agents nor the way to fix it.
+	path := qualificationPath(d.p, "claude-code")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	has(t, agents(""), "reviewer\n", "qualified     unknown: "+path+" can't be read: ", "mola doctor -live replaces it\n", "own\n  runs ")
+	t.Setenv("DISOBEY", "")
+	if out, err = d.run("y\n", "-live", "reviewer"); err != nil {
+		t.Error(out, err)
+	}
+	has(t, agents("reviewer"), "qualified     yes: ")
+}
+
+func TestAgentsAsksEachCLIOnce(t *testing.T) {
+	d := newDoctorTest(t, `
+agents:
+  a: {harness: claude-code}
+  b: {harness: claude-code, access: read}
+  c: {harness: claude-code}
+  other: {harness: claude-code, env: {CLAUDE_CONFIG_DIR: /elsewhere}}
+`)
+	for _, key := range []string{"OPENAI_API_KEY", "OPENAI_ADMIN_KEY"} {
+		t.Setenv(key, "") // whatever is set here is hidden from b, which makes its environment another one
+	}
+	if err := (qualification{Harness: "claude-code", Version: "2.1.357 (Claude Code)"}).save(d.p); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := cmdAgents(t.Context(), d.p, d.p.Secrets(), nil, &out); err != nil || strings.Count(out.String(), "qualified     yes: ") != 4 {
+		t.Fatal(out.String(), err)
+	}
+	if b, _ := os.ReadFile(d.log); strings.Count(string(b), "--version") != 3 {
+		t.Errorf("%s", b)
+	}
 }
