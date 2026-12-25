@@ -665,7 +665,7 @@ agents:
 steps:
   think: {agent: coder, prompt: x, next: many, after: [{name: tests, run: y, retries: 2}]}
   many:
-    parallel: {count: 3, agent: other, prompt: x, branches: [{agent: echo}]}
+    parallel: {count: 3, concurrency: 2, agent: other, prompt: x, branches: [{agent: echo}]}
     next: pick
   pick: {agent: pool, prompt: x, timeout: 90s, next: test}
   test: {gate: "go   test\n./...", then: done, else: fail}
@@ -683,8 +683,9 @@ steps:
 		"f: 6 steps, a run stops at $5.00 or 2h or 50 step visits, at most 3 runs for the same issue",
 		"  think  agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1h)",
 		"           hooks: before clean, after tests (retries 2)",
-		"  many   1 at once, agent echo: echo, no model call (30m)",
-		"         2 at once, agent other: codex, its default model, access not limited, cost not known (30m)",
+		"  many   3 branches, 2 at once:",
+		"           agent echo: echo, no model call (30m)",
+		"           2 × agent other: codex, its default model, access not limited, cost not known (30m)",
 		"  pick   agent pool, one of:",
 		"           agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1m30s)",
 		"           agent other: codex, its default model, access not limited, cost not known (1m30s)",

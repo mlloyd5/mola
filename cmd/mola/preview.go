@@ -134,9 +134,23 @@ func parallelText(p *config.Project, st *config.Step) []string {
 			names = append(names, b.Agent)
 		}
 	}
+	total := len(pa.Resolved())
+	how := fmt.Sprintf("%d at once", total)
+	if pa.Concurrency > 0 && pa.Concurrency < total {
+		how = fmt.Sprintf("%d branches, %d at once", total, pa.Concurrency)
+	}
 	var out []string
-	for _, name := range names {
-		out = append(out, agentText(p, st, name, fmt.Sprintf("%d at once, ", count[name]))...)
+	if len(names) == 1 {
+		out = agentText(p, st, names[0], how+", ")
+	} else {
+		out = []string{how + ":"}
+		for _, name := range names {
+			times := "  "
+			if count[name] > 1 {
+				times = fmt.Sprintf("  %d × ", count[name])
+			}
+			out = append(out, agentText(p, st, name, times)...)
+		}
 	}
 	if pa.Judge != "" {
 		out = append(out, agentText(p, st, pa.Judge, "judge, ")...)
