@@ -644,7 +644,7 @@ func TestAdvanceAfterAFailedRun(t *testing.T) {
 func TestPreview(t *testing.T) {
 	b := &bench{t, t.TempDir()}
 	b.write("mola.yaml", `agents:
-  coder: {harness: claude-code, model: opus, timeout: 1h}
+  coder: {harness: claude-code, model: opus, timeout: 1h, access: edit, limits: {turns: 30, usd: 2}}
   other: {harness: codex}
   echo: {harness: echo}
   pool: {pool: [coder, other]}
@@ -664,12 +664,12 @@ steps:
 	}
 	want := []string{
 		"f: 4 steps, a run stops at $5.00 or 2h or 50 step visits, at most 3 runs for the same issue",
-		"  think  agent coder: claude-code, opus (1h)",
+		"  think  agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1h)",
 		"  many   1 at once, agent echo: echo, no model call (30m)",
-		"         2 at once, agent other: codex, its default model (30m)",
+		"         2 at once, agent other: codex, its default model, access not limited (30m)",
 		"  pick   agent pool, one of:",
-		"           agent coder: claude-code, opus (1m30s)",
-		"           agent other: codex, its default model (1m30s)",
+		"           agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1m30s)",
+		"           agent other: codex, its default model, access not limited (1m30s)",
 		"  test   gate: go test ./... (30m)",
 	}
 	if got := preview(p, "f"); !slices.Equal(got, want) {

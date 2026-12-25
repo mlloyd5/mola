@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
@@ -40,7 +39,7 @@ func limitText(l config.Limits) string {
 		stops = append(stops, fmt.Sprintf("$%.2f", l.MaxCostUSD))
 	}
 	if l.MaxDuration > 0 {
-		stops = append(stops, short(l.MaxDuration.D()))
+		stops = append(stops, shortDuration(l.MaxDuration.D()))
 	}
 	if l.MaxSteps > 0 {
 		stops = append(stops, plural(l.MaxSteps, "step visit"))
@@ -64,22 +63,10 @@ func limitText(l config.Limits) string {
 	return text
 }
 
-// short leaves out the zero parts at the end: 30m, not 30m0s.
-func short(d time.Duration) string {
-	s := d.String()
-	if strings.HasSuffix(s, "m0s") {
-		s = strings.TrimSuffix(s, "0s")
-	}
-	if strings.HasSuffix(s, "h0m") {
-		s = strings.TrimSuffix(s, "0m")
-	}
-	return s
-}
-
 // stepText is who or what does a step, a line for each kind of agent.
 func stepText(p *config.Project, st *config.Step) []string {
 	command := func(kind, text string) []string {
-		return []string{fmt.Sprintf("%s: %s (%s)", kind, truncate(strings.Join(strings.Fields(text), " "), 60), short(engine.StepTimeout(st, config.Agent{})))}
+		return []string{fmt.Sprintf("%s: %s (%s)", kind, truncate(strings.Join(strings.Fields(text), " "), 60), shortDuration(engine.StepTimeout(st, config.Agent{})))}
 	}
 	switch {
 	case st.Parallel != nil:
@@ -123,13 +110,26 @@ func agentText(p *config.Project, st *config.Step, name, before string) []string
 		}
 		return out
 	}
-	model := a.Model
+	model, may := a.Model, "access "+a.Access
+	if a.Access == "" {
+		may = "access not limited"
+	}
 	_, custom := p.Harnesses[a.Harness]
 	switch {
 	case a.Harness == "echo" && !custom:
-		model = "no model call"
+		model, may = "no model call", ""
 	case model == "":
 		model = "its default model"
 	}
-	return []string{fmt.Sprintf("%sagent %s: %s, %s (%s)", before, name, a.Harness, model, short(engine.StepTimeout(st, a)))}
+	parts := []string{a.Harness, model}
+	if may != "" {
+		parts = append(parts, may)
+	}
+	if t := a.Limits.Turns; t != nil {
+		parts = append(parts, plural(*t, "turn"))
+	}
+	if c := a.Limits.USD; c != nil {
+		parts = append(parts, fmt.Sprintf("$%g a call", *c))
+	}
+	return []string{fmt.Sprintf("%sagent %s: %s (%s)", before, name, strings.Join(parts, ", "), shortDuration(engine.StepTimeout(st, a)))}
 }
