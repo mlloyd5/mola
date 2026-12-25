@@ -301,7 +301,7 @@ func (s *Store) Findings(ctx context.Context, q FindingFilter) ([]Finding, error
 	return out, rows.Err()
 }
 
-// visible hides holdout runs from @reader, which is '' for the operator.
+// visible hides holdout runs from @reader, which is ” for the operator.
 const visible = `(@reader='' OR f.run_id=@reader OR NOT EXISTS(SELECT 1 FROM run_profiles p WHERE p.run_id=f.run_id AND p.holdout))`
 
 // Finding returns one finding, for reader as in FindingFilter.

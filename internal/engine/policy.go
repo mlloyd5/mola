@@ -89,8 +89,12 @@ func describe(changes []workspace.Change, access string) string {
 		workspace.ChangeControl:   "control files",
 		workspace.ChangeFrozen:    "read-only for this agent",
 	}
-	if access != harness.AccessEdit {
+	switch access {
+	case harness.AccessEdit:
+	case harness.AccessNone, harness.AccessRead:
 		names[workspace.ChangeFrozen] = "although access is " + access
+	default:
+		names[workspace.ChangeFrozen] = "although a reviewer must not change anything"
 	}
 	var parts []string
 	for _, kind := range []string{workspace.ChangeProtected, workspace.ChangeControl, workspace.ChangeFrozen} {

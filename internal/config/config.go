@@ -211,9 +211,10 @@ type Step struct {
 	Regress string `yaml:"regress"` // score got worse than best (optional, defaults to else)
 	Plateau string `yaml:"plateau"` // patience exhausted (optional, run ends as plateau)
 
-	Output    string   `yaml:"output"` // text (default) | json
-	Timeout   Duration `yaml:"timeout"`
-	MaxVisits int      `yaml:"max_visits"`
+	Output      string   `yaml:"output"`       // text (default) | json | review (see review.go)
+	ReviewInput string   `yaml:"review_input"` // template: the file to review, relative to project dir
+	Timeout     Duration `yaml:"timeout"`
+	MaxVisits   int      `yaml:"max_visits"`
 
 	StepHooks `yaml:",inline"` // prompt, parallel (see hooks.go)
 }
@@ -607,8 +608,8 @@ func (p *Project) validateFlow(fl *Flow) error {
 		if err := p.checkRepos("step "+st.ID, st.Repos); err != nil {
 			return err
 		}
-		if st.Output != "" && st.Output != "text" && st.Output != "json" {
-			return fmt.Errorf("step %s: output must be text or json", st.ID)
+		if st.Output != "" && st.Output != "text" && st.Output != "json" && st.Output != OutputReview {
+			return fmt.Errorf("step %s: output must be text, json or review", st.ID)
 		}
 		var err error
 		switch st.Kind {
@@ -664,6 +665,9 @@ func (p *Project) validateFlow(fl *Flow) error {
 					break
 				}
 			}
+		}
+		if err == nil {
+			err = p.checkReview(st)
 		}
 		if err != nil {
 			return err

@@ -240,9 +240,10 @@ func blames(watched, dir string, whole bool) bool {
 }
 
 // checkSharedWorkdir refuses branches that share a directory if one is checked
-// and another can write: Mola couldn't tell whose change it found.
+// and another can write: Mola couldn't tell whose change it found. Reviewers
+// all have to leave it alone, so there a change counts against every one.
 func (p *Project) checkSharedWorkdir(st *Step) error {
-	if st.Parallel.Worktree {
+	if st.Parallel.Worktree || st.Output == OutputReview {
 		return nil
 	}
 	type run struct {
