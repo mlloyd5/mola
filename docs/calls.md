@@ -6,6 +6,7 @@ Every prompt an agent answers is one call: an ordinary prompt step, one branch o
 mola show <run-id>                  # each step with its calls: outcome, turns, session
 mola calls <run-id>                 # everything recorded, as JSON
 mola calls -prompts <run-id>        # the prompt each call was given
+mola calls -hooks <run-id>          # results of the hooks around the calls
 mola purge -prompts                 # delete saved prompts
 ```
 
@@ -25,7 +26,7 @@ mola purge -prompts                 # delete saved prompts
 | `cancelled` | Mola stopped it because the run ended: `max_duration`, an operator's stop, or Mola itself being stopped. `detail` says which. |
 | `interrupted` | The worker disappeared, so nobody knows how the call ended. |
 
-Any outcome but `ok` fails the call. `violation`, `timeout` and `cancelled` are Mola's own reasons. They are never guessed from the exit code or from what the CLI printed on its way out.
+Any outcome but `ok` fails the call. An `ok` call can still be refused by an [`after` hook](hooks.md), which has its own result. `violation`, `timeout` and `cancelled` are Mola's own reasons. They are never guessed from the exit code or from what the CLI printed on its way out.
 
 So far only the Claude Code adapter reports the full list, with `turns`, `denials` and `cache_read_tokens`. [Codex](vendors.md#codex) has no limits on turns or cost, and doesn't report turns. Mola reads `rate_limited` and `auth` from the text of its message, so either can also show up as `error`. Pi, OpenCode and custom commands end as `ok`, `error`, `violation`, `timeout`, `cancelled` or `interrupted`. All but custom commands report a `session_id`. A call that Mola stopped usually has none, because these CLIs report it with their result. Codex reports it at the start.
 

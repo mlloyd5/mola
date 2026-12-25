@@ -1,0 +1,17 @@
+description: Offline hooks demo (a check refuses the first answer)
+# The echo agent answers with its own prompt. The check wants a second attempt,
+# so it refuses the first answer, and Mola asks again with the reason.
+# A real version: the agent edits code, and `after` runs the tests.
+steps:
+  write:
+    agent: dry
+    prompt: Describe the change.
+    before:
+      - {name: has-git, run: git --version}
+    after:
+      - name: says-more
+        retries: 2
+        run: |
+          grep -q "attempt 2" "$MOLA_OUTPUT_FILE" && exit 0
+          echo "Too short: say why the change is needed."
+          exit 1
