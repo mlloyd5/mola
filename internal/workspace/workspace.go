@@ -192,7 +192,7 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if err != nil {
 		return nil, err
 	}
-	b.Trust.learn(ctx, source, c) // a worktree can have config of its own
+	b.Trust.learnWith(ctx, c, source) // a worktree can have config of its own
 	return w, nil
 }
 
