@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -401,7 +402,7 @@ func printTicket(w io.Writer, v ticketView) {
 	if t.Assignee != "" {
 		fmt.Fprintf(w, "assignee %s\n", displayName(t.Assignee))
 	}
-	if t.DeferUntil != "" {
+	if until, err := time.Parse(time.RFC3339, t.DeferUntil); err == nil && until.After(time.Now()) {
 		fmt.Fprintf(w, "deferred until %s\n", t.DeferUntil)
 	}
 	if len(t.Labels) > 0 {

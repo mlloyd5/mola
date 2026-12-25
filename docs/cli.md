@@ -291,7 +291,7 @@ These commands write. Each prints the ticket's new revision, and `new` prints th
 | `mola ticket link <id>` | `-blocked-by`, `-blocks`, `-related`, `-from`, `-parent` | Links it to another ticket |
 | `mola ticket unlink <id>` | the same | Removes a link |
 | `mola ticket defer <id>` | `-until` | Hides it until you reopen it. With a time such as `2027-01-31T09:00:00Z`, it stays open and only waits until then |
-| `mola ticket reopen <id>` | | Opens a closed or deferred ticket |
+| `mola ticket reopen <id>` | | Opens a closed or deferred ticket, also one that waits for a date |
 | `mola ticket claim` | | For a run: takes the ticket that it was started for |
 | `mola ticket release <id>` | `-force` | Takes it back from its run. `-force` also while the run is at work |
 | `mola ticket close <id>` | `-note`, `-force` | Closes it. `-force` also with open child tickets |

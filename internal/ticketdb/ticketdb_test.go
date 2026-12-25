@@ -725,6 +725,24 @@ func TestCloseWithChildren(t *testing.T) {
 	if ready, _ := s.Ready(ctx); !slices.ContainsFunc(ready, func(r Ticket) bool { return r.ID == later.ID }) {
 		t.Fatal("reopened ticket isn't ready")
 	}
+	// So does reopening one that only waits for a date, which stays open.
+	if _, err := s.Defer(ctx, Operator, later.ID, ticket.Guard{}, "2999-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Reopen(ctx, Operator, later.ID, ticket.Guard{}); err != nil || got.Status != StatusOpen || got.DeferUntil != "" {
+		t.Fatal("reopen didn't end the wait:", got, err)
+	}
+	if ready, _ := s.Ready(ctx); !slices.ContainsFunc(ready, func(r Ticket) bool { return r.ID == later.ID }) {
+		t.Fatal("reopened ticket isn't ready")
+	}
+	// A date that has passed leaves nothing to end, and a new revision would
+	// be new work.
+	if _, err := s.Defer(ctx, Operator, later.ID, ticket.Guard{}, "2000-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reopen(ctx, Operator, later.ID, ticket.Guard{}); err == nil {
+		t.Fatal("reopened an open ticket that waits for nothing")
+	}
 }
 
 func TestReady(t *testing.T) {
