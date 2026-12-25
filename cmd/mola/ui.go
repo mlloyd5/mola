@@ -229,6 +229,10 @@ func (m dashboard) textFits() bool { return m.height-4-len(m.below()) > 0 }
 // textEnd reports whether the last line of the text is on screen.
 func (m dashboard) textEnd() bool { return m.textFits() && m.offset+m.page() >= len(m.text) }
 
+// shortScreen is the height below which messages get one line, to leave room
+// for the rows.
+const shortScreen = 12
+
 // below is what stands between the rows and the key hints: the selected
 // row's detail and the message, or a question, which is never cut off.
 func (m dashboard) below() []string {
@@ -242,7 +246,7 @@ func (m dashboard) below() []string {
 	out := []string{muted.Render(" " + detail)}
 	msg := m.wrapped(m.eng.Store.Secrets.Redact(m.notice()))
 	most := 3
-	if m.height < 12 {
+	if m.height < shortScreen {
 		most = 1
 	}
 	if len(msg) > most {

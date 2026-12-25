@@ -121,7 +121,7 @@ func (p prompt) start() decision {
 	await(jobs)
 	d := decision{message: startMessage(jobs), failed: map[string]mark{}}
 	for _, it := range p.items {
-		if byWorker[it.worker].err != nil && len(p.items) > 1 {
+		if byWorker[it.worker].err != nil && p.marks {
 			d.failed[it.key] = it.mark
 		}
 	}
