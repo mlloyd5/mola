@@ -59,6 +59,12 @@ In a run, once an agent with limits has started, Mola makes worktrees with Git
 hooks off and runs only filters that it knew before that agent. If a file needs
 a filter that is off, the worktree isn't made and the message says what helps.
 
+Mola makes the worktree without files first and reads the config there, since
+includes and a worktree's own config can make it differ from the project's. It
+turns off what it doesn't know and sets nothing else. If it put an old value in
+place of a new one, Git LFS could leave pointers where the files should be, and
+nobody would notice.
+
 Creating a worktree runs Git outside the agent's limits, and Git can take a
 hook from many places: the Git directory, a commit, an include that only
 worktrees use, a file that Husky starts. With hooks off there is no list of

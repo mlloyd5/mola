@@ -93,13 +93,13 @@ The call doesn't start if Mola may not read all of the directory, or if it has m
 Git runs filters, such as those of Git LFS, when it compares files and when it checks them out. Once an agent with limits has started (one with `access` or `protect`, or a reviewer), Mola's own Git runs only the filters that it knew before:
 
 - those in your own Git config, always
-- those in the config of the project, the repos in `mola.yaml` and the workdirs of all steps, as they were just before that agent started. So its [`before` hooks](hooks.md) can still set one up.
+- those in the config of the project, the repos in `mola.yaml` and the workdirs of all steps, from before that agent started. So its [`before` hooks](hooks.md) can still set one up.
 
-A filter that changes or disappears later runs as it was. One that is new is off, and so is one in a repository that Mola got to know late, for example because a `workdir` is the output of an earlier step, or because the repository is a submodule. The same goes for what Git LFS can start or go by in a repository's config: extensions, transfer agents, `core.sshCommand`, `credential.helper`, `lfs.storage` and `lfs.fetchexclude`.
+Git decides which of these applies in a checkout, also if the config includes other files or a worktree has config of its own. A filter that is new or whose setting changed is off, and so is one in a repository that Mola got to know late, for example because a `workdir` is the output of an earlier step, or because the repository is a submodule. The same goes for what Git LFS can start or go by in a repository's config: extensions, transfer agents, `core.sshCommand`, `credential.helper`, `lfs.storage`, `lfs.fetchinclude`, `lfs.fetchexclude` and `lfs.skipdownloaderrors`.
 
-Where a filter is off, Mola compares files as they are on disk. If it needs the filter, it stops and names the file and the filter:
+If a filter that was in use in a checkout changes or disappears, Mola still compares the files there with the old one. Where a filter is off, Mola compares files as they are on disk. If it needs the filter, it stops and names the file and the filter:
 
-- A [new worktree](#new-worktrees) isn't created if a file in it needs one.
+- A [new worktree](#new-worktrees) isn't created if a file in it needs one that is off or gone. The same goes for a file in the patch that a named experiment starts from.
 - A call with `protect` doesn't start if a matching file needs one and isn't as it was staged.
 - `checkpoint: tracked` fails if a changed file needs one.
 
@@ -111,6 +111,8 @@ The first LFS file in a repository makes Git LFS install its Git hooks, which en
 
 Mola saves which filters it trusted with each parallel candidate, so `mola cleanup` uses the same ones. A candidate from an older version has no such record, and the filters of its repository stay off. A worktree can then seem changed although it isn't, and Mola keeps it. The message says how to check it and remove it yourself.
 
+A [replay](../README.md#named-experiments-and-promotion) runs in a fresh clone, which has only the filters in your own Git config.
+
 ### Partial clones
 
 A partial clone works as long as it has what is checked out. If an object is missing, the call fails and nothing is compared. A saved patch needs more: every file that changed since the base commit, also one outside a sparse checkout, for example after a merge. If one is missing, the candidate fails. Run `git fetch --refetch --no-filter` in the repository to get everything, then start a new run.
@@ -121,7 +123,9 @@ Until an agent with limits starts, Mola creates worktrees as Git does, with your
 
 If a new worktree needs something that your `post-checkout` hook does, put it in a [`before` hook](hooks.md) of the step. That runs in every worktree, before the agent.
 
-Git fetches nothing for such a worktree, so a [partial clone](#partial-clones) needs all files of the commit that it starts from. Git LFS can still download files. If an agent has changed `.lfsconfig` in that commit, LFS asks the server named there, and leaves out the files that it excludes. That file is a control file, so changing it ends a call with `access` as `violation`.
+Git fetches nothing for such a worktree, so a [partial clone](#partial-clones) needs all files of the commit that it starts from. Git LFS can still download files. If a download fails, the worktree isn't created.
+
+Two files can still leave LFS pointers in a new worktree instead of the real files. If an agent has changed `.lfsconfig` in the commit, LFS asks the server named there, leaves out the files that it excludes, and can be told there to go on after a failed download. If an agent has changed `.git/info/attributes`, Git may not use LFS for a file at all. Both are control files, so changing one ends a call with `access` as `violation`. With only `protect`, nothing reports it.
 
 ### Hooks that an install creates
 
@@ -148,7 +152,7 @@ Mola's state directory, `.claude/worktrees/` and other worktrees of the same rep
 - The files of a submodule that isn't checked out. A new commit recorded for it counts only if a pattern matches the submodule's own path.
 - Anything outside the directories above, branches and tags that an agent makes from a worktree that Mola created, and commits an `edit` agent makes on a branch that isn't checked out when the call ends.
 - Git config that another agent of the same repository swaps and puts back while Mola compares. In a parallel step, such an agent could make Mola's Git run a filter of its own.
-- With only `protect`: control files. That includes [`.lfsconfig`](#new-worktrees).
+- With only `protect`: control files. That includes [`.lfsconfig` and `.git/info/attributes`](#new-worktrees).
 - Scripts that a Git hook or a [filter](#filters) starts, apart from Husky's. List them in `protect`.
 - What a process does after the call. Mola [ends what the agent left running](calls.md#how-mola-stops-a-call) before it compares, but can't find a process that moved to its own process group, such as one started with `setsid`. It can still change a file later.
 - Mola's databases. Agents write to them legitimately, through `mola ticket`.
