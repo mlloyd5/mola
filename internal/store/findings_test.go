@@ -81,7 +81,7 @@ func TestFindingsAreCleanedAndBounded(t *testing.T) {
 	if !strings.HasPrefix(got.Title, "bad ") || !strings.HasPrefix(got.Body, "one\n\ttwo") || !strings.HasSuffix(got.Body, "[cut by Mola]") || len(got.Body) > maxBody+40 {
 		t.Errorf("%q %q… (%d bytes)", got.Title, got.Body[:20], len(got.Body))
 	}
-	if r, err := s.Reports(t.Context(), "r"); err != nil || len(r) != 1 || strings.Contains(r[0].Summary, "\x1b") {
+	if r, err := s.Reports(t.Context(), "r", ""); err != nil || len(r) != 1 || strings.Contains(r[0].Summary, "\x1b") {
 		t.Error(r, err)
 	}
 	if got := indexed(t, s, "hunter2hunter2hunter2"); got != "" {
@@ -141,12 +141,18 @@ func TestFindingsOfAHoldoutRun(t *testing.T) {
 		if err := s.CreateRun(ctx, &Run{ID: id, Flow: "f", Status: StatusRunning, StartedAt: time.Now(), Profile: Profile{Holdout: hold}}); err != nil {
 			t.Fatal(err)
 		}
-		review(t, s, id, Report{Agent: "a", Complete: true, Findings: []Finding{found("leaky", "a.go", 1, 1)}})
+		review(t, s, id, Report{Agent: "a", Complete: true, Findings: []Finding{found("leaky", "a.go", 1, 1)}}, Report{Branch: 1, Agent: "b", Detail: "leaky"})
 	}
 	for reader, want := range map[string]int{"": 2, "hold-true": 2, "hold-false": 1, "other": 1} {
 		got, err := s.Findings(ctx, FindingFilter{Reader: reader})
 		if err != nil || len(got) != want {
 			t.Errorf("%q sees %d findings, want %d (%v)", reader, len(got), want, err)
+		}
+		if r, err := s.Reports(ctx, "hold-true", reader); err != nil || len(r) != 2*(want-1) {
+			t.Errorf("%q sees %d reviews of the holdout run (%v)", reader, len(r), err)
+		}
+		if r, err := s.IncompleteReports(ctx, "", reader, 9); err != nil || len(r) != want {
+			t.Errorf("%q sees %d incomplete reviews, want %d (%v)", reader, len(r), want, err)
 		}
 		if _, err := s.Finding(ctx, 1, reader); (err == nil) != (want == 2) {
 			t.Errorf("%q reads the holdout's finding: %v", reader, err)

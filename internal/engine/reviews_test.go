@@ -120,7 +120,7 @@ func TestIncompleteReviews(t *testing.T) {
 			if got := strings.TrimSpace(steps[1].Output); !strings.HasPrefix(got, "false 0 0 0 b") {
 				t.Error("templates saw", got)
 			}
-			reports, err := e.Store.Reports(t.Context(), r.ID)
+			reports, err := e.Store.Reports(t.Context(), r.ID, "")
 			must(t, err)
 			bad := reports[0]
 			if bad.Complete {
@@ -149,7 +149,7 @@ func TestReviewNeedsOneCompleteReviewer(t *testing.T) {
 	if call := onlyCall(t, e, r.ID); call.Outcome != string(harness.Incomplete) {
 		t.Error(call.Outcome, call.Detail)
 	}
-	reports, err := e.Store.Reports(t.Context(), r.ID)
+	reports, err := e.Store.Reports(t.Context(), r.ID, "")
 	must(t, err)
 	if len(reports) != 1 || reports[0].Complete || reports[0].Branch != -1 || reports[0].Agent != "a" {
 		t.Errorf("%+v", reports)
@@ -240,7 +240,7 @@ func TestReviewIsDoneAgain(t *testing.T) {
 	if got := strings.TrimSpace(steps[2].Output); got != "true 0 0 0" {
 		t.Error(got)
 	}
-	reports, err := e.Store.Reports(t.Context(), r.ID)
+	reports, err := e.Store.Reports(t.Context(), r.ID, "")
 	must(t, err)
 	if len(reports) != 1 || reports[0].Seq != 2 {
 		t.Errorf("%+v", reports)

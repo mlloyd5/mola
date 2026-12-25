@@ -326,8 +326,9 @@ func (s *Store) Findings(ctx context.Context, q FindingFilter) ([]Finding, error
 	return out, rows.Err()
 }
 
-// visible hides holdout runs from @reader, which is ” for the operator.
-const visible = `(@reader='' OR f.run_id=@reader OR NOT EXISTS(SELECT 1 FROM run_profiles p WHERE p.run_id=f.run_id AND p.holdout))`
+// visible hides the reports r of holdout runs from @reader, which is empty for
+// the operator.
+const visible = `(@reader='' OR r.run_id=@reader OR NOT EXISTS(SELECT 1 FROM run_profiles p WHERE p.run_id=r.run_id AND p.holdout))`
 
 // Finding returns one finding, for reader as in FindingFilter.
 func (s *Store) Finding(ctx context.Context, id int64, reader string) (Finding, error) {
@@ -338,10 +339,24 @@ func (s *Store) Finding(ctx context.Context, id int64, reader string) (Finding, 
 	return f, err
 }
 
-// Reports lists the reviewers of a run, without their findings.
-func (s *Store) Reports(ctx context.Context, run string) ([]Report, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT run_id,seq,branch,step,agent,complete,detail,verdict,summary,workdir,head,dirty,at
- FROM review_reports WHERE run_id=? ORDER BY seq,branch`, run)
+const reportColumns = `SELECT r.run_id,r.seq,r.branch,r.step,r.agent,r.complete,r.detail,r.verdict,r.summary,r.workdir,r.head,r.dirty,r.at
+ FROM review_reports r `
+
+// Reports lists the reviewers of a run, without their findings, for reader as
+// in FindingFilter.
+func (s *Store) Reports(ctx context.Context, run, reader string) ([]Report, error) {
+	return s.reports(ctx, `WHERE r.run_id=@run AND `+visible+` ORDER BY r.seq,r.branch`, sql.Named("run", run), sql.Named("reader", reader))
+}
+
+// IncompleteReports lists the newest reviews of all runs that say nothing
+// about the code, back to the time since, or all if that is empty.
+func (s *Store) IncompleteReports(ctx context.Context, since, reader string, limit int) ([]Report, error) {
+	return s.reports(ctx, `WHERE NOT r.complete AND r.at>=@since AND `+visible+` ORDER BY r.at DESC,r.run_id,r.seq DESC,r.branch LIMIT @limit`,
+		sql.Named("since", since), sql.Named("reader", reader), sql.Named("limit", limit))
+}
+
+func (s *Store) reports(ctx context.Context, where string, args ...any) ([]Report, error) {
+	rows, err := s.db.QueryContext(ctx, reportColumns+where, args...)
 	if err != nil {
 		return nil, err
 	}

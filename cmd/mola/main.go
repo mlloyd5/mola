@@ -156,6 +156,9 @@ func run(args []string) (result error) {
 		return nil
 	}
 	cmd, cargs := rest[0], rest[1:]
+	if cmd == "finding" && len(cargs) > 0 && cargs[0] == "reproduce" {
+		defer func() { result = reproduceErr(result) }()
+	}
 
 	lvl := slog.LevelInfo
 	if *verbose {

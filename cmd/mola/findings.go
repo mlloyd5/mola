@@ -32,6 +32,7 @@ record what became of it.
                           and save its exit code and the end of its output.
                           Let it exit 1 if the problem is there and 0 if not.
                           Exit code: 0 reproduced, 1 not, 2 the command broke
+                          or Mola could not run it or save the result
   confirm <id> [-reason TEXT]   it is a real problem (operator only)
   dismiss <id> [-reason TEXT]   it isn't, or doesn't matter (operator only)
 `
@@ -106,7 +107,7 @@ func cmdFindings(ctx context.Context, p *config.Project, scan *secret.Scanner, a
 }
 
 func (c *findings) list(ctx context.Context, run, status string, limit int, asJSON bool) error {
-	list, reports := []store.Finding{}, []store.Report{}
+	list, reports, incomplete := []store.Finding{}, []store.Report{}, []store.Report{}
 	if c.ownOnly {
 		run = cmp.Or(run, c.run)
 	}
@@ -119,12 +120,16 @@ func (c *findings) list(ctx context.Context, run, status string, limit int, asJS
 			if err != nil {
 				return err
 			}
+			if r.Profile.Holdout && c.run != "" && r.ID != c.run {
+				return fmt.Errorf("run %q not found", run) // as if it weren't there, like its findings
+			}
 			if run = r.ID; c.ownOnly && run != c.run {
 				return errors.New("memory is off for this agent or flow (MOLA_MEMORY=off), so it can only list its own run's findings")
 			}
-			if reports, err = c.st.Reports(ctx, run); err != nil {
+			if reports, err = c.st.Reports(ctx, run, c.run); err != nil {
 				return err
 			}
+			incomplete = slices.DeleteFunc(slices.Clone(reports), func(r store.Report) bool { return r.Complete })
 		}
 		var err error
 		// One more, to know whether there are any.
@@ -132,18 +137,20 @@ func (c *findings) list(ctx context.Context, run, status string, limit int, asJS
 			return err
 		}
 	}
+	since := "" // the list goes back to the first review
 	if len(list) > limit {
 		list = list[:limit]
+		since = list[limit-1].At
 		fmt.Fprintf(c.errOut, "only the first %d; use -n for more\n", limit)
 	}
-	// Few findings can also mean that a reviewer failed.
-	defer func() {
-		for _, r := range reports {
-			if !r.Complete {
-				fmt.Fprintln(c.errOut, displayName(fmt.Sprintf("incomplete review: step %s, %s%s: %s", r.Step, branchName(r.Branch), r.Agent, truncate(oneLine(r.Detail), 300))))
-			}
+	if c.st != nil && run == "" {
+		var err error
+		if incomplete, err = c.st.IncompleteReports(ctx, since, c.run, maxIncomplete+1); err != nil {
+			return err
 		}
-	}()
+	}
+	// Few findings can also mean that a reviewer failed.
+	defer c.warnIncomplete(incomplete, run == "")
 	if asJSON {
 		return writeJSON(c.out, list)
 	}
@@ -152,10 +159,31 @@ func (c *findings) list(ctx context.Context, run, status string, limit int, asJS
 		return printFindings(c.out, list)
 	case run != "" && len(reports) == 0:
 		fmt.Fprintln(c.out, "no reviews in this run")
+	case len(incomplete) > 0:
+		fmt.Fprintln(c.out, "no findings, but not every review is complete, so there may be problems that nobody reported")
 	default:
 		fmt.Fprintln(c.out, "no findings")
 	}
 	return nil
+}
+
+// maxIncomplete is how many incomplete reviews the list of all runs names.
+const maxIncomplete = 5
+
+// warnIncomplete names reviews that say nothing about the code. For all runs
+// there can be one more than it shows.
+func (c *findings) warnIncomplete(reports []store.Report, allRuns bool) {
+	for i, r := range reports {
+		where := "step " + r.Step
+		if allRuns {
+			if i == maxIncomplete {
+				fmt.Fprintf(c.errOut, "older incomplete reviews aren't shown; see one run's with -run\n")
+				return
+			}
+			where += " of run " + r.RunID
+		}
+		fmt.Fprintln(c.errOut, displayName(fmt.Sprintf("incomplete review: %s, %s%s: %s", where, branchName(r.Branch), r.Agent, truncate(oneLine(r.Detail), 300))))
+	}
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -263,10 +291,12 @@ func (c *findings) show(ctx context.Context, args []string) error {
 			by = "run " + r.ByRun
 		}
 		fmt.Fprintf(c.out, "\n%s by %s, %s\n", displayName(verdict(r.Exit)), displayName(by), localTime(r.At))
-		line("command", oneLine(r.Command))
+		// With its line breaks: joined, a comment would swallow what follows,
+		// and this wouldn't be the command that ran.
+		fmt.Fprintf(c.out, "command\n%s\n", indent(displayText(r.Command)))
 		line("commit", commitText(r.Head, r.Dirty))
 		if r.Output != "" {
-			fmt.Fprintln(c.out, indent(displayText(r.Output)))
+			fmt.Fprintf(c.out, "output\n%s\n", indent(displayText(r.Output)))
 		}
 	}
 	return nil
@@ -320,6 +350,17 @@ type exitWith struct {
 
 func (e exitWith) ExitCode() int { return e.code }
 
+// reproduceErr gives an error of mola finding reproduce an exit code. 1 says
+// that the problem isn't there, so nothing but a command that ran and exited
+// with 0 may end with it, not even a mola.yaml that doesn't load.
+func reproduceErr(err error) error {
+	var own exitWith
+	if err == nil || errors.As(err, &own) {
+		return err
+	}
+	return exitWith{err, 2}
+}
+
 // reproduce runs a command and saves how it ended. A run may do this too: the
 // evidence is the command and its output, which anyone can repeat.
 func (c *findings) reproduce(ctx context.Context, args []string) error {
@@ -366,7 +407,7 @@ func (c *findings) reproduce(ctx context.Context, args []string) error {
 		fmt.Fprintln(c.out, what)
 		return nil
 	case 0:
-		return errors.New(what)
+		return exitWith{errors.New(what), 1}
 	}
 	what += ". The command has to exit 1 if the problem is there and 0 if not"
 	if r.Output = strings.TrimSpace(r.Output); r.Output != "" {
@@ -399,7 +440,7 @@ func (c *findings) decide(ctx context.Context, name, status string, args []strin
 }
 
 func readReviews(ctx context.Context, st *store.Store, run string, bySeq map[int]work) error {
-	reports, err := st.Reports(ctx, run)
+	reports, err := st.Reports(ctx, run, "")
 	if err != nil || len(reports) == 0 {
 		return err
 	}
