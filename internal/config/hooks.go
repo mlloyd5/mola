@@ -456,10 +456,14 @@ func (p *Project) HookWarnings() []string {
 				out = append(out, fmt.Sprintf("%s: %s finds its own directory, which is in the project, not where an agent in a worktree or another workdir works; use the current directory or $MOLA_WORKDIR", r.where, path))
 			}
 		}
-		if name := p.unknownScript(r.run); name != "" {
-			out = append(out, fmt.Sprintf("%s: can't tell which script %s is, so a change to it during a run won't be noticed; use no variable but $MOLA_PROJECT in its path, and no pattern", r.where, name))
+		for _, what := range p.unsureScripts(r.run) {
+			out = append(out, fmt.Sprintf("%s: can't tell %s, so a change to it during a run won't be noticed; see \"If the files change\" in docs/hooks.md", r.where, what))
 		}
 		for _, name := range p.agentScripts(r.run) {
+			if isDir(filepath.Join(p.Dir, name)) {
+				out = append(out, fmt.Sprintf("%s runs %s from the agent's workdir, where the agent can change it; name a script or .go files in \"$MOLA_PROJECT\" instead", r.where, name))
+				continue
+			}
 			out = append(out, fmt.Sprintf("%s runs %s from the agent's workdir, where the agent can change it; start the command with ./%s, or write \"$MOLA_PROJECT/%s\"", r.where, name, name, name))
 		}
 	}
@@ -478,7 +482,7 @@ func (p *Project) agentScripts(run string) []string {
 		if !filepath.IsLocal(w.text) || assignment.MatchString(w.text) {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(p.Dir, w.text)); err == nil && info.Mode().IsRegular() && (w.runs || executable(info)) {
+		if info, err := os.Stat(filepath.Join(p.Dir, w.text)); err == nil && (w.runs && (info.Mode().IsRegular() || info.IsDir()) || executable(info)) {
 			out = append(out, filepath.Clean(w.text))
 		}
 	}

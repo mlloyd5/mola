@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,17 +10,8 @@ import (
 )
 
 var (
-	// interpreter runs the file that its first argument names.
-	interpreter = regexp.MustCompile(`^(sh|bash|zsh|dash|ksh|python[0-9.]*|node|ruby|perl|php|go|deno|bun|uv|tsx)$`)
-	// prefix comes before a command. The numbers are for timeout and nice.
-	prefix = regexp.MustCompile(`^(if|then|else|elif|do|while|until|!|\{|exec|env|command|time|nohup|nice|npx|timeout|[0-9.]+[smh]?|-.*)$`)
-	shell  = regexp.MustCompile(`^(sh|bash|zsh|dash|ksh)$`)
-	// An interpreter's options that take the next word: code, or a value as in
-	// bash -euo pipefail.
-	codeOption  = regexp.MustCompile(`^-[a-z]*c$`)
-	valueOption = regexp.MustCompile(`^-[a-z]*o$`)
-	// The same for interpreters that aren't shells: perl -ne, node --eval.
-	evalOption = regexp.MustCompile(`^(-[a-z]*e|--eval|--print)$`)
+	// keyword comes before a command.
+	keyword = regexp.MustCompile(`^(if|then|else|elif|do|while|until|!|\{)$`)
 
 	// The start of a here-document: <<EOF, <<-EOF, << 'EOF'.
 	hereDoc = regexp.MustCompile(`^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([^\s<>;|&()'"\\]+))`)
@@ -29,14 +21,24 @@ var (
 	// these names too, and mean something else.
 	outputOption = regexp.MustCompile(`^(-o|--?out(put|file|-file)?)$`)
 	writesLast   = regexp.MustCompile(`^((/usr)?/bin/)?(cp|mv|ln|install)$`)
-	runsNoArg    = regexp.MustCompile(`^((/usr)?/bin/)?(tee|touch|rm|chmod|strip|test|\[)$`)
-	number       = regexp.MustCompile(`^[0-9]+$`)
+	// Commands that print a name or a file, such as echo and cat, aren't here:
+	// what they print can be a script for the next one.
+	runsNoArg = regexp.MustCompile(`^((/usr)?/bin/)?(tee|touch|rm|chmod|strip|test|\[\[?|cd|mkdir|type|which` +
+		`|grep|egrep|fgrep|rg|diff|cmp|comm|head|tail|wc|stat|file|du|sort|uniq|cut|md5|md5sum|sha1sum|sha256sum|shasum|cksum` +
+		`|git|gofmt|goimports|gofumpt|staticcheck|shellcheck|shfmt|eslint|prettier|tsc|ruff|black|isort|flake8|pylint|mypy|pyright|rubocop` +
+		`|json\.tool|py_compile|go (vet|fmt|build|install|list|mod|doc)|deno (fmt|lint|check|cache|info|doc|compile)|bun build)$`)
+	number = regexp.MustCompile(`^[0-9]+$`)
+	// ownProgram is a command that Mola compares itself.
+	ownProgram = regexp.MustCompile(`^(\$\{?MOLA_PROJECT\b|[^/$~]+/)`)
+	scriptName = regexp.MustCompile(`\.(sh|bash|zsh|ksh|fish|py|[cm]?[jt]s|[jt]sx|rb|pl|php|go|lua|awk|sed|jq|r|R|jl|exs|java|jar|swift|bats|mk|ps1|tcl)$`)
 )
 
 // word is a word of a shell command, without its quotes.
 type word struct {
-	text string
-	runs bool // as a program with a path, or as an interpreter's script
+	text   string
+	runs   bool // as a program with a path, an interpreter's script, or a file that its options load
+	maybe  bool // the command may run it: Mola doesn't know that command
+	module bool // the name of a module, as after python -m
 }
 
 // What the next word of a command is.
@@ -44,14 +46,40 @@ const (
 	wordCommand = iota
 	wordScript  // an interpreter's
 	wordCode    // after sh -c
-	wordValue   // of an interpreter's option
+	wordData    // not run
+	wordValue   // of an option
+	wordLoad    // a file that an option loads
+	wordOpen    // the script, after an option
+	wordModule  // or a command, after an option
 	wordArg
 )
 
+// command is what shellWords knows about the command it is in.
+type command struct {
+	next    int
+	name    string
+	run     *runner // whose options come next
+	pending []int   // what the words after its last option are
+	ended   bool    // no more options
+	left    int     // words before the command, as in timeout 60
+	sub     bool    // after run in uv run
+	checks  bool    // the script is only checked
+	coded   bool    // -e gave the code, so the rest is data
+	stdin   bool    // the script comes from there
+	files   bool    // go run a.go b.go
+	unsure  bool    // an unknown option, so what follows is a guess
+	value   bool    // the last word was that option
+	xargs   bool    // its command gets more arguments
+	find    *runner // goes on after -exec x ;
+	output  bool    // the next word is where an option like -o writes to
+	last    int     // the last argument, in out
+	input   []int   // what < reads, in out
+}
+
 // shellWords splits a command into words, roughly as sh does. It is there to
-// find scripts, so it leaves out files that the command writes, and looks into
-// quotes that hold a command of their own. Text in quotes can hold a # that
-// starts no comment, so the caller says whether there are any.
+// find scripts, so it leaves out files that the command writes or only reads,
+// and looks into quotes that hold a command of their own. Text in quotes can
+// hold a # that starts no comment, so the caller says whether there are any.
 func shellWords(run string, comments bool) []word {
 	var (
 		out     []word
@@ -59,15 +87,179 @@ func shellWords(run string, comments bool) []word {
 		quote   byte
 		opened  int  // where the quote starts
 		started bool // "" is a word too
-		inShell bool // the interpreter is a shell, so its code is a command
 		target  bool // the next word is where > writes to
-		output  bool // the next word is where an option like -o writes to
-		next    = wordCommand
-		command string   // the program that the arguments are for
-		last    = -1     // its last argument, in out
-		docs    []string // here-documents that start on the next line
-		skip    int      // up to where they end
+		input   bool // the next word is what < reads
+		cmd     = command{last: -1}
+		outer   []command // that $( and <( interrupt
+		docs    []string  // here-documents that start on the next line
+		skip    int       // up to where they end
 	)
+	inner := func(s string, code bool) []word {
+		switch {
+		case code:
+			return shellWords(s, true)
+		case strings.Contains(s, "$(") || strings.Contains(s, "`"):
+			return shellWords("test "+s, false) // only what is in the $( ) runs
+		}
+		return nil
+	}
+	start := func(w word) {
+		w.runs = strings.Contains(w.text, "/") // without one the shell looks in $PATH
+		if cmd.run != nil && cmd.run.files {
+			w.runs = w.runs || scriptName.MatchString(w.text)
+		}
+		if cmd.unsure && !scriptName.MatchString(w.text) {
+			w.runs, w.maybe = false, true
+		}
+		was := cmd
+		cmd = command{name: w.text, last: -1, xargs: was.xargs, find: was.find, unsure: was.unsure, input: was.input}
+		if r := runnerFor(w.text); r != nil {
+			cmd.run, cmd.next, cmd.left = r, r.what, r.operands
+			cmd.xargs = cmd.xargs || r.xargs
+			cmd.unsure = false
+			if r.commands != "" && r.what == wordData {
+				cmd.find = r
+			}
+		} else {
+			cmd.next = wordArg
+			cmd.unsure = cmd.unsure || !ownProgram.MatchString(w.text)
+		}
+		out = append(append(out, w), inner(w.text, false)...)
+	}
+	// take adds a word that an option takes.
+	take := func(s string, kind int) {
+		w := word{text: s}
+		switch kind {
+		case wordModule:
+			start(w)
+			if cmd.find == nil {
+				out[len(out)-1].module = true
+			}
+			return
+		case wordCode:
+			cmd.coded = true
+			out = append(append(out, w), inner(s, cmd.run.shell)...)
+			return
+		case wordOpen:
+			w.runs, cmd.next = !cmd.checks, wordArg
+		case wordLoad:
+			w.runs = true
+		}
+		out = append(append(out, w), inner(s, false)...)
+	}
+	option := func(s string) {
+		r := cmd.run
+		name, value, joined := strings.Cut(s, "=")
+		if r.words {
+			name = "-" + strings.TrimLeft(name, "-")
+		}
+		out = append(append(out, word{text: s}), inner(s, false)...)
+		if kind, ok := r.option(name); ok || strings.HasPrefix(name, "--") || r.words {
+			switch {
+			case !ok:
+				cmd.value = !joined && !standsAlone.MatchString(name)
+				cmd.unsure = cmd.unsure || cmd.value
+			case kind == wordData:
+				cmd.checks = true
+			case joined:
+				take(value, kind)
+			case kind == wordCode && r.what == wordScript && r.shell:
+				cmd.next = wordCode
+			default:
+				cmd.pending = append(cmd.pending, kind)
+			}
+			return
+		}
+		for i, c := range s[1:] {
+			kind, ok := r.option("-" + string(c))
+			rest := s[1:][i+len(string(c)):]
+			switch {
+			case strings.ContainsRune(r.attached, c):
+				return
+			case r.shell && r.what == wordScript: // sh takes nothing from the same word
+				if c == 's' {
+					cmd.stdin, cmd.next = true, wordArg
+				} else if kind == wordCode {
+					cmd.next = wordCode
+				} else if kind == wordData {
+					cmd.checks = true
+				} else if ok {
+					cmd.pending = append(cmd.pending, kind)
+				}
+			case !ok:
+			case kind == wordData:
+				cmd.checks = true
+			case rest != "":
+				take(rest, kind)
+				return
+			default:
+				cmd.pending = append(cmd.pending, kind)
+			}
+		}
+	}
+	// operand handles a word that is no option of cmd.run, and reports whether
+	// it was the command, the script or something before them.
+	operand := func(w word) bool {
+		r, value := cmd.run, cmd.value
+		cmd.value = false
+		if r.subs != "" && !cmd.ended && slices.Contains(strings.Fields(r.subs), w.text) {
+			cmd.sub = true
+			out = append(out, w)
+			return true
+		}
+		if r.subs != "" && !cmd.sub && !(r.direct && (cmd.coded || fileLike(w.text))) {
+			cmd.name, cmd.run, cmd.next, cmd.unsure = filepath.Base(cmd.name)+" "+w.text, nil, wordArg, true
+			out = append(out, w)
+			return true
+		}
+		switch cmd.next {
+		case wordCommand:
+			if cmd.checks { // command -v
+				return true
+			}
+			if cmd.left > 0 || w.text == "-" || assignment.MatchString(w.text) {
+				if w.text != "-" && !assignment.MatchString(w.text) {
+					cmd.left--
+				}
+				out = append(append(out, w), inner(w.text, false)...)
+				return true
+			}
+			start(w)
+			return true
+		case wordCode:
+			if r.what == wordScript {
+				cmd.next = wordArg
+			}
+			out = append(append(out, w), inner(w.text, r.shell && !cmd.checks)...)
+			return true
+		case wordScript:
+			switch {
+			case cmd.coded || cmd.files && !strings.HasSuffix(w.text, ".go"):
+				cmd.next = wordArg
+				return false
+			case value && !fileLike(w.text): // the option's, or else the script
+				out = append(out, w)
+				return true
+			case cmd.checks:
+				cmd.next = wordArg
+				out = append(out, inner(w.text, false)...)
+				return true
+			case w.text == "-":
+				cmd.stdin = true
+			case cmd.unsure && !(value && scriptName.MatchString(w.text)):
+				w.maybe = true
+			default:
+				w.runs = true
+			}
+			cmd.next = wordArg
+			if r.words && strings.HasSuffix(w.text, ".go") {
+				cmd.next, cmd.files, cmd.ended = wordScript, true, true
+			}
+			out = append(append(out, w), inner(w.text, false)...)
+			return true
+		}
+		return false
+	}
 	end := func() {
 		if !started {
 			return
@@ -75,59 +267,70 @@ func shellWords(run string, comments bool) []word {
 		w := word{text: text.String()}
 		text.Reset()
 		started = false
-		var inside []word
-		if code := next == wordCode && inShell; code || strings.Contains(w.text, "$(") || strings.Contains(w.text, "`") {
-			inside = shellWords(w.text, code)
-		}
-		if target || output {
-			target, output = false, false
-			out = append(out, inside...)
+		switch {
+		case target || cmd.output:
+			target, cmd.output = false, false
+			out = append(out, inner(w.text, false)...)
+			return
+		case input:
+			input = false
+			cmd.input = append(cmd.input, len(out))
+			out = append(append(out, word{}), inner(w.text, false)...)
+			out[cmd.input[len(cmd.input)-1]].text = w.text
+			return
+		case cmd.find != nil && (w.text == ";" || w.text == "+"):
+			cmd = command{next: wordData, run: cmd.find, find: cmd.find, last: -1, input: cmd.input}
+			return
+		case cmd.run != nil && len(cmd.pending) > 0:
+			kind := cmd.pending[0]
+			cmd.pending = cmd.pending[1:]
+			take(w.text, kind)
+			return
+		case cmd.run != nil && cmd.next != wordArg && !cmd.ended && w.text == "--":
+			cmd.ended = true
+			return
+		case cmd.run != nil && cmd.next != wordArg && !cmd.ended && len(w.text) > 1 &&
+			(w.text[0] == '-' || w.text[0] == '+' && cmd.run.shell && cmd.run.what == wordScript):
+			option("-" + w.text[1:])
+			return
+		case cmd.run != nil && cmd.next != wordArg && operand(w):
+			return
+		case cmd.run == nil && cmd.next == wordCommand:
+			if assignment.MatchString(w.text) || keyword.MatchString(w.text) {
+				out = append(append(out, w), inner(w.text, false)...)
+			} else {
+				start(w)
+			}
 			return
 		}
-		switch next {
-		case wordCommand:
-			switch {
-			case assignment.MatchString(w.text) || prefix.MatchString(w.text):
-			case w.text == "." || w.text == "source" || interpreter.MatchString(filepath.Base(w.text)):
-				w.runs = strings.Contains(w.text, "/")
-				next, inShell = wordScript, shell.MatchString(filepath.Base(w.text))
-			default:
-				// Without a slash the shell looks in $PATH.
-				w.runs = strings.Contains(w.text, "/")
-				next, command = wordArg, w.text
-			}
-		case wordScript:
-			switch {
-			case codeOption.MatchString(w.text) || !inShell && evalOption.MatchString(w.text):
-				next = wordCode
-			case valueOption.MatchString(w.text):
-				next = wordValue
-			case strings.HasPrefix(w.text, "-") || w.text == "run" || interpreter.MatchString(w.text): // uv run python x.py
-				inShell = inShell || shell.MatchString(w.text)
-			default:
-				w.runs, next = true, wordArg
-			}
-		case wordCode:
-			next = wordArg
-		case wordValue:
-			next = wordScript
-		case wordArg:
-			if runsNoArg.MatchString(command) {
-				out = append(out, inside...)
-				return
-			}
-			// xargs -o takes no file, and a script can follow it.
-			output = outputOption.MatchString(w.text) && filepath.Base(command) != "xargs"
-			last = len(out)
+		if cmd.next == wordData && !assignment.MatchString(w.text) || runsNoArg.MatchString(cmd.name) {
+			out = append(out, inner(w.text, false)...)
+			return
 		}
-		out = append(append(out, w), inside...)
+		cmd.output = outputOption.MatchString(w.text)
+		w.maybe = cmd.unsure
+		cmd.last = len(out)
+		out = append(append(out, w), inner(w.text, false)...)
 	}
 	endCommand := func() {
 		end()
-		if last >= 0 && writesLast.MatchString(command) {
-			out = slices.Delete(out, last, last+1)
+		scripted := cmd.run != nil && cmd.run.what == wordScript && (cmd.run.subs == "" || cmd.run.direct)
+		fromInput := scripted && !cmd.checks && !cmd.coded && (cmd.stdin || cmd.next == wordScript && !cmd.files)
+		for _, i := range cmd.input {
+			if fromInput {
+				out[i].runs = true
+			} else {
+				out[i].text = "" // only read
+			}
 		}
-		next, command, last, output = wordCommand, "", -1, false
+		if cmd.xargs && fromInput && cmd.input == nil {
+			out = append(out, word{text: "{}", runs: true})
+		}
+		if cmd.last >= 0 && writesLast.MatchString(cmd.name) {
+			out[cmd.last].text = ""
+		}
+		cmd = command{last: -1}
+		target, input = false, false
 	}
 	for i := 0; i < len(run); i++ {
 		c := run[i]
@@ -150,6 +353,7 @@ func shellWords(run string, comments bool) []word {
 		case c == '<' && strings.HasPrefix(run[i:], "<<<"):
 			end()
 			i += 2
+			input = true
 		case c == '<' && hereDoc.MatchString(run[i:]):
 			end()
 			m := hereDoc.FindStringSubmatch(run[i:])
@@ -157,8 +361,11 @@ func shellWords(run string, comments bool) []word {
 				docs, skip = append(docs, doc), after
 				i += len(m[0]) - 1
 			}
-		case c == ' ' || c == '\t' || c == '<':
+		case c == ' ' || c == '\t':
 			end()
+		case c == '<':
+			end()
+			input = true
 		case c == '>':
 			if number.MatchString(text.String()) { // 2>
 				text.Reset()
@@ -167,8 +374,19 @@ func shellWords(run string, comments bool) []word {
 			end()
 			target = true
 		case c == '&' && target: // >&2
+		case c == '(' && i > 0 && strings.IndexByte("$<>", run[i-1]) >= 0:
+			end()
+			target, input = false, false
+			outer = append(outer, cmd)
+			cmd = command{last: -1}
+		case c == ')' && len(outer) > 0:
+			endCommand()
+			cmd, outer = outer[len(outer)-1], outer[:len(outer)-1]
 		case strings.IndexByte(";|&()\n`", c) >= 0:
 			endCommand()
+			if c == '(' && len(outer) > 0 { // $((1<<2)), or a subshell in $( )
+				outer = append(outer, cmd)
+			}
 			if c == '\n' && docs != nil {
 				// Read on its own, so that an apostrophe in it opens no quote.
 				for _, doc := range docs {
@@ -182,13 +400,20 @@ func shellWords(run string, comments bool) []word {
 		}
 	}
 	endCommand()
+	for len(outer) > 0 {
+		cmd, outer = outer[len(outer)-1], outer[:len(outer)-1]
+		endCommand()
+	}
 	if quote != 0 {
 		// sh would not run this, so the quote is no quote: an apostrophe in the
 		// text of a here-document, say. It must not hide what comes after it.
 		out = append(out, shellWords(run[opened+1:], comments)...)
 	}
-	return out
+	return slices.DeleteFunc(out, func(w word) bool { return w.text == "" })
 }
+
+// fileLike reports whether a word looks like the name of a script.
+func fileLike(s string) bool { return strings.Contains(s, "/") || scriptName.MatchString(s) }
 
 // lineAfter is where the line after the one at i starts.
 func lineAfter(run string, i int) int {
@@ -211,10 +436,11 @@ func hereText(run string, start int, end string, tabs bool) (doc string, after i
 	return "", 0, false
 }
 
-// scriptsIn lists the project's own scripts that a hook's command runs,
-// relative to the project directory. Files that it only reads or writes are
-// left out: an agent may be there to change them. An executable argument counts
-// as a script, as in xargs x.sh, unless the command is known not to run it.
+// scriptsIn lists the project's own scripts that a hook's command runs, and the
+// files that an interpreter's options load, relative to the project directory.
+// Files that it only reads or writes are left out: an agent may be there to
+// change them. An executable argument counts as a script, as in ./all.sh x.sh,
+// unless the command is known not to run it.
 func (p *Project) scriptsIn(run string) []string {
 	var out []string
 	add := func(path string) {
@@ -242,15 +468,80 @@ func executable(info os.FileInfo) bool {
 	return info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
 
-// unknownScript returns a path that a command runs, as written, if it is in
-// the project but only the shell can tell which file it is. Otherwise "".
-func (p *Project) unknownScript(run string) string {
-	for _, w := range shellWords(run, true) {
-		if _, ok := p.expand(w.text); !ok && w.runs && strings.Contains(w.text, "MOLA_PROJECT") {
-			return w.text
+// unsureScripts says what a command runs, or may run, from the project while
+// scriptsIn can't tell which file it is.
+func (p *Project) unsureScripts(run string) []string {
+	var out []string
+	add := func(format, name string) {
+		if s := fmt.Sprintf(format, name); !slices.Contains(out, s) {
+			out = append(out, s)
 		}
 	}
-	return ""
+	const (
+		which = "which script %s is"
+		maybe = "whether %s is a script that this runs"
+	)
+	project := strings.Contains(run, "MOLA_PROJECT")
+	// script reports whether a word names a script that isn't compared.
+	script := func(text string) bool {
+		if _, ok := p.expand(text); !ok {
+			return strings.Contains(text, "MOLA_PROJECT") && scriptName.MatchString(text)
+		}
+		path := p.projectFile(text)
+		return path != "" && isScript(filepath.Join(p.Dir, path))
+	}
+	for _, w := range shellWords(run, true) {
+		_, known := p.expand(w.text)
+		name, value, _ := strings.Cut(w.text, "=")
+		switch {
+		case w.module:
+			path := filepath.Join(p.Dir, strings.ReplaceAll(w.text, ".", "/"))
+			if isDir(path) || isFile(path+".py") {
+				add("which files the module %s is made of", w.text)
+			}
+		case w.runs && project && w.text == "{}":
+			add("%s", "which scripts this runs")
+		case w.runs && !known && strings.Contains(w.text, "MOLA_PROJECT"):
+			add(which, w.text)
+		case w.runs && known && p.projectFile(w.text) != "" && isDir(filepath.Join(p.Dir, p.projectFile(w.text))):
+			add("which files in %s this runs", w.text)
+		case w.maybe && !p.compared(w.text) && script(w.text):
+			add(maybe, w.text)
+		case assignment.MatchString(w.text) && slices.ContainsFunc(append(strings.Fields(value), value), script):
+			add("whether this runs the script in $%s", name)
+		}
+	}
+	return out
+}
+
+// compared reports whether an argument is on the list for being executable.
+func (p *Project) compared(text string) bool {
+	path := p.projectFile(text)
+	info, err := os.Stat(filepath.Join(p.Dir, path))
+	return path != "" && err == nil && executable(info)
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// isScript reports whether a file is one, by its name or its first line.
+func isScript(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if scriptName.MatchString(path) || executable(info) {
+		return true
+	}
+	b, err := os.ReadFile(path)
+	return err == nil && strings.HasPrefix(string(b), "#!")
 }
 
 // expand fills in the variables of a path that have the same value in every

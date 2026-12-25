@@ -227,11 +227,32 @@ func TestHookWarnings(t *testing.T) {
 		`go build -o own.sh . && touch ok.sh`:                "",
 		`node -e 'console.log(process.env["MOLA_PROJECT"])'`: "",
 		`perl -ne 'print "$ENV{MOLA_PROJECT}*"'`:             "",
+		// Nor whether these run a file, or which ones.
+		`python3 -W ignore ok.sh`:                                    "ok.sh from the agent's workdir",
+		`sudo -u ci python3 ok.sh`:                                   "ok.sh from the agent's workdir",
+		`go run "$MOLA_PROJECT/tools/check" x`:                       "which files in $MOLA_PROJECT/tools/check this runs",
+		`go run ./tools/check`:                                       "tools/check from the agent's workdir",
+		`go run example.com/tool@latest`:                             "",
+		`python3 -m tools.check`:                                     "which files the module tools.check is made of",
+		`python3 -m pytest "$MOLA_PROJECT/tools/check/x.py"`:         "whether $MOLA_PROJECT/tools/check/x.py is a script that this runs",
+		`mytool --rules "$MOLA_PROJECT/tools/check/x.py"`:            "whether $MOLA_PROJECT/tools/check/x.py is a script",
+		`python3 --new x "$MOLA_PROJECT/tools/check/x.py"`:           "whether $MOLA_PROJECT/tools/check/x.py is a script",
+		`T="$MOLA_PROJECT/tools/check/x.py"; python3 "$T"`:           "whether this runs the script in $T",
+		`NODE_OPTIONS="-r $MOLA_PROJECT/tools/check/x.py" x`:         "the script in $NODE_OPTIONS",
+		`for f in "$MOLA_PROJECT"/t/*.py; do $f; done`:               "whether $MOLA_PROJECT/t/*.py is a script",
+		`find "$MOLA_PROJECT/t" -name '*.sh' -exec sh {} \;`:         "which scripts this runs",
+		`ls "$MOLA_PROJECT/t" | xargs -n1 sh`:                        "which scripts this runs",
+		`gofmt -l "$MOLA_PROJECT/tools/check/x.py"`:                  "",
+		`mytool "$MOLA_PROJECT/data.json" $MOLA_PROJECT/t`:           "",
+		`python3 $MOLA_PROJECT/ok.sh $MOLA_PROJECT/tools/check/x.py`: "",
 	} {
 		p, err := project(t, "agents: {a: {harness: echo}}\n",
 			map[string]string{"f": fmt.Sprintf(flow, fmt.Sprintf("{name: h, run: %q}", run))},
-			script("ok.sh", "exit 0\n"), script("own.sh", "cd \"$(dirname \"$0\")/..\"\n"), func(t *testing.T, dir string) {
+			script("ok.sh", "exit 0\n"), script("own.sh", "cd \"$(dirname \"$0\")/..\"\n"), script("tools/check/x.py", "x\n"), func(t *testing.T, dir string) {
 				if err := os.WriteFile(filepath.Join(dir, "data.json"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(filepath.Join(dir, "tools/check/x.py"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -263,11 +284,12 @@ func TestHookRunMayHoldAnotherToolsTemplate(t *testing.T) {
 func TestScriptsBehindHooks(t *testing.T) {
 	const flow = "steps:\n  x: {agent: a, prompt: hi}\n"
 	p, err := project(t, "agents: {a: {harness: echo}}\n", map[string]string{"f": flow},
-		script("s/t.sh", "exit 0\n"), script("s/a b.sh", "exit 0\n"), script("notes.md", "x\n"), script("s/t.py", "x\n"), script("bin/python", "x\n"), script("bin/app", "x\n"), script("s/[a].sh", "x\n"))
+		script("s/t.sh", "exit 0\n"), script("s/a b.sh", "exit 0\n"), script("notes.md", "x\n"), script("s/t.py", "x\n"), script("bin/python", "x\n"), script("bin/app", "x\n"), script("s/[a].sh", "x\n"),
+		script("r.js", "x\n"), script("r.go", "x\n"), script("main.go", "x\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, plain := range []string{"notes.md", "s/t.py"} {
+	for _, plain := range []string{"notes.md", "s/t.py", "r.js", "r.go", "main.go"} {
 		if err := os.Chmod(filepath.Join(p.Dir, plain), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -324,6 +346,59 @@ func TestScriptsBehindHooks(t *testing.T) {
 		"cat <<E\nno end\n$MOLA_PROJECT/s/t.py":      "s/t.py",
 		`perl -ne 'print' "$MOLA_PROJECT/s/t.py"`:    "",
 		`sh -e "$MOLA_PROJECT/s/t.py"`:               "s/t.py",
+		// An interpreter with options, and behind other commands.
+		`python3 -W ignore "$MOLA_PROJECT/s/t.py" $MOLA_PROJECT/notes.md`:        "s/t.py",
+		`python3 -X dev -uW ignore -Wd "$MOLA_PROJECT/s/t.py"`:                   "s/t.py",
+		`python3.12 -m coverage run --source x "$MOLA_PROJECT/s/t.py"`:           "s/t.py",
+		`/usr/bin/env python3 -W ignore "$MOLA_PROJECT/s/t.py"`:                  "s/t.py",
+		`env -u X -i A=1 python3 "$MOLA_PROJECT/s/t.py"`:                         "s/t.py",
+		`env -S "python3 -u" "$MOLA_PROJECT/s/t.py"`:                             "s/t.py",
+		`node --require "$MOLA_PROJECT/r.js" --no-warnings $MOLA_PROJECT/s/t.py`: "r.js, s/t.py",
+		`node --import="$MOLA_PROJECT/r.js" -e 'x()' "$MOLA_PROJECT/notes.md"`:   "r.js",
+		`node -r ts-node/register $MOLA_PROJECT/s/t.py`:                          "s/t.py",
+		`ruby -I lib -r"$MOLA_PROJECT/r.js" -w $MOLA_PROJECT/s/t.py`:             "r.js, s/t.py",
+		`perl -Mstrict -I lib $MOLA_PROJECT/s/t.py`:                              "s/t.py",
+		`perl -i.bak -pe 's/a/b/' $MOLA_PROJECT/notes.md`:                        "",
+		`php -d a=b -f $MOLA_PROJECT/s/t.py $MOLA_PROJECT/notes.md`:              "s/t.py",
+		`deno run -A --config $MOLA_PROJECT/r.js $MOLA_PROJECT/s/t.py`:           "r.js, s/t.py",
+		`bun $MOLA_PROJECT/s/t.py`:                                               "s/t.py",
+		`go run -tags x $MOLA_PROJECT/main.go $MOLA_PROJECT/r.go data`:           "main.go, r.go",
+		`go run $MOLA_PROJECT/s`:                                                 "",
+		`bash -O extglob -c '$MOLA_PROJECT/s/t.py' $MOLA_PROJECT/notes.md`:       "s/t.py",
+		`uv run --with requests "$MOLA_PROJECT/s/t.py"`:                          "s/t.py",
+		`uv run --with requests python3 -u "$MOLA_PROJECT/s/t.py"`:               "s/t.py",
+		`poetry run python3 "$MOLA_PROJECT/s/t.py"`:                              "s/t.py",
+		`pipenv run python "$MOLA_PROJECT/s/t.py"`:                               "s/t.py",
+		`bundle exec ruby "$MOLA_PROJECT/s/t.py"`:                                "s/t.py",
+		`npx -p tsx tsx "$MOLA_PROJECT/s/t.py"`:                                  "s/t.py",
+		`npm exec -- node "$MOLA_PROJECT/s/t.py"`:                                "s/t.py",
+		`ls | xargs -n 1 -I{} python3 "$MOLA_PROJECT/s/t.py" {}`:                 "s/t.py",
+		`sudo -u ci sh "$MOLA_PROJECT/s/t.py"`:                                   "s/t.py",
+		`nice -n 10 time -p timeout -k 5 60 python3 $MOLA_PROJECT/s/t.py`:        "s/t.py",
+		`find . -exec grep x {} \; -exec python3 $MOLA_PROJECT/s/t.py {} \;`:     "s/t.py",
+		`awk -v a=1 -f "$MOLA_PROJECT/s/t.py" "$MOLA_PROJECT/notes.md"`:          "s/t.py",
+		`make -f"$MOLA_PROJECT/s/t.py" test`:                                     "s/t.py",
+		`sh <"$MOLA_PROJECT/s/t.py"`:                                             "s/t.py",
+		`python3 - <"$MOLA_PROJECT/s/t.py"`:                                      "s/t.py",
+		`diff <(python3 $MOLA_PROJECT/s/t.py) "$MOLA_PROJECT/notes.md"`:          "s/t.py",
+		`test $(python3 $MOLA_PROJECT/s/t.py) = "$MOLA_PROJECT/notes.md"`:        "s/t.py",
+		"f() { python3 \"$MOLA_PROJECT/s/t.py\"; }; f":                           "s/t.py",
+		`python3 <"$MOLA_PROJECT/notes.md" "$MOLA_PROJECT/s/t.py"`:               "s/t.py",
+		`"$MOLA_PROJECT/s/time" "$MOLA_PROJECT/notes.md"`:                        "s/time",
+		// A file that is only checked can change.
+		`test -s "$MOLA_PROJECT/notes.md"`:                        "",
+		`gofmt -l "$MOLA_PROJECT/main.go" "$MOLA_PROJECT/s/t.sh"`: "",
+		`sudo -u ci grep -q x "$MOLA_PROJECT/s/t.sh"`:             "",
+		`bash -n "$MOLA_PROJECT/s/t.sh"`:                          "",
+		`node --check "$MOLA_PROJECT/r.js"`:                       "",
+		`python3 -m json.tool "$MOLA_PROJECT/s/t.sh"`:             "",
+		`go vet "$MOLA_PROJECT/main.go"`:                          "",
+		`npx eslint "$MOLA_PROJECT/s/t.sh"`:                       "",
+		`command -v "$MOLA_PROJECT/s/t.sh"`:                       "",
+		`<"$MOLA_PROJECT/notes.md" grep x`:                        "",
+		`grep -q x <"$MOLA_PROJECT/s/t.sh"`:                       "",
+		`sed -n 1p "$MOLA_PROJECT/s/t.sh"`:                        "",
+		`pytest "$MOLA_PROJECT/main.go"`:                          "", // a warning
 		// What the hook reads or writes is not what it runs.
 		`go build -o "$MOLA_PROJECT/bin/app" ./cmd`:                              "",
 		`$MOLA_PROJECT/s/t.py --output $MOLA_PROJECT/bin/app x`:                  "s/t.py",

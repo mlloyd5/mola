@@ -75,7 +75,7 @@ checks:
 
 **A process that a hook leaves running** isn't stopped or waited for. If it still holds the hook's output, as in `npm run dev &`, Mola gives up on that output after 6 seconds and goes by the hook's exit code. Redirect it to avoid the wait: `npm run dev >dev.log 2>&1 &`.
 
-A [pool](../README.md#agent-pools) learns nothing from a call that a `before` hook stopped or whose `after` hook broke. If that ends a parallel step before a branch was chosen, it learns nothing from the other branches that passed either. A refused result is a loss.
+A [pool](../README.md#agent-pools) learns nothing from a call that a `before` hook stopped or whose `after` hook broke. If that ends a parallel step before a branch was chosen, it learns nothing from the other branches that passed either. With `reward: run`, a refusal alone is no loss: the pool learns how the whole run ended, also for the attempts that were refused on the way. With the other rewards, a refused branch of a parallel step earns 0.
 
 The reason for a refusal is the end of what the command printed, up to 4 KB, with [secrets](../README.md#secrets-in-saved-data) replaced. It is saved as the step's error, so `mola memory search` finds it.
 
@@ -128,13 +128,29 @@ This applies only to flows with hooks. For an agent with [`access`](agent-limits
 The scripts are those in the project directory that a `run` names in one of these ways:
 
 - a relative path as the first word: `./scripts/check.sh`
-- a path that starts with `$MOLA_PROJECT/`, `$HOME/` or `~/`, or an absolute one, if it is a command (`make && "$MOLA_PROJECT/scripts/check.sh"`), if an interpreter runs it (`sh "$MOLA_PROJECT/scripts/check.sh"`), or if it is an executable file that the command gets as an argument (`xargs "$MOLA_PROJECT/scripts/check.sh"`)
+- a path that starts with `$MOLA_PROJECT/`, `$HOME/` or `~/`, or an absolute one, if it is
+  - a command: `make && "$MOLA_PROJECT/scripts/check.sh"`
+  - the script of an interpreter, whatever options come first: `python3 -W ignore "$MOLA_PROJECT/check.py"`. For `go run` these are the `.go` files it names.
+  - a file that an option of the interpreter loads: `node --require "$MOLA_PROJECT/setup.js"`, `awk -f "$MOLA_PROJECT/check.awk"`, `make -f "$MOLA_PROJECT/checks.mk"`
+  - an executable file that the command gets as an argument: `./all.sh "$MOLA_PROJECT/scripts/check.sh"`
 
-A file that the command only reads or writes, as in `grep -q done "$MOLA_PROJECT/notes.md"`, may change. So may an executable that a command writes, if Mola can tell: after `>`, `-o`, `--output` or `--out`, and as the last argument of `cp`, `mv`, `ln` or `install`. Arguments of `tee`, `touch`, `rm`, `chmod`, `strip` and `test` don't count either. If a hook builds a program in the project directory another way, or a hook also runs it from there, the next hook finds it changed and stops the run. Build it in the workdir or a temporary directory instead.
+The command can stand behind others that run it: `env`, `sudo`, `xargs`, `nice`, `time`, `timeout`, `find -exec`, `uv run`, `poetry run`, `pipenv run`, `npx`, `npm exec`, `bundle exec` and the like.
 
-A script that is named another way **isn't compared**, and neither is one outside the project directory. Examples are a variable of your own, `cd "$MOLA_PROJECT"` before a relative path, and a path with another variable or a pattern in it, such as `"$MOLA_PROJECT/scripts/$MOLA_STEP.sh"`. `mola validate` warns about the last kind.
+A file that the command only reads, checks or writes may change, as in `grep -q done "$MOLA_PROJECT/notes.md"`, `test -s "$MOLA_PROJECT/report.md"`, `gofmt -l "$MOLA_PROJECT/main.go"` or `bash -n "$MOLA_PROJECT/x.sh"`. So may an executable that a command writes, if Mola can tell: after `>`, `-o`, `--output` or `--out`, and as the last argument of `cp`, `mv`, `ln` or `install`. If a hook builds a program in the project directory another way, or a hook also runs it from there, the next hook finds it changed and stops the run. Build it in the workdir or a temporary directory instead.
 
-Mola doesn't follow what a script or command uses in turn: a `Makefile`, a config file, the tests themselves. An agent can make `make test` pass by editing the `Makefile`. List such files under [`protect`](agent-limits.md#fields).
+A script that is named another way **isn't compared**, and neither is one outside the project directory. `mola validate` warns about the hook if it sees one of these:
+
+- a path with another variable or a pattern in it: `"$MOLA_PROJECT/scripts/$MOLA_STEP.sh"`
+- a script in a variable of your own: `CHECK="$MOLA_PROJECT/check.py"; python3 "$CHECK"`
+- a directory or package: `go run "$MOLA_PROJECT/tools/check"`, `python3 -m tools.check`
+- a script that isn't executable, as an argument of a command that Mola doesn't know: `pytest "$MOLA_PROJECT/tests/test_api.py"`
+- a script after an interpreter's option that Mola doesn't know
+- scripts whose names `xargs` or `find` fills in: `find "$MOLA_PROJECT/checks" -name '*.sh' -exec sh {} \;`
+- a path from the workdir, also after `cd "$MOLA_PROJECT"`: `cd "$MOLA_PROJECT" && python3 check.py`
+
+It can't warn about a script whose name comes from elsewhere, such as a variable that is set outside the hook.
+
+Mola doesn't follow what a script or command uses in turn: a `Makefile` or config file that it finds itself, modules, the tests. An agent can make `make test` pass by editing the `Makefile`. List such files under [`protect`](agent-limits.md#fields).
 
 What a `before` hook changes, including commits, isn't held against the agent. Mola records the workspace after those hooks and before the call. Git filters, hooks and config are different: only what the hooks of the first agent with limits set up counts for the run. See [Filters](agent-limits.md#filters) and [New worktrees](agent-limits.md#new-worktrees).
 
