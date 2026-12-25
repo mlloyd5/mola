@@ -62,7 +62,7 @@ A reply counts only if all of it is one JSON object with exactly these fields:
 }
 ```
 
-`verdict` is `approve` or `needs-attention`, and `severity` is `critical`, `high`, `medium` or `low`. `line_start` and `line_end` are `null` for a problem with the whole file, and `recommendation` can be empty. Claude Code and Codex get this as a JSON schema. Other agents get the schema in their prompt. In both cases Mola checks the fields and values itself.
+`verdict` is `approve` or `needs-attention`, and `severity` is `critical`, `high`, `medium` or `low`. `line_start` and `line_end` are `null` for a problem with the whole file, and `recommendation` can be empty. Claude Code, Codex and Antigravity get this as a JSON schema. Other agents get the schema in their prompt. In both cases Mola checks the fields and values itself.
 
 Anything else makes the review **incomplete**:
 

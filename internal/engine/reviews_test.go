@@ -31,9 +31,9 @@ eval "$(printf '%s\n' "$prompt" | sed -n 's/^RUN: //p')"
 `
 
 // reviewFlow is a project in Git with a three line a.go and a change to review.
-func reviewFlow(t *testing.T, step string) (*Engine, *config.Flow) {
+func reviewFlow(t *testing.T, step string, yaml ...string) (*Engine, *config.Flow) {
 	t.Helper()
-	e, fl := scripted(t, reviewer, "", "steps:\n  look:\n    output: review\n    review_input: change.diff\n"+step+"\n")
+	e, fl := scripted(t, reviewer, strings.Join(yaml, "\n"), "steps:\n  look:\n    output: review\n    review_input: change.diff\n"+step+"\n")
 	dir := e.Project.Dir
 	must(t, os.WriteFile(filepath.Join(dir, "a.go"), []byte("1\n2\n3\n"), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "change.diff"), []byte("+++ a.go\n+3"), 0o644))
@@ -327,6 +327,22 @@ func TestFindingsAboutAChangeThatTheWorktreeLacks(t *testing.T) {
 	r, got := located(t, e, fl)
 	wantSucceeded(t, r)
 	wantLines(t, got, "a.go:5 candidate", "a.go:6 invalid the file has only 5 lines", "new.go:1"+unchecked)
+}
+
+func TestFindingsInAnAttachedRepo(t *testing.T) {
+	lib := t.TempDir()
+	up := "../" + filepath.Base(lib) // both are folders of this test
+	e, fl := reviewFlow(t, strings.ReplaceAll("    agent: a\n    repos: [lib]\n    next: report\n    prompt: 'RUN: reply \"$(finding critical o.go 1 1),$(finding high ../lib/o.go 2 2),$(finding medium ../lib/sub/p.go 1 1),$(finding low ../lib/none.go 1 1),$(finding low ../a.go 1 1)\"'\n", "../lib", up)+report, "repos: {lib: "+lib+"}")
+	must(t, os.MkdirAll(filepath.Join(lib, "sub"), 0o755))
+	must(t, os.WriteFile(filepath.Join(lib, "o.go"), []byte("1\n2\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(lib, "sub", "p.go"), []byte("1\n"), 0o644))
+	gitT(t, lib, "init", "-q")
+	r, got := located(t, e, fl)
+	wantSucceeded(t, r)
+	lib, err := filepath.EvalSymlinks(lib)
+	must(t, err)
+	wantLines(t, got, up+"/none.go:1 invalid there is no such file", "../a.go:1 invalid there is no such file",
+		filepath.Join(lib, "o.go")+":1 candidate", filepath.Join(lib, "o.go")+":2 candidate", filepath.Join(lib, "sub", "p.go")+":1 candidate")
 }
 
 // If nothing that a reviewer objects to exists, it looked at something else,

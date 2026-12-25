@@ -7,6 +7,35 @@ import (
 	"testing"
 )
 
+// The review gets agy's structured answer, and can read its copy of the file.
+func TestAntigravityReviewStep(t *testing.T) {
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "agy"), []byte(`#!/bin/sh
+printf '<%s>' "$@" >"$MOLA_RUN_DIR/args"
+printf '{"status":"SUCCESS","response":"done","structured_output":{"verdict":"approve","summary":"ok","findings":[],"end_marker":"%s"}}' "$(tail -n 1 "$MOLA_REVIEW_INPUT")"
+`), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	e, fl := setupProject(t, "vendors: [google]\nagents:\n  a: {harness: antigravity, model: gemini-4-neon-high, access: read}\n",
+		"steps:\n  look: {output: review, review_input: change.diff, agent: a, prompt: Look for bugs.}\n")
+	dir := e.Project.Dir
+	must(t, os.WriteFile(filepath.Join(dir, "change.diff"), []byte("+++ a.go\n+3"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".mola/\n"), 0o644))
+	gitT(t, dir, "init", "-q")
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	runDir := filepath.Join(e.Project.Settings.StateDir, "runs", r.ID)
+	args, err := os.ReadFile(filepath.Join(runDir, "args"))
+	must(t, err)
+	if s := string(args); !strings.Contains(s, "<--json-schema><{") || !strings.Contains(s, "<--add-dir><"+filepath.Join(runDir, "001-look.review")) || strings.Contains(s, "Reply with one JSON object") {
+		t.Error(s)
+	}
+	reports, err := e.Store.Reports(t.Context(), r.ID, "")
+	must(t, err)
+	if len(reports) != 1 || !reports[0].Complete {
+		t.Errorf("%+v", reports)
+	}
+}
+
 func TestAntigravityReviewer(t *testing.T) {
 	bin := t.TempDir()
 	answer := filepath.Join(bin, "answer")

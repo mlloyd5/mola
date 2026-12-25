@@ -301,9 +301,16 @@ func (v *review) find(ctx context.Context, name string, dirs []string) (path str
 		}
 		return filepath.Join(workspace.Top(dirs[i]), path)
 	}
+	// The reviewer's own path to a file in an attached repo starts in its workdir.
+	named := func(i int) string {
+		if i > 0 && strings.HasPrefix(name, "../") {
+			return filepath.Join(dirs[0], name)
+		}
+		return name
+	}
 	var failed error
 	for i, dir := range dirs {
-		path, lines, err := workspace.CountLines(ctx, dir, name)
+		path, lines, err := workspace.CountLines(ctx, dir, named(i))
 		if err == nil {
 			// The checkout can have another version than the reviewed one.
 			return from(i, path), max(lines, v.files[path]), nil
@@ -313,7 +320,7 @@ func (v *review) find(ctx context.Context, name string, dirs []string) (path str
 		}
 	}
 	for i, dir := range dirs {
-		for _, path := range workspace.Paths(dir, name) {
+		for _, path := range workspace.Paths(dir, named(i)) {
 			if _, ok := v.files[path]; ok {
 				return from(i, path), noLimit, nil
 			}
