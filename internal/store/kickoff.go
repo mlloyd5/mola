@@ -69,6 +69,34 @@ func (s *Store) Worked(ctx context.Context, tickets []string, except string) ([]
 	return out, rows.Err()
 }
 
+// TicketRuns returns every run whose event names one of tickets, by ticket, the
+// oldest first.
+func (s *Store) TicketRuns(ctx context.Context, tickets []string) (map[string][]Run, error) {
+	these, err := json.Marshal(tickets)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs r
+ WHERE `+issueOf("r.event")+` IN (SELECT value FROM json_each(?)) ORDER BY r.started_at,r.id`, string(these))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]Run{}
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		var ev struct{ Issue string }
+		if err := json.Unmarshal([]byte(r.Event), &ev); err != nil {
+			return nil, err
+		}
+		out[ev.Issue] = append(out[ev.Issue], *r)
+	}
+	return out, rows.Err()
+}
+
 // Interrupted reports whether an unfinished run's worker has stopped renewing
 // its lease, so that only the operator can end the run: with Resolve on its
 // delivery, or with ReconcileManual if that is 0.

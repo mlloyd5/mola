@@ -45,6 +45,9 @@ type Activity struct {
 
 const HeartbeatInterval = 10 * time.Second
 
+// Stopping is the state of a run that was asked to stop and hasn't yet.
+const Stopping = "stopping"
+
 func (s *Store) StartStep(ctx context.Context, id string, seq int, step, kind string, visit int, started time.Time) error {
 	// Update rather than replace the row, or a stop requested during the last
 	// step would be forgotten.
@@ -144,7 +147,7 @@ func (s *Store) Active(ctx context.Context) ([]Activity, error) {
 		case time.Since(time.Unix(heartbeat, 0)) > 3*HeartbeatInterval:
 			a.State = "stale"
 		case stop:
-			a.State = "stopping" // asked to, and its worker will hear of it
+			a.State = Stopping // asked to, and its worker will hear of it
 		case a.Seq <= a.Completed:
 			a.State = "finishing"
 		default:
