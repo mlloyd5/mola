@@ -377,6 +377,9 @@ func (s *Store) RunFlow(ctx context.Context, id string) (flow string, err error)
 
 // LookupRun resolves a full id or unique prefix without loading step outputs.
 func (s *Store) LookupRun(ctx context.Context, id string) (*Run, error) {
+	if id == "" { // else it is a prefix of every ID
+		return nil, errors.New("the run id is empty; mola runs lists the runs")
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+`
 		FROM runs r WHERE substr(id,1,length(?))=? LIMIT 2`, id, id)
 	if err != nil {
