@@ -340,6 +340,13 @@ func TestRedirectedRepository(t *testing.T) {
 		}, func(t *testing.T, w *Checkout, own string) {
 			write(t, w.Root, "new", readFile(t, own+"/config"))
 		}, "control new"},
+		// It isn't in use in the project, but it would be in the next worktree.
+		{"file that only worktrees include", func(t *testing.T, w *Checkout, own string) {
+			write(t, w.Repo, "ci.gitconfig", "[include]\n\tpath = more.gitconfig\n")
+			run(t, w.Repo, "config", "includeIf.gitdir:**/worktrees/c/.path", "../ci.gitconfig")
+		}, func(t *testing.T, w *Checkout, own string) {
+			write(t, w.Repo, "more.gitconfig", readFile(t, own+"/config"))
+		}, "more.gitconfig"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

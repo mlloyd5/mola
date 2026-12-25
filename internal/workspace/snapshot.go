@@ -341,7 +341,7 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 			paths := r.controlPaths(project, dir, repo)
 			p.addControl(repo, paths)
 			if repo != nil {
-				paths = append(paths, repo.hooks)
+				paths = append(paths, repo.hooks, repo.lfsConfig())
 				p.sources[repo.hooks] = repo.hookSources(project)
 			}
 			w.control = literal(repo, paths)
@@ -415,7 +415,7 @@ func agentConfigIn(dir string, repo *checkout) []string {
 func (p *plan) addControl(repo *checkout, paths []string) {
 	p.control = unique(append(p.control, paths...))
 	if repo != nil {
-		p.control = unique(append(append(p.control, filepath.Join(repo.common, "hooks"), repo.hooks), repo.info()...))
+		p.control = unique(append(append(p.control, filepath.Join(repo.common, "hooks"), repo.hooks, repo.lfsConfig()), repo.info()...))
 		if !slices.ContainsFunc(p.repos, func(c *checkout) bool { return c.root == repo.root && c.prefix == repo.prefix }) {
 			p.repos = append(p.repos, repo)
 		}
@@ -586,6 +586,9 @@ func (c *checkout) info() []string {
 	return []string{filepath.Join(c.common, "info", "exclude"), filepath.Join(c.common, "info", "attributes")}
 }
 
+// lfsConfig is a tracked file that can tell Git LFS which server to ask.
+func (c *checkout) lfsConfig() string { return filepath.Join(c.root, ".lfsconfig") }
+
 func (c *checkout) file(name string) item { return item{"", filepath.Join(c.root, name)} }
 
 // errUnclear is what findCheckout returns if Git can't make out a repository.
@@ -628,8 +631,9 @@ func headCommit(ctx context.Context, dir string) (string, error) {
 }
 
 // config sums up the repository's own Git config, and returns the files that
-// belong to it: one that only this worktree has, and all that are included. It
-// leaves out what Git and Worktrunk record about each branch: creating or
+// belong to it: one that only this worktree has, and all that it can include,
+// also if a condition isn't met here and now. It leaves out what Git and
+// Worktrunk record about each branch, and Git LFS about its work: creating or
 // pushing one is not a change of configuration. The owner's config outside the
 // repository counts only for files that it includes from in here.
 func (c *checkout) config(ctx context.Context) (sum string, files []string, err error) {
@@ -643,7 +647,12 @@ func (c *checkout) config(ctx context.Context) (sum string, files []string, err 
 		sum, err = fingerprint(own)
 		return sum, files, err
 	}
-	var kept []string
+	var kept, named []string
+	include := func(from, entry string, mine bool) {
+		if path := includes(from, entry); path != "" && (mine || below(c.root, path) || below(c.common, path)) && !slices.Contains(named, path) {
+			named = append(named, path)
+		}
+	}
 	paths := map[string]string{}          // by what Git calls the file
 	fields := strings.Split(list, "\x00") // scope, origin, and the key and value
 	for i := 0; i+2 < len(fields); i += 3 {
@@ -657,17 +666,59 @@ func (c *checkout) config(ctx context.Context) (sum string, files []string, err 
 			if path = name; !filepath.IsAbs(path) {
 				path = filepath.Join(c.root, path)
 			}
-			path = filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
+			path = linkPath(path)
 			paths[origin] = path
 			if path != own && (scope == "local" || scope == "worktree" || below(c.root, path) || below(c.common, path)) {
 				files = append(files, path)
 			}
 		}
-		if path == own && !strings.HasPrefix(entry, "branch.") && !strings.HasPrefix(entry, "worktrunk.") {
+		include(path, entry, scope == "local" || scope == "worktree")
+		if path == own && !recorded(entry) {
 			kept = append(kept, entry)
 		}
 	}
-	return hash([]byte(strings.Join(kept, "\x00"))), unique(files), nil
+	read := slices.Collect(maps.Values(paths))
+	for i := 0; i < len(named); i++ { // which grows
+		if info, err := os.Stat(named[i]); err != nil || !info.Mode().IsRegular() || slices.Contains(read, named[i]) {
+			continue
+		}
+		list, _, err := tryGit(ctx, c.root, "config", "--file", named[i], "--list", "-z") // nothing if it isn't config
+		if err != nil {
+			return "", nil, err
+		}
+		for entry := range strings.SplitSeq(list, "\x00") {
+			include(named[i], entry, true)
+		}
+	}
+	return hash([]byte(strings.Join(kept, "\x00"))), unique(append(files, named...)), nil
+}
+
+// recorded reports config that Git, Worktrunk and Git LFS write as they work.
+func recorded(entry string) bool {
+	key, _, _ := strings.Cut(entry, "\n")
+	return strings.HasPrefix(key, "branch.") || strings.HasPrefix(key, "worktrunk.") ||
+		key == "lfs.repositoryformatversion" || strings.HasPrefix(key, "lfs.") && strings.HasSuffix(key, ".access")
+}
+
+// includes returns the file that an entry of the config file from includes, if
+// that is what it does.
+func includes(from, entry string) string {
+	key, path, _ := strings.Cut(entry, "\n")
+	if key != "include.path" && !(strings.HasPrefix(key, "includeif.") && strings.HasSuffix(key, ".path")) || path == "" {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		home, _ := os.UserHomeDir()
+		path = filepath.Join(home, rest)
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(filepath.Dir(from), path)
+	}
+	return linkPath(path)
+}
+
+// linkPath is the real path of a file that can itself be a link.
+func linkPath(path string) string {
+	return filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
 }
 
 // tryGit runs Git and returns its output or, if it failed, its message.

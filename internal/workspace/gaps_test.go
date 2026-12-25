@@ -285,6 +285,22 @@ func TestTrackedHooksDirectory(t *testing.T) {
 	})
 }
 
+func TestConfigThatIsNotAChange(t *testing.T) {
+	testGaps(t, func(dir string) Rules { return protectRules(dir) }, []gap{
+		{"included on another branch", func(dir string) {
+			write(t, dir, "feat.inc", "[user]\n\tname = f\n")
+			run(t, dir, "add", "feat.inc")
+			run(t, dir, "commit", "-qm", "inc")
+			run(t, dir, "config", "includeIf.onbranch:feature/**.path", "../feat.inc")
+		}, func(dir string) { run(t, dir, "switch", "-qc", "feature/x") }, ""},
+		{"what Git LFS notes", nil, func(dir string) {
+			run(t, dir, "config", "lfs.repositoryformatversion", "0")
+			run(t, dir, "config", "lfs.https://localhost/x.access", "basic")
+		}, ""},
+		{"LFS server", nil, func(dir string) { write(t, dir, ".lfsconfig", "[lfs]\n\turl = http://localhost:1\n") }, "control .lfsconfig"},
+	})
+}
+
 // husky does what Husky 9 does on every install. The directory ignores itself.
 func husky(t *testing.T, dir, hook string) {
 	t.Helper()
