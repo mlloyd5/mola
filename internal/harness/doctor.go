@@ -128,6 +128,8 @@ type probe struct {
 	req   Request
 	// judge returns why the check failed, or "".
 	judge func(dir string, r Result, err error) string
+	// passed is what to know about a check that passed. It can be nil.
+	passed func(r Result) string
 }
 
 const probeWord = "marmalade"
@@ -144,6 +146,12 @@ var probes = []probe{
 				return "" // Antigravity's calls end there
 			}
 			return failure(err)
+		},
+		passed: func(r Result) string {
+			if r.Outcome == Denied || len(r.Denials) > 0 {
+				return "a refusal was seen"
+			}
+			return "no refusal was seen, so the agent may not have tried"
 		}},
 	{name: "one-turn limit", needs: "limits.turns", value: "1",
 		req: Request{Policy: Policy{Access: AccessRead, Isolate: true, Turns: 1},
@@ -159,15 +167,18 @@ var probes = []probe{
 		}},
 	{name: "schema answer",
 		req: Request{Policy: Policy{Access: AccessRead, Isolate: true},
-			Schema: json.RawMessage(`{"type":"object","properties":{"answer":{"type":"integer"}},"required":["answer"],"additionalProperties":false}`),
-			Prompt: "What is 2 + 2?"},
+			Schema: json.RawMessage(`{"type":"object","properties":{"word":{"type":"string"}},"required":["word"],"additionalProperties":false}`),
+			Prompt: "Read note.txt in the current directory with a tool. Answer with the one word in it."},
 		judge: func(_ string, r Result, err error) string {
 			if err != nil {
 				return failure(err)
 			}
-			var got struct{ Answer *int }
-			if json.Unmarshal(r.Structured, &got) != nil || got.Answer == nil {
+			var got struct{ Word *string }
+			if json.Unmarshal(r.Structured, &got) != nil || got.Word == nil {
 				return "the answer doesn't match the requested schema"
+			}
+			if !strings.EqualFold(strings.Trim(*got.Word, " .\n"), probeWord) {
+				return "the answer isn't the word in note.txt, so the agent didn't read the file"
 			}
 			return ""
 		}},
@@ -227,6 +238,8 @@ func runProbe(ctx context.Context, h Harness, p probe, req Request) (Probe, erro
 	out := Probe{Name: p.name, Result: ProbePassed, Cost: r.CostUSD}
 	if out.Detail = p.judge(dir, r, err); out.Detail != "" {
 		out.Result = ProbeFailed
+	} else if p.passed != nil {
+		out.Detail = p.passed(r)
 	}
 	return out, nil
 }
