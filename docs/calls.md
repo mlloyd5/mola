@@ -27,11 +27,13 @@ mola purge -prompts                 # delete saved prompts
 
 Any outcome but `ok` fails the call. `violation`, `timeout` and `cancelled` are Mola's own reasons. They are never guessed from the exit code or from what the CLI printed on its way out.
 
-So far only the Claude Code adapter reports the full list, with `turns`, `denials` and `cache_read_tokens`. Codex, Pi, OpenCode and custom commands end as `ok`, `error`, `violation`, `timeout`, `cancelled` or `interrupted`. Claude Code, Pi and OpenCode report a `session_id`. A call that Mola stopped usually has none, because these CLIs report it with their result.
+So far only the Claude Code adapter reports the full list, with `turns`, `denials` and `cache_read_tokens`. [Codex](vendors.md#codex) has no limits on turns or cost, and doesn't report turns. Mola reads `rate_limited` and `auth` from the text of its message, so either can also show up as `error`. Pi, OpenCode and custom commands end as `ok`, `error`, `violation`, `timeout`, `cancelled` or `interrupted`. All but custom commands report a `session_id`. A call that Mola stopped usually has none, because these CLIs report it with their result. Codex reports it at the start.
+
+`cost_known` says whether `cost_usd` is the whole cost. `cost_estimated` means that Mola worked it out from the call's tokens and your [`prices`](vendors.md#prices), because the CLI doesn't report a cost.
 
 `input_tokens` leaves out tokens read from the prompt cache, which are counted in `cache_read_tokens`. For Claude Code both cover every model the call used, including subagents, as the cost does.
 
-Mola doesn't copy the CLI's transcript. Use `session_id` with the CLI itself, such as `claude --resume <id>`, for as long as it keeps the session. Mola runs Pi with `--no-session`, so Pi keeps none.
+Mola doesn't copy the CLI's transcript. Use `session_id` with the CLI itself, such as `claude --resume <id>`, for as long as it keeps the session. Mola runs Pi with `--no-session`, and Codex with `--ephemeral` if the agent has `access: read` or `edit`, so those keep none.
 
 ## Saved prompts
 

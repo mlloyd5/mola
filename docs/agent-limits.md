@@ -35,7 +35,7 @@ Every field is optional. An agent without them runs as it did before: Mola adds 
 | `commands` | With `access: edit`: shell commands that run without asking, as patterns. Others are denied, except the few that the CLI allows by itself. |
 | `limits.turns`, `limits.usd` | The most turns and dollars one call may use. The CLI enforces both, and the call ends as `limit_turns` or `limit_cost`. |
 | `isolate` | Ignore the CLI settings, hooks and MCP servers of both the user and the repository. The default is `true` for `none` and `read`, otherwise `false`. |
-| `effort` | The model's effort: `low`, `medium`, `high`, `xhigh` or `max`. |
+| `effort` | The model's effort: `low`, `medium`, `high`, `xhigh` or `max`. Codex also has `ultra`. |
 | `protect` | Files the agent may not change, as patterns relative to its workdir. |
 | `env_pass` | Names of other vendors' credentials that the agent may see. |
 | `memory` | `off` keeps this agent from using memory. A flow can set it too. |
@@ -50,6 +50,8 @@ Every field is optional. An agent without them runs as it did before: Mola adds 
 | `read` | `Read`, `Grep` and `Glob`. No shell, web or MCP tools. | Nothing changed |
 | `edit` | File edits in the workdir and attached repos, and `commands`. | No control file and no read-only repo changed, nor the project's checkout if the agent has its own worktree |
 | `full` | No permission flags from Mola: set them in `args`. | No control file changed |
+
+Codex has [its own flags for these levels](vendors.md#codex), and no `none`.
 
 Mola never passes a flag that turns off permission checks. An agent with `full` needs you to choose one in `args`, or Claude Code denies whatever it would have asked about. `mola agents` prints your `args` as "set by you, not checked".
 
@@ -111,11 +113,11 @@ The CLI then doesn't read the project's `CLAUDE.md` either, so Mola puts it at t
 
 ## Credentials
 
-An agent with `access` doesn't inherit other vendors' API keys from Mola. For `claude-code` these are the OpenAI, Google, OpenRouter, xAI, Groq, Mistral and DeepSeek keys. To let one through, name it in `env_pass`. A key set in the agent's own `env` is kept, and so are all other variables, such as `GITHUB_TOKEN` and `AWS_*`.
+An agent with `access` doesn't inherit other vendors' API keys from Mola. For `claude-code` these are the OpenAI, Google, OpenRouter, xAI, Groq, Mistral and DeepSeek keys; for `codex`, the Anthropic keys instead of the OpenAI ones. To let one through, name it in `env_pass`. A key set in the agent's own `env` is kept, and so are all other variables, such as `GITHUB_TOKEN` and `AWS_*`.
 
 ## Memory
 
-`memory: off` on an agent or a flow sets `MOLA_MEMORY=off` for it and turns off Claude Code's own auto memory. On a flow it covers every agent, and its scripts get `MOLA_MEMORY=off` too. If either says `off`, memory is off. Use it where an earlier answer would spoil a comparison.
+`memory: off` on an agent or a flow sets `MOLA_MEMORY=off` for it and turns off Claude Code's own auto memory. Mola doesn't change Codex's memories, which are off unless you turned them on. On a flow it covers every agent, and its scripts get `MOLA_MEMORY=off` too. If either says `off`, memory is off. Use it where an earlier answer would spoil a comparison.
 
 ## Harnesses
 
@@ -123,6 +125,7 @@ An agent with `access` doesn't inherit other vendors' API keys from Mola. For `c
 |---|---|---|
 | `claude-code` | yes | yes |
 | `echo` | accepted; it calls no model and changes nothing | yes |
-| `codex`, `pi`, `opencode`, custom | refused | yes |
+| `codex` | [only what its CLI has](vendors.md#codex): `access: read`, `edit` or `full`, `isolate` and `effort`. Not tested with the real CLI. | yes |
+| `pi`, `opencode`, custom | refused | yes |
 
 For a harness that can't take them, use its own options in `args`. `limits.usd` is Claude Code's own estimate, checked after each reply, so a call can end somewhat above it. For limits on a whole run, see [Limits](../README.md#limits).
