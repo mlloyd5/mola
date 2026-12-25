@@ -330,6 +330,48 @@ func TestMarksOnTriagingTickets(t *testing.T) {
 	}
 }
 
+// The dashboard shows only the last line of a sweep, so it has to say what was
+// judged as well as what wasn't.
+func TestTriageCountsWhatItJudged(t *testing.T) {
+	dir, answer := councilDir(t)
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("flows/triage.yaml", strings.Replace(councilFlow, "prompt: judge", "prompt: 'judge {{ .Event.title }}'", 1))
+	write("vote.sh", "if grep -q Refuse || grep -q down answer; then echo 'policy refusal' >&2; exit 1; fi\ncat answer\n")
+	last := func() string {
+		t.Helper()
+		_, err := mola(t, "", "-C", dir, "triage")
+		if err == nil {
+			t.Fatal("no failure")
+		}
+		lines := strings.Split(err.Error(), "\n")
+		return lines[len(lines)-1]
+	}
+	ok(t, dir, "", "new", "One")
+	bad := ok(t, dir, "", "new", "Refuse")
+	ok(t, dir, "", "new", "Two")
+	if got := last(); !strings.HasPrefix(got, "judged 2 tickets; the council gave no verdict on "+bad+": ") || !strings.Contains(got, "policy refusal") {
+		t.Fatal(got)
+	}
+
+	// Two with no answer in a row end the sweep.
+	answer("down")
+	for range 3 {
+		ok(t, dir, "", "new", "More")
+	}
+	_, err := mola(t, "", "-C", dir, "triage")
+	if err == nil || strings.Count(err.Error(), "\nthe council gave no verdict on ") != 1 || !strings.Contains(err.Error(), "stopped with 2 more waiting\n") {
+		t.Fatal("want every failure listed:", err)
+	}
+	if got := last(); !strings.HasPrefix(got, "judged 0 tickets; no verdict on 2, 2 not tried. First: the council gave no verdict on ") || !strings.Contains(got, "policy refusal") {
+		t.Fatal(got)
+	}
+}
+
 // The council's flow is never polled, so n runs mola triage.
 func TestFlowsRunsTheCouncil(t *testing.T) {
 	t.Setenv("MOLA_TEST_MAIN", "1")
@@ -366,7 +408,7 @@ func TestFlowsRunsTheCouncil(t *testing.T) {
 		t.Fatal(got)
 	}
 	c.update(c.press("y")())
-	if got := c.m.message; !strings.HasPrefix(got, "1 failed. First: triage in ") || !strings.Contains(got, "no verdict on "+down) {
+	if got := c.m.message; !strings.HasPrefix(got, "1 failed. First: triage in ") || !strings.Contains(got, "judged 0 tickets; the council gave no verdict on "+down) {
 		t.Fatal(got)
 	}
 	answer("easy")
