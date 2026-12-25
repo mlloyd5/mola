@@ -122,11 +122,14 @@ func (m *dashboard) toggleAll() {
 		}
 	}
 	if m.allMarked(rows) {
-		m.marked = nil
+		m.unmark()
 	} else {
 		m.setMarks(rows)
 	}
 }
+
+// unmark clears every mark, and with them what was said about marks.
+func (m *dashboard) unmark() { m.marked, m.dropped, m.lost = nil, nil, false }
 
 func (m dashboard) allMarked(rows []entry) bool {
 	return !slices.ContainsFunc(rows, func(r entry) bool { return !m.isMarked(r) })
@@ -135,6 +138,7 @@ func (m dashboard) allMarked(rows []entry) bool {
 // setMarks marks rows, unless they all are already, when it clears them.
 func (m *dashboard) setMarks(rows []entry) {
 	all := m.allMarked(rows)
+	m.lost = false
 	if m.marked == nil {
 		m.marked = map[string]mark{}
 	}
@@ -143,13 +147,23 @@ func (m *dashboard) setMarks(rows []entry) {
 			delete(m.marked, r.key)
 		} else {
 			m.marked[r.key] = r.mark()
+			m.forget(r.name())
 		}
+	}
+	if len(m.marked) == 0 {
+		m.unmark()
 	}
 }
 
+// forget leaves name out of the notice about dropped marks.
+func (m *dashboard) forget(name string) {
+	m.dropped = slices.DeleteFunc(slices.Clone(m.dropped), func(n string) bool { return n == name })
+}
+
 // unmarkChanged drops the marks of rows that are gone or have changed since
-// they were marked, and says so. Marks can last for minutes and cover rows
-// that are off screen, so the operator wouldn't see the change.
+// they were marked, and remembers them for the notice. Marks can last for
+// minutes and cover rows that are off screen, so the operator wouldn't see
+// the change.
 func (m *dashboard) unmarkChanged() {
 	if m.run != "" || m.screen.err != nil || len(m.marked) == 0 {
 		return
@@ -163,20 +177,31 @@ func (m *dashboard) unmarkChanged() {
 		if !same[key] {
 			delete(m.marked, key)
 			names = append(names, k.name)
+			m.forget(k.name)
 		}
 	}
 	if len(names) == 0 {
 		return
 	}
 	slices.Sort(names)
-	said := " changed and was unmarked"
-	if len(names) > 1 {
-		said = " changed and were unmarked"
+	m.dropped = append(names, m.dropped...) // the latest first, as the rest may only be counted
+	m.lost = len(m.marked) == 0
+}
+
+// notice says which marks were dropped. It stands before the message, which
+// may be the result of a decision, because a long line loses its end.
+func (m dashboard) notice() string {
+	if len(m.dropped) == 0 {
+		return m.message
+	}
+	out := "Changed, so unmarked: " + some(m.dropped)
+	if m.lost {
+		out += ". Nothing is marked now; move or press esc before deciding"
 	}
 	if m.message != "" {
-		m.message += " · " // perhaps the result of a decision, not yet read
+		out += " · " + m.message
 	}
-	m.message += some(names) + said
+	return out
 }
 
 // some lists up to four names and counts the rest.
@@ -192,6 +217,11 @@ func some(names []string) string {
 // about the selected row when none is marked. It returns nil if key isn't a
 // decision here, with the reason if it could have been one.
 func (m dashboard) ask(key string, selected entry) (*prompt, string) {
+	if m.lost {
+		// The key was meant for the marks that a refresh has just dropped,
+		// not for the row under the cursor. The notice says what to do.
+		return nil, ""
+	}
 	marked := m.markedRows()
 	rows := marked
 	if len(marked) == 0 {
@@ -352,7 +382,8 @@ func (m *dashboard) close() {
 // mark is cleared, even with one item: the next key must not reach rows left
 // over from this decision.
 func (m *dashboard) carryOut(p prompt) tea.Cmd {
-	m.busy, m.marked = true, nil
+	m.unmark()
+	m.busy = true
 	m.message = "Working: " + p.items[0].verb
 	if len(p.items) > 1 {
 		m.message += fmt.Sprintf(" (%d)", len(p.items))
@@ -377,6 +408,7 @@ func (m *dashboard) decided(d decision) {
 	if len(d.failed) == 0 || d.tab != m.tab || m.tab > tabWork && d.eng != m.eng {
 		return
 	}
+	m.lost = false
 	if m.marked == nil {
 		m.marked = map[string]mark{}
 	}
@@ -450,7 +482,8 @@ func (p prompt) report(done []string, failed []failure) decision {
 		if !strings.Contains(first, failed[0].name) {
 			first = failed[0].name + ": " + first
 		}
-		d.message = fmt.Sprintf("%s: %d done, %d failed and still marked. First: %s", verb, len(done), len(failed), first)
+		// The hints show what is still marked, which can change after this.
+		d.message = fmt.Sprintf("%s: %d done, %d failed. First: %s", verb, len(done), len(failed), first)
 	}
 	return d
 }
