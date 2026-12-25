@@ -34,7 +34,7 @@ func (t *Tickets) validateStages() error {
 }
 
 // NextStage reads the stage from a ticket's labels, and says which comes
-// next. A ticket with no stage goes to the first one.
+// next. For a ticket with no stage that is the first one.
 func (t *Tickets) NextStage(labels []string) (from, to string, err error) {
 	if len(t.Stages) == 0 {
 		return "", "", fmt.Errorf("mola.yaml has no stages to advance through; add tickets: {stages: [build, review]}, and routes that match labels: [stage:build] and so on")

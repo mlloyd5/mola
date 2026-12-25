@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -213,6 +214,13 @@ func TestPlansExample(t *testing.T) {
 		b.ok("ticket", "close", id[key])
 	}
 	contains(t, b.ok("plan", "status", "drafted"), "button", "1 can start")
+	// The flow has room for the retry of a check that refuses the first try.
+	yaml, err := fs.ReadFile(example, "mola.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.write("mola.yaml", strings.Replace(string(yaml), `test -s "$MOLA_OUTPUT_FILE"`, `test "$MOLA_HOOK_ATTEMPT" = 2`, 1))
+	b.ok("ticket", "label", id["button"], "check:answered")
 	contains(t, b.ok("plan", "start", "drafted", "button", "-yes"), "1 run succeeded")
 	b.ok("ticket", "close", id["button"])
 	contains(t, b.ok("plan", "status", "drafted"), "every task is closed", "mola ticket close "+id[""])
@@ -601,8 +609,11 @@ func TestAdvance(t *testing.T) {
 	one := ok(t, b.dir, "", "new", "One")
 	b.fails("nothing has run in this project yet", "advance", one)
 	b.ok("ticket", "start", one, "-yes")
-	contains(t, b.ok("advance", one), "no stage → build", "mola ticket start "+one)
+	// Its flow is the one for the first stage, so that is done.
+	contains(t, b.ok("advance", one), "no stage → review", " did build", "mola ticket start "+one)
 	b.fails("no run holds "+one, "advance", one)
+	b.ok("ticket", "label", one, "stage:review", "-remove")
+	b.ok("ticket", "label", one, "stage:build")
 	b.ok("ticket", "start", one, "-yes")
 	contains(t, b.ok("advance", one, "-approve"), "build → review", "approved for review")
 	if got := show(t, b.dir, one); !slices.Equal(got.Labels, []string{"approved", "stage:review"}) || got.Status != "open" || got.Assignee != "" {
@@ -626,6 +637,48 @@ routes:
 	contains(t, b.ok("advance", one), "review → ship", "no route takes it there")
 	if got := show(t, b.dir, one); slices.Contains(got.Labels, "approved") {
 		t.Error("the approval of the last stage is still there")
+	}
+}
+
+// The run of a ticket with no stage may have been for something else.
+func TestAdvanceWithoutAStage(t *testing.T) {
+	b := newPlans(t)
+	const tickets = `tickets: {source: native, prefix: mo, stages: [%s]}
+routes:
+  - {match: {labels: ["%s"]}, flow: fix}
+  - {match: {type: bug}, flow: review}
+  - {match: {type: task}, flow: build}
+`
+	epic := ok(t, b.dir, "", "new", "All", "-type", "epic")
+	for _, label := range []string{
+		"stage:build", // another flow does that stage
+		"other",       // one flow does both
+	} {
+		b.write("mola.yaml", fmt.Sprintf(tickets, "build, review", label))
+		id := ok(t, b.dir, "", "new", "One")
+		b.ok("ticket", "start", id, "-yes")
+		contains(t, b.ok("advance", id), "no stage → build", "doesn't show that build is done")
+	}
+	b.write("mola.yaml", fmt.Sprintf(tickets, "build", "other"))
+	id := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", id, "-yes")
+	b.fails("build is the last stage", "advance", id)
+	b.fails("advance the tickets in it", "advance", epic)
+}
+
+func TestAdvanceWithoutAStageOnTheDashboard(t *testing.T) {
+	b := newPlans(t)
+	id := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", id, "-yes")
+	c := nativeConsole(t, b.dir)
+	c.m.tab, c.m.width, c.m.height = tabAttention, 100, 40
+	c.refresh()
+	c.choose(id)
+	c.ask("a")
+	contains(t, strings.Join(strings.Fields(c.text()), " "), "from no stage to review (run ", " did build)?")
+	c.yes()
+	if got := show(t, b.dir, id); !slices.Equal(got.Labels, []string{"stage:review"}) {
+		t.Error(got.Labels)
 	}
 }
 

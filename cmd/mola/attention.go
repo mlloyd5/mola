@@ -716,7 +716,7 @@ func released(p *config.Project, r routeRow) (then, next string) {
 // like mola advance, or says why it can't.
 func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(context.Context, string, error) (string, error)) (action, string) {
 	p, t := eng.Project, r.t
-	from, to, err := p.Tickets.NextStage(t.Labels)
+	from, to, did, err := nextStage(p, t, r.run)
 	if err != nil {
 		return action{}, err.Error()
 	}
@@ -724,6 +724,9 @@ func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(c
 		return action{}, "its run doesn't hold it: a flow has to claim its ticket for its work to be accepted"
 	}
 	path := cmp.Or(from, "no stage") + " to " + to
+	if did != "" {
+		path += " (run " + r.run.ID + " did " + did + ")"
+	}
 	// It names no flow: the council may have to judge the ticket first.
 	return action{key: "a", verb: "advance", tickets: true, judges: true, failed: r.state() == workFailed, ask: r.accept("move "+t.ID+" from "+path) + "? It waits there for your approval." + filedStayOpen(len(r.filed)),
 		about: "accept the work and move it from " + path, does: r.accepting() + " and move from " + path + " in " + project,
@@ -738,7 +741,7 @@ func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(c
 			if err != nil {
 				return "", err
 			}
-			if a.ticket.Common().Revision != t.Revision || a.run.ID != r.run.ID {
+			if a.ticket.Common().Revision != t.Revision || a.run.ID != r.run.ID || a.to != to {
 				return "", fmt.Errorf("%s changed since you read it; look at it again, then advance it", t.ID)
 			}
 			return settle(ctx, "Moved "+t.ID+" to "+to+". "+a.whatNext(), a.do(ctx, s, eng.Store, false))

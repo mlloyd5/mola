@@ -225,25 +225,26 @@ func (o operator) spent(r routeRow) string {
 // accept is the command that accepts the work of r's run.
 func (o operator) accept(r routeRow) string {
 	done := "mola ticket close " + r.Ticket
-	if o.advances(r.t) {
+	if o.advances(r) {
 		return "mola advance " + r.Ticket + " (or " + done + ")"
 	}
 	return done
 }
 
-// advances reports whether a run holds t and there is a stage after its own.
-func (o operator) advances(t ticket.Ticket) bool {
-	if len(o.p.Tickets.Stages) == 0 || t.Status != ticketdb.StatusInProgress {
+// advances reports whether a run holds r's ticket and there is a stage after
+// its own.
+func (o operator) advances(r routeRow) bool {
+	if len(o.p.Tickets.Stages) == 0 || r.t.Status != ticketdb.StatusInProgress {
 		return false
 	}
-	_, _, err := o.p.Tickets.NextStage(t.Labels)
+	_, _, _, err := nextStage(o.p, r.t, r.run)
 	return err == nil
 }
 
 // takeBack says what to do with a ticket whose run was given up.
 func (o operator) takeBack(r routeRow) string {
 	again := "mola ticket release " + r.Ticket + " lets it start again"
-	if o.advances(r.t) {
+	if o.advances(r) {
 		again += ", or mola advance " + r.Ticket + " accepts what the run did"
 	}
 	return again

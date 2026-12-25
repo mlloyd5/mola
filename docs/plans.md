@@ -128,7 +128,9 @@ mola advance <ticket>            # stage:build becomes stage:review
 mola ticket start <ticket>       # approve it for the review flow, and run it
 ```
 
-`advance` also releases the ticket and removes its approval, which was for the flow that is done. `-approve` approves it for the next flow at once, so that `mola serve` picks it up. It refuses a ticket that no finished run holds, so the flow has to claim its ticket (`"$MOLA_BIN" ticket claim`); if the run failed, it asks first. After the last stage, accept the work with `mola ticket close`. A ticket outside a plan that has no stage goes to the first one.
+`advance` also releases the ticket and removes its approval, which was for the flow that is done. `-approve` approves it for the next flow at once, so that `mola serve` picks it up. It refuses a ticket that no finished run holds, so the flow has to claim its ticket (`"$MOLA_BIN" ticket claim`); if the run failed, it asks first. After the last stage, accept the work with `mola ticket close`.
+
+A ticket outside a plan may have no stage. If the routes give the finished run's flow to the first stage and to no other, that stage is done and `advance` moves the ticket on to the second. Otherwise the ticket goes to the first stage, and `advance` says so.
 
 The next flow finds the run before it in `.Event.previous_run`, for `mola show`.
 
