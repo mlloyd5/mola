@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"slices"
@@ -466,5 +467,50 @@ func TestFlowsRunsTheCouncil(t *testing.T) {
 	c.update(c.decideBatch("n")())
 	if got := c.m.message; !strings.Contains(got, " (judged 1 ticket)") {
 		t.Fatal(got)
+	}
+}
+
+// Approvals from before Mola recorded their flow have to be given again, but
+// not for a ticket that already ran: approving it would run it a second time.
+func TestOldApprovalKeepsFinishedWork(t *testing.T) {
+	ticketEnv(t)
+	t.Setenv("MOLA_PROJECTS", filepath.Join(t.TempDir(), "projects.yaml"))
+	dir := ticketProject(t, "tickets: {prefix: mo}\nroutes: [{match: {}, flow: plan}]\n")
+	if err := os.Mkdir(filepath.Join(dir, "flows"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const flow = "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 3}\nsteps:\n  s: {shell: 'true'}\n"
+	if err := os.WriteFile(filepath.Join(dir, "flows", "plan.yaml"), []byte(flow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := ok(t, dir, "", "new", "Done", "-label", "approved")
+	if out, err := mola(t, "", "-C", dir, "poll", "plan"); err != nil {
+		t.Fatal(out, err)
+	}
+	fresh := ok(t, dir, "", "new", "Fresh", "-label", "approved")
+	// As an earlier Mola wrote them.
+	db, err := sql.Open("sqlite", filepath.Join(dir, ".mola", "tickets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE ticket_events SET data = json_remove(data, '$.approved_flow')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	for id, want := range map[string]string{done: "done (plan): already handled by run ", fresh: "unapproved (plan): the approval doesn't record a flow"} {
+		if out, err := mola(t, "", "-C", dir, "route", id); err != nil || !strings.Contains(out, want) {
+			t.Errorf("%q, %v; want %q", out, err, want)
+		}
+	}
+	c := nativeConsole(t, dir)
+	c.m.tab = tabWork
+	if got := c.refresh(); !strings.Contains(got, "review      → plan") || !strings.Contains(got, "unapproved  → plan") {
+		t.Fatal(got)
+	}
+	c.choose(done)
+	c.decide("c")
+	if got := show(t, dir, done); got.Status != "closed" {
+		t.Fatal(got.Status, c.m.message)
 	}
 }

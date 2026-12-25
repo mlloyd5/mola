@@ -297,7 +297,7 @@ trigger: {type: ticket, every: 1m}
 limits: {objective_fields: [issue], max_objective_runs: 3}
 ```
 
-**Nothing runs until a ticket has the approval label** (`mola ticket label <id> approved`), is open and unassigned, and has no open blockers. **An approval is for the flow the ticket goes to at that moment.** If an edit, a new label, a changed rule or a new [council](#routing-by-council) verdict sends the ticket to another flow, it is `unapproved` again until you approve it for that one; add the label again or press `a` on the dashboard. The same goes for tickets approved while no rule matched, or by a Mola that didn't record the flow yet. Check first with a dry run, which only reads tickets:
+**Nothing runs until a ticket has the approval label** (`mola ticket label <id> approved`), is open and unassigned, and has no open blockers. **An approval is for the flow the ticket goes to at that moment.** If an edit, a new label, a changed rule or a new [council](#routing-by-council) verdict sends the ticket to another flow, it is `unapproved` again until you approve it for that one; add the label again or press `a` on the dashboard. The same goes for tickets approved while no rule matched, or by a Mola that didn't record the flow yet, unless they already ran: those still show as `done` and wait for review. Check first with a dry run, which only reads tickets:
 
 ```bash
 mola route                 # every open ticket: destination and reason
