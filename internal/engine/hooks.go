@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -151,7 +152,9 @@ func (h *callHooks) one(ctx context.Context, u config.HookUse, check string, pro
 	if res.Status == store.HookPass {
 		return nil
 	}
-	if errors.Is(err, proc.ErrTimeout) {
+	// An agent worked before an after hook. A branch whose before hook hangs
+	// is only a failed candidate.
+	if u.On == config.After && errors.Is(err, proc.ErrTimeout) {
 		h.rs.timedOut.Store(true)
 	}
 	return &hookError{on: u.On, name: u.Name, status: res.Status, reason: res.Reason, retries: u.Retries, cause: err}
@@ -167,9 +170,10 @@ func (h *callHooks) verdict(ctx context.Context, u config.HookUse, check string,
 		return store.HookBroken, -1, and(fmt.Sprintf("stopped at its %s timeout", timeout))
 	case err != nil && ctx.Err() != nil && errors.Is(err, context.Cause(ctx)):
 		return store.HookCancelled, -1, and(context.Cause(ctx).Error())
-	case err != nil:
+	case err != nil && !errors.Is(err, exec.ErrWaitDelay): // which is an exit 0, see below
 		return store.HookBroken, -1, and("could not start: " + err.Error())
 	case r.ExitCode == 0:
+		// Also if a process it started, such as a server, still holds its output.
 		return store.HookPass, 0, ""
 	case r.ExitCode == 1:
 		if said == "" {

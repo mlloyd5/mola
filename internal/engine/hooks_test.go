@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/event"
+	"github.com/mlloyd5/mola/internal/proc"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
@@ -412,4 +414,29 @@ func TestStoppedHook(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	wantLines(t, hookLines(t, e, r.ID), "1 -1 after h#1 cancelled -1")
+}
+
+// A branch whose before hook hangs never started an agent, so it's a failed
+// candidate like any other.
+func TestHookTimeoutInABranch(t *testing.T) {
+	const flow = "steps:\n  x: {parallel: {agent: a, count: 2, prompt: hi, select: all}, %s: [{name: h, run: 'test $MOLA_BRANCH_INDEX != 0 || sleep 30', timeout: 300ms}]}\n"
+	e, fl := scripted(t, "cat", "", fmt.Sprintf(flow, "before"))
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	if !strings.Contains(steps[0].Output, "before hook h failed, so the call did not start: stopped at its 300ms timeout") {
+		t.Error(steps[0].Output)
+	}
+	e, fl = scripted(t, "cat", "", fmt.Sprintf(flow, "after"))
+	if r, _ = runFlow(t, e, fl, nil); r.Status != store.StatusFailed || !strings.Contains(r.Error, "branch 0: after hook h is broken: stopped at its 300ms timeout") {
+		t.Error(r.Status, r.Error)
+	}
+}
+
+// A hook that starts a server and passes has passed, although the server still
+// holds the hook's output. exec gives up on that output after some seconds.
+func TestHookLeavesAProcessBehind(t *testing.T) {
+	h := &callHooks{e: &Engine{Store: &store.Store{}}}
+	if status, exit, reason := h.verdict(t.Context(), config.HookUse{On: config.Before}, "", 0, proc.Result{}, exec.ErrWaitDelay); status != store.HookPass || exit != 0 || reason != "" {
+		t.Error(status, exit, reason)
+	}
 }
