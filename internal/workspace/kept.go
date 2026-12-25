@@ -311,6 +311,8 @@ func (c *checkout) diff(ctx context.Context, dir string, specs []string, args ..
 		return nil, err
 	}
 	var blobs []blob
+	var touched []string          // may only have a new time
+	before := map[string]string{} // the IDs of those
 	fields := strings.Split(out, "\x00")
 	for i := 0; i+1 < len(fields); i += 2 {
 		f := strings.Fields(fields[i]) // :mode mode ID ID status
@@ -320,10 +322,16 @@ func (c *checkout) diff(ctx context.Context, dir string, specs []string, args ..
 		id := f[3]
 		if strings.Trim(id, "0") == "" {
 			id = ""
+			if f[4] == "M" && f[0] == ":"+f[1] {
+				touched = append(touched, fields[i+1])
+				before[fields[i+1]] = f[2]
+			}
 		}
 		blobs = append(blobs, blob{fields[i+1], id})
 	}
-	return blobs, nil
+	// Git tells those apart only if it may write the index.
+	now, err := c.blobIDs(ctx, touched, before)
+	return slices.DeleteFunc(blobs, func(b blob) bool { return before[b.name] != "" && before[b.name] == now[b.name] }), err
 }
 
 // tree returns commit, or before the first one the empty tree.

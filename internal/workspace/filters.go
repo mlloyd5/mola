@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +17,8 @@ import (
 // filters that were set up before the call, or outside any repository, run.
 
 // filters are what config says about clean filters: values by key, such as
-// filter.lfs.clean.
+// filter.lfs.clean. Git LFS starts programs of its own, which it also finds in
+// the config of the repository that it runs in: lfs.extension.<name>.clean.
 type filters map[string]string
 
 type trustedKey struct{}
@@ -52,7 +52,7 @@ func readFilters(ctx context.Context, dir string) (own, everywhere filters, err 
 	for i := 0; i+1 < len(fields); i += 2 {
 		key, value, _ := strings.Cut(fields[i+1], "\n")
 		what := key[strings.LastIndex(key, ".")+1:]
-		if !strings.HasPrefix(key, "filter.") || !slices.Contains([]string{"clean", "process", "required"}, what) {
+		if !(strings.HasPrefix(key, "filter.") && slices.Contains([]string{"clean", "process", "required"}, what) || isExtension(key) && what == "clean") {
 			continue
 		}
 		if fields[i] == "local" || fields[i] == "worktree" {
@@ -64,27 +64,33 @@ func readFilters(ctx context.Context, dir string) (own, everywhere filters, err 
 	return own, everywhere, nil
 }
 
+func isExtension(key string) bool {
+	return strings.HasPrefix(strings.ToLower(key), "lfs.extension.")
+}
+
 // overrides is the environment that turns off the filters in the config of the
-// repositories at dirs that aren't trusted, or puts them back as they were.
-func overrides(ctx context.Context, dirs ...string) ([]string, error) {
+// repository at dir that aren't trusted, or puts them back as they were.
+func overrides(ctx context.Context, dir string) ([]string, error) {
 	trusted, _ := ctx.Value(trustedKey{}).(filters)
 	changed := filters{}
-	for _, dir := range dirs {
-		own, everywhere, err := readFilters(ctx, dir)
-		if err != nil {
-			return nil, err
+	own, everywhere, err := readFilters(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range own {
+		want, ok := trusted[key]
+		if !ok {
+			want, ok = everywhere[key]
 		}
-		for key, value := range own {
-			want, ok := trusted[key]
-			if !ok {
-				want, ok = everywhere[key]
-			}
-			if !ok && strings.HasSuffix(key, ".required") {
-				want = "false"
-			}
-			if value != want {
-				changed[key] = want
-			}
+		switch {
+		case ok:
+		case strings.HasSuffix(key, ".required"):
+			want = "false"
+		case isExtension(key):
+			want = "cat" // LFS fails without a program, and leaves out one that changes nothing
+		}
+		if value != want {
+			changed[key] = want
 		}
 	}
 	if len(changed) == 0 {
@@ -101,59 +107,9 @@ func overrides(ctx context.Context, dirs ...string) ([]string, error) {
 	return append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n)), nil
 }
 
-// overridesBelow is overrides for a command that also looks into the submodules
-// of the checkout at root. Git hands the environment on to those.
-func overridesBelow(ctx context.Context, root string) ([]string, error) {
-	c, err := checkoutAt(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	if c == nil {
-		return nil, fmt.Errorf("%s is not the top of a Git checkout", root)
-	}
-	if ctx.Value(trustedKey{}) == nil {
-		if ctx, err = trusting(ctx, c); err != nil {
-			return nil, err
-		}
-	}
-	dirs := []string{c.root}
-	for i := 0; i < len(dirs); i++ {
-		subs, err := submodules(ctx, dirs[i])
-		if err != nil {
-			return nil, err
-		}
-		for _, sub := range subs {
-			dirs = append(dirs, sub.root)
-		}
-	}
-	return overrides(ctx, dirs...)
-}
-
-// submodules returns the repositories at the places where the index of the
-// checkout at root has one.
-func submodules(ctx context.Context, root string) ([]*checkout, error) {
-	entries, err := lsFiles(ctx, root, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	var subs []*checkout
-	for _, e := range entries {
-		if e.mode != submoduleMode {
-			continue
-		}
-		sub, err := checkoutAt(ctx, filepath.Join(root, e.name))
-		if err != nil {
-			return nil, err
-		}
-		if sub != nil {
-			subs = append(subs, sub)
-		}
-	}
-	return subs, nil
-}
-
 // filtered is runGit for a command that reads files on disk as they would be
-// committed, and doesn't look into submodules.
+// committed. It must not let Git look into submodules, which have config of
+// their own.
 func filtered(ctx context.Context, dir, stdin string, args ...string) (out, message string, err error) {
 	env, err := overrides(ctx, dir)
 	if err != nil {
@@ -162,18 +118,38 @@ func filtered(ctx context.Context, dir, stdin string, args ...string) (out, mess
 	return runGitWith(ctx, dir, stdin, env, args...)
 }
 
-// gitBelow is gitFiltered for a command that looks into submodules.
-func gitBelow(ctx context.Context, root string, args ...string) (string, error) {
-	env, err := overridesBelow(ctx, root)
-	if err != nil {
-		return "", err
-	}
-	out, message, err := runGitWith(ctx, root, "", env, args...)
-	return finished(root, args, out, message, err)
-}
-
 // gitFiltered is git for such a command.
 func gitFiltered(ctx context.Context, dir string, args ...string) (string, error) {
 	out, message, err := filtered(ctx, dir, "", args...)
 	return finished(dir, args, out, message, err)
+}
+
+// unfiltered returns those of entries that have a filter, if the repository has
+// one that is turned off. Git takes such a file for changed until something
+// that does run the filter refreshes the index, though its bytes are the same.
+func (c *checkout) unfiltered(ctx context.Context, entries []entry) ([]entry, error) {
+	if env, err := overrides(ctx, c.root); err != nil || len(env) == 0 {
+		return nil, err
+	}
+	var in strings.Builder
+	byName := map[string]entry{}
+	for _, e := range entries {
+		if e.id != "" { // tracked, and not in conflict
+			byName[e.name] = e
+			in.WriteString(e.name + "\x00")
+		}
+	}
+	args := []string{"check-attr", "-z", "--stdin", "filter"}
+	out, message, err := runGit(ctx, c.root, in.String(), args...)
+	if out, err = finished(c.root, args, out, message, err); err != nil {
+		return nil, err
+	}
+	var found []entry
+	fields := strings.Split(out, "\x00") // name, "filter" and its value
+	for i := 0; i+2 < len(fields); i += 3 {
+		if v := fields[i+2]; v != "unspecified" && v != "unset" {
+			found = append(found, byName[fields[i]])
+		}
+	}
+	return found, nil
 }

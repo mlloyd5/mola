@@ -61,6 +61,15 @@ func Apply(ctx context.Context, root string, patch []byte) error {
 	return nil
 }
 
+// CheckEvaluator is Source.CheckEvaluator for the commit that w started from.
+func (w *Checkout) CheckEvaluator(ctx context.Context, files []string) error {
+	ctx, err := w.trusting(ctx)
+	if err != nil {
+		return err
+	}
+	return Source{Commit: w.Base, EvaluationFiles: files}.CheckEvaluator(ctx, w.Root)
+}
+
 // CheckEvaluator binds literal repository paths to the pinned Git tree.
 func (s Source) CheckEvaluator(ctx context.Context, root string) error {
 	if len(s.EvaluationFiles) == 0 {
@@ -70,12 +79,24 @@ func (s Source) CheckEvaluator(ctx context.Context, root string) error {
 	if _, err := git(ctx, root, append(args, s.EvaluationFiles...)...); err != nil {
 		return fmt.Errorf("missing evaluation_files: %w", err)
 	}
-	args = []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", s.Commit, "--"}
-	diff, err := gitBelow(ctx, root, append(args, s.EvaluationFiles...)...)
+	c, err := findCheckout(ctx, root)
 	if err != nil {
 		return err
 	}
-	if diff != "" {
+	var paths []string
+	for _, f := range s.EvaluationFiles {
+		paths = append(paths, filepath.Join(c.root, f))
+	}
+	specs := literal(c, paths)
+	changed, err := c.diff(ctx, c.root, specs, "diff", s.Commit)
+	if err != nil {
+		return err
+	}
+	subs, err := c.dirtySubmodules(ctx, look{untracked: "no", specs: specs})
+	if err != nil {
+		return err
+	}
+	if len(changed) > 0 || len(subs) > 0 {
 		return fmt.Errorf("candidate changed protected evaluation_files")
 	}
 	return nil

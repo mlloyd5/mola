@@ -25,6 +25,7 @@ import (
 	"github.com/mlloyd5/mola/internal/harness"
 	"github.com/mlloyd5/mola/internal/proc"
 	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 const defaultStepTimeout = 30 * time.Minute
@@ -118,6 +119,7 @@ type runState struct {
 	denied    atomic.Pointer[string]
 	changed   atomic.Pointer[string] // files behind the hooks, edited meanwhile
 	flow      *config.Flow
+	trust     workspace.Trust   // which Git filters may run
 	again     map[string]again  // steps a hook sent back
 	retried   map[[2]string]int // by step and hook
 	ctx       *Context
@@ -501,6 +503,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		}
 		return harness.Result{}, agentName, err
 	}
+	ctx = rs.trust.Begin(ctx, append([]string{workdir, e.Project.Dir}, dirs...)...)
 	h, err := e.Project.Harness(agent.Harness)
 	if err != nil {
 		return harness.Result{}, agentName, err

@@ -3,9 +3,12 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,22 +25,48 @@ const (
 type Batch struct {
 	Backend string
 	Pinned  *Source // optional baseline for named experiments
+	Trust   *Trust  // of the run, if there is one
 	bases   map[string]string
 }
 
 type Checkout struct {
 	Backend, Repo, Root, Dir, Branch, Base string
 
-	filters filters // what its config had before an agent worked in it, if known
+	// Filters is what Recorded returned, for a Checkout that Create didn't make.
+	Filters map[string]string
+
+	trust  *Trust
+	common string
 }
 
-// trusting is the package's trusting for w. A process that didn't create w goes
-// by the config as it is now.
-func (w *Checkout) trusting(ctx context.Context) context.Context {
-	if w.filters == nil {
-		return ctx
+// Recorded returns the filters that the repository's config had before an agent
+// worked in w, by key. They can hold a password, so it has only their hashes.
+func (w *Checkout) Recorded() map[string]string {
+	sums := map[string]string{}
+	for key, value := range w.trust.of(w.common) {
+		sums[key] = hash([]byte(value))
 	}
-	return context.WithValue(ctx, trustedKey{}, w.filters)
+	return sums
+}
+
+// trusting is the package's trusting for w. Without a record, as an older Mola
+// left none, it trusts no filter of the repository's own config.
+func (w *Checkout) trusting(ctx context.Context) (context.Context, error) {
+	if w.trust != nil {
+		return context.WithValue(ctx, trustedKey{}, w.trust.of(w.common)), nil
+	}
+	own, _, err := readFilters(ctx, w.Root)
+	maps.DeleteFunc(own, func(key, value string) bool { return w.Filters[key] != hash([]byte(value)) })
+	return context.WithValue(ctx, trustedKey{}, own), err
+}
+
+// overrides is the package's overrides for w.
+func (w *Checkout) overrides(ctx context.Context) ([]string, error) {
+	ctx, err := w.trusting(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return overrides(ctx, w.Root)
 }
 
 func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*Checkout, error) {
@@ -46,6 +75,12 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	}
 	repo, prefix, err := locate(ctx, dir)
 	if err != nil {
+		return nil, err
+	}
+	if b.Trust == nil {
+		b.Trust = &Trust{}
+	}
+	if _, err := b.Trust.admit(ctx, repo); err != nil {
 		return nil, err
 	}
 	base := b.bases[repo]
@@ -90,8 +125,12 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if head != w.Base {
 		return nil, fmt.Errorf("workspace %s: expected base %s, got %s", w.Root, w.Base, head)
 	}
-	w.filters, _, err = readFilters(ctx, w.Root)
-	return w, err
+	c, err := b.Trust.admit(ctx, w.Root)
+	if err != nil {
+		return nil, err
+	}
+	w.trust, w.common = b.Trust, c.common
+	return w, nil
 }
 
 // locate returns the Git top-level directory containing dir and dir's
@@ -161,8 +200,15 @@ func (w *Checkout) Inspect(ctx context.Context) (head string, dirty bool, err er
 	if err != nil {
 		return "", false, err
 	}
-	status, err := gitBelow(w.trusting(ctx), w.Root, "status", "--porcelain", "--untracked-files=normal", "--ignored", "--ignore-submodules=none")
-	return head, status != "", err
+	if ctx, err = w.trusting(ctx); err != nil {
+		return "", false, err
+	}
+	c, err := findCheckout(ctx, w.Root)
+	if err != nil {
+		return "", false, err
+	}
+	dirty, err = c.dirty(ctx, look{untracked: "normal", ignored: true})
+	return head, dirty, err
 }
 
 // CheckRemovable fails if the checkout changed since recordedHead was
@@ -173,8 +219,15 @@ func (w *Checkout) CheckRemovable(ctx context.Context, recordedHead string) erro
 	if err != nil {
 		return err
 	}
-	if dirty || head != recordedHead {
+	if head != recordedHead {
 		return fmt.Errorf("workspace changed")
+	}
+	if dirty {
+		// Only a filter of the repository's own can be turned off.
+		if env, err := w.overrides(ctx); err != nil || len(env) == 0 {
+			return errors.Join(fmt.Errorf("workspace changed"), err)
+		}
+		return fmt.Errorf("workspace changed, or only seems to: Mola has no record that a filter in the repository's Git config was there before the run, so it didn't run it. If git status --ignored in %s lists nothing, remove it with git worktree remove", w.Root)
 	}
 	if locked, err := w.gitPathExists(ctx, "locked"); err != nil {
 		return err
@@ -197,20 +250,11 @@ func (w *Checkout) hasSubmodule(ctx context.Context) (bool, error) {
 	if found, err := w.gitPathExists(ctx, "modules"); err != nil || found {
 		return found, err
 	}
-	files, err := git(ctx, w.Root, "ls-files", "--stage", "-z")
-	if err != nil {
-		return false, err
-	}
-	for _, f := range strings.Split(files, "\x00") {
-		info, path, _ := strings.Cut(f, "\t")
-		if !strings.HasPrefix(info, "160000 ") {
-			continue
-		}
-		if _, err := os.Lstat(filepath.Join(w.Root, path, ".git")); err == nil {
-			return true, nil
-		}
-	}
-	return false, nil
+	files, err := lsFiles(ctx, w.Root, nil, nil)
+	return slices.ContainsFunc(files, func(e entry) bool {
+		_, err := os.Lstat(filepath.Join(w.Root, e.name, ".git"))
+		return e.mode == submoduleMode && err == nil
+	}), err
 }
 
 func (w *Checkout) gitPathExists(ctx context.Context, name string) (bool, error) {
@@ -232,11 +276,12 @@ func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
 		return err
 	}
 	// Both look at the files first, as Inspect did.
-	env, err := overrides(w.trusting(ctx), w.Root)
+	env, err := w.overrides(ctx)
 	if err != nil {
 		return err
 	}
-	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_CONFIG_PARAMETERS="+strings.TrimSpace(os.Getenv("GIT_CONFIG_PARAMETERS")+" 'core.fsmonitor=false'"))
+	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_CONFIG_PARAMETERS="+
+		strings.TrimSpace(os.Getenv("GIT_CONFIG_PARAMETERS")+" 'core.fsmonitor=false' 'core.hooksPath=/dev/null' 'diff.autoRefreshIndex=false'"))
 	if w.Backend == Worktrunk {
 		_, err = commandWith(ctx, w.Repo, env, "wt", "remove", "--no-delete-branch", "--foreground", "--no-hooks", w.Root)
 	} else {

@@ -65,12 +65,16 @@ func (r *ignoreRules) ignored(ctx context.Context, names []string) (map[string]b
 	for name, text := range r.files {
 		files[name] = text
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
 	for name, text := range files {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		if err := root.WriteFile(name, []byte(text), 0o600); err != nil {
 			return nil, err
 		}
 	}

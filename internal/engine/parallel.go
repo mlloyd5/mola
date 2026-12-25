@@ -77,7 +77,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	specs := pa.Resolved()
 	results := make([]BranchResult, len(specs))
 	infos := make([]*BranchInfo, len(specs))
-	batch := workspace.Batch{Backend: e.Project.Settings.Workspace.Backend}
+	batch := workspace.Batch{Backend: e.Project.Settings.Workspace.Backend, Trust: &rs.trust}
 	var patch []byte
 	if pa.Experiment != "" {
 		var err error
@@ -93,6 +93,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
 		}
 	}
+	var broken *workspace.BrokenError // stops the step, whatever other branches could do
 	for i, b := range specs {
 		results[i] = BranchResult{Index: i, Agent: b.Agent}
 		info := &BranchInfo{Index: i, Agent: b.Agent}
@@ -125,6 +126,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			checkout, err := batch.Create(ctx, wd, rs.ctx.RunDir, rs.ctx.RunID, name)
 			if err != nil {
 				results[i].Error = err.Error()
+				errors.As(err, &broken)
 				continue
 			}
 			info.Workdir, info.Branch = checkout.Dir, checkout.Branch
@@ -133,9 +135,14 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 				results[i].Error = err.Error()
 			} else if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
+				errors.As(err, &broken)
 			}
 		}
 		results[i].Workdir = info.Workdir
+	}
+	if broken != nil {
+		state.Branches = results
+		return stepResult{}, fmt.Errorf("step %s: %w", st.ID, broken)
 	}
 
 	conc := pa.Concurrency
@@ -359,8 +366,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 			return
 		}
 		r.Patch, r.PatchSHA256 = path, digest
-		src := workspace.Source{Commit: r.checkout.Base, EvaluationFiles: st.Parallel.EvaluationFiles}
-		if err := src.CheckEvaluator(ctx, r.checkout.Root); err != nil {
+		if err := r.checkout.CheckEvaluator(ctx, st.Parallel.EvaluationFiles); err != nil {
 			r.Error = err.Error()
 			return
 		}

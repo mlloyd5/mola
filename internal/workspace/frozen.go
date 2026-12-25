@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,7 +65,8 @@ func (t frozenTree) specs() []string {
 
 // add records what is not as it was committed, with the content of each file.
 // Files that Git ignores are not compared.
-func (t frozenTree) add(ctx context.Context, bases map[string]string, out map[item]string) ([]listed, error) {
+func (t frozenTree) add(ctx context.Context, bases map[string]string, s *state) ([]listed, error) {
+	out := s.frozen
 	entries, err := lsFiles(ctx, t.repo.root, []string{"--others", "--exclude-standard"}, t.specs())
 	if err != nil {
 		return nil, err
@@ -79,6 +81,17 @@ func (t frozenTree) add(ctx context.Context, bases map[string]string, out map[it
 	} else if err := t.addStatus(ctx, entries, out); err != nil {
 		return nil, err
 	}
+	unfiltered, err := t.repo.unfiltered(ctx, entries)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range unfiltered {
+		sum, err := fingerprint(filepath.Join(t.repo.root, e.name))
+		if err != nil {
+			return nil, err
+		}
+		s.unfiltered[t.repo.file(e.name)] = fmt.Sprintf("%c %s %s %s", e.tag, e.mode, e.id, sum)
+	}
 	inner, err := t.repo.inner(ctx, entries)
 	if err != nil {
 		return nil, err
@@ -92,7 +105,7 @@ func (t frozenTree) add(ctx context.Context, bases map[string]string, out map[it
 		if err := sub.addSettings(ctx, out); err != nil {
 			return nil, err
 		}
-		more, err := sub.add(ctx, bases, out)
+		more, err := sub.add(ctx, bases, s)
 		if err != nil {
 			return nil, err
 		}
@@ -104,17 +117,19 @@ func (t frozenTree) add(ctx context.Context, bases map[string]string, out map[it
 // addSettings records what else in the repository could hide a change. For the
 // outer checkout these are control files.
 func (t frozenTree) addSettings(ctx context.Context, out map[item]string) error {
-	for _, path := range t.repo.info() {
-		sum, err := fingerprint(path)
+	config, files, err := t.repo.config(ctx)
+	if err != nil {
+		return err
+	}
+	out[item{"", filepath.Join(t.repo.common, "config")}] = config
+	for _, path := range append(t.repo.info(), files...) {
+		sum, err := fingerprint(realPath(path))
 		if err != nil {
 			return err
 		}
 		out[item{"", path}] = sum
 	}
-	path := filepath.Join(t.repo.common, "config")
-	config, err := gitConfig(ctx, path)
-	out[item{"", path}] = config
-	return err
+	return nil
 }
 
 // addStatus records the state of every file that isn't as the last commit has
@@ -254,7 +269,9 @@ func (e entry) inner() bool {
 }
 
 // lsFiles lists tracked files, and untracked ones if others says so. Names are
-// relative to the top of the checkout. A file in conflict has no ID.
+// relative to the top of the checkout. A file in conflict has no ID. Git itself
+// would list a name that leads out of the checkout, which only a tampered index
+// has.
 func lsFiles(ctx context.Context, dir string, others, specs []string) ([]entry, error) {
 	args := append([]string{"ls-files", "-z", "-v", "-s", "--full-name", "--cached"}, others...)
 	out, err := git(ctx, dir, append(append(args, "--"), specs...)...)
@@ -277,6 +294,9 @@ func lsFiles(ctx context.Context, dir string, others, specs []string) ([]entry, 
 			if f[2] == "0" {
 				e.id = f[1]
 			}
+		}
+		if !filepath.IsLocal(e.name) {
+			return nil, fmt.Errorf("the index of %s has the invalid path %q", dir, e.name)
 		}
 		entries = append(entries, e)
 	}
@@ -315,14 +335,19 @@ func (c *checkout) inner(ctx context.Context, entries []entry) ([]inner, error) 
 	return out, nil
 }
 
-// checkoutAt returns the checkout whose top is path, or nil.
+// checkoutAt returns the checkout whose top is path, or nil. It fails if there
+// is a .git that makes Git work somewhere else, since the files at path would
+// then go unseen.
 func checkoutAt(ctx context.Context, path string) (*checkout, error) {
 	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
 		return nil, nil
 	}
 	repo, err := findCheckout(ctx, path)
-	if err != nil || repo == nil || repo.prefix != "." {
+	if err != nil || repo == nil {
 		return nil, err
+	}
+	if repo.prefix != "." {
+		return nil, fmt.Errorf("%s has a .git, but Git takes it for a part of the checkout at %s", path, repo.root)
 	}
 	return repo, nil
 }

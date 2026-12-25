@@ -305,6 +305,63 @@ func TestAgentHashIgnoresUnsetLimits(t *testing.T) {
 	}
 }
 
+// Creating a worktree runs hooks and filters. One branch can fail and the run
+// still go on, so what that branch put there must not run in a later step.
+func TestNoWorktreeAfterAControlViolation(t *testing.T) {
+	const flow = `
+steps:
+  x: {parallel: {agent: a, prompt: hi, count: 2, concurrency: 1, worktree: true}, next: y}
+  y: {parallel: {agent: a, prompt: hi, count: 1, worktree: true}}
+`
+	e, fl := limitedProject(t, "access: edit", `ls "$MOLA_RUN_DIR"/*.out >/dev/null 2>&1 && # the second branch
+printf '#!/bin/sh\ntouch "$MOLA_RUN_DIR/ran"\n' >"$MOLA_PROJECT/.git/hooks/post-checkout"; chmod +x "$MOLA_PROJECT/.git/hooks/post-checkout"`, flow)
+	t.Setenv("MOLA_RUN_DIR", t.TempDir())
+	r, steps := runFlow(t, e, fl, nil)
+	if r.Status != store.StatusFailed || len(steps) != 2 || steps[0].Status != "ok" || !strings.Contains(r.Error, "step y: Mola creates no more worktrees of ") || !strings.Contains(r.Error, "a call changed control files: ") || !strings.Contains(r.Error, ".git/hooks/post-checkout") {
+		t.Errorf("%s %+v", r.Error, steps)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("MOLA_RUN_DIR"), "ran")); err == nil {
+		t.Error("the hook ran")
+	}
+}
+
+// Mola looks at a losing worktree with the filters that the owner had, among
+// them one from a before hook, and not with one from another branch's agent.
+func TestLosersAreRetiredWithTheOwnersFilters(t *testing.T) {
+	const flow = `
+steps:
+  x:
+    parallel: {agent: a, prompt: hi, count: 3, concurrency: 1, worktree: true, checkpoint: tracked, select: vote}
+    before: [{name: setup, run: 'git config filter.up.clean "tr a-z A-Z"'}]
+`
+	e, fl := limitedProject(t, "access: edit", `printf 'big\n' >x.big; test $(ls "$MOLA_RUN_DIR" | grep -c 'out$') = 2 && # the last branch
+git config filter.x.clean "touch '$MOLA_PROJECT/.git/ran'; cat" && printf '* filter=x\n*.big filter=up\n' >"$MOLA_PROJECT/.git/info/attributes"`, flow)
+	dir := e.Project.Dir
+	must(t, os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.big filter=up\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "x.big"), []byte("BIG\n"), 0o644))
+	gitT(t, dir, "add", ".")
+	gitT(t, dir, "commit", "-qm", "big")
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+	must(t, err)
+	for i, c := range cs { // which of them is the last can vary
+		_, err := os.Stat(c.Worktree)
+		if c.Error != "" && !strings.Contains(c.Error, "control files: ") || c.Error == "" && (c.State != "clean" || len(c.Filters) != 1 || c.Winner != (err == nil)) {
+			t.Errorf("branch %d: %+v %v", i, c, err)
+		}
+		if patch, err := os.ReadFile(c.Patch); c.Error == "" && (err != nil || len(patch) > 0) {
+			t.Errorf("%s %v", patch, err)
+		}
+	}
+	if _, err := e.Cleanup(t.Context(), r.ID, true); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git/ran")); err == nil {
+		t.Error("the agent's filter ran")
+	}
+}
+
 // Otherwise what an agent left running could edit files once they were compared.
 func TestNothingOfTheAgentRunsAfterTheComparison(t *testing.T) {
 	e, fl := limitedProject(t, "protect: ['*_test.go']", `(sleep 2; echo x >>main_test.go; echo x >late) >/dev/null 2>&1 & echo $! >"$MOLA_PROJECT/pid"`, oneCall)

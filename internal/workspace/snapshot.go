@@ -54,6 +54,7 @@ type Change struct{ Kind, Path string }
 type Snapshot struct {
 	plan    plan
 	trusted filters
+	run     *Trust // nil if it wasn't taken for a run
 	before  state
 	kept    []kept
 }
@@ -72,7 +73,7 @@ type plan struct {
 	rules   Rules
 	home    string              // paths in here are shown relative to it
 	control []string            // files and directories
-	configs []string            // Git config files
+	repos   []*checkout         // whose Git config and place must stay
 	sources map[string][]string // for hooks in a checkout, where an install put them before
 	works   []workTree
 	frozen  []frozenTree
@@ -94,24 +95,37 @@ type item struct{ root, name string }
 // checkouts also what Git says about them.
 type state struct {
 	control, protected *tree
+	settings           []string          // files that Git config consists of, apart from the main one
 	installed          map[item][]string // versions of new hooks that aren't a change
 	frozen             map[item]string
+	unfiltered         map[item]string   // files there whose filter is turned off
 	scopes             []scope           // where files are protected
 	absent             map[string]string // submodules there that aren't checked out
 	listed             []listed
 }
 
-// Take records everything that r forbids changing.
+func newState() *state {
+	return &state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, unfiltered: map[item]string{}, absent: map[string]string{}}
+}
+
+// Take records everything that r forbids changing. In a run, ctx is the one that
+// Trust.Begin returned.
 func Take(ctx context.Context, r Rules) (*Snapshot, error) {
 	p, err := r.plan(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if ctx, err = trusting(ctx, p.trusted...); err != nil {
+	if ctx.Value(trustedKey{}) == nil {
+		if ctx, err = trusting(ctx, p.trusted...); err != nil {
+			return nil, err
+		}
+	}
+	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(filters), before: *newState()}
+	s.run, _ = ctx.Value(runKey{}).(*Trust)
+	if err = p.captureControl(ctx, &s.before); err != nil {
 		return nil, err
 	}
-	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(filters)}
-	if s.before, err = p.capture(ctx); err != nil {
+	if err = p.capture(ctx, &s.before); err != nil {
 		return nil, err
 	}
 	return s, s.keep(ctx)
@@ -122,7 +136,7 @@ func (s *Snapshot) keep(ctx context.Context) error {
 	leaveOut := func(repo *checkout) []string { return append(exclude(repo, s.plan.rules.State), otherCheckouts) }
 	var scopes []scope
 	for _, w := range s.plan.works {
-		if specs := append(w.control, literal(w.repo, s.before.control.targets())...); len(w.control) > 0 {
+		if specs := append(w.control, literal(w.repo, append(s.before.control.targets(), s.before.settings...))...); len(w.control) > 0 {
 			scopes = append(scopes, scope{kind: ChangeControl, repo: w.repo, dir: w.dir, specs: append(specs, leaveOut(w.repo)...)})
 		}
 	}
@@ -159,26 +173,43 @@ func (s *Snapshot) keep(ctx context.Context) error {
 // With an error there can be more changes than it returns.
 func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	ctx = context.WithValue(ctx, trustedKey{}, s.trusted)
-	after, err := s.plan.capture(ctx)
+	after := newState()
+	err := s.plan.captureControl(ctx, after)
 	if err != nil {
+		s.run.broke(s.plan.repos, "Mola could not compare it after a call")
 		return nil, err
 	}
-	control, controlErr := s.before.control.changes(after.control)
-	protected, protectedErr := s.before.protected.changes(after.protected)
-	expected, expectedErr := s.expected(ctx, protected)
-	if expectedErr != nil {
-		protected = nil // some of them may be fine
+	control, err := s.before.control.changes(after.control)
+	control = slices.DeleteFunc(control, func(i item) bool { return s.before.installs(i, after.control.files[i]) })
+	if err != nil || len(control) > 0 {
+		var paths []string
+		for _, i := range control {
+			paths = append(paths, s.plan.show(i))
+		}
+		s.run.broke(s.plan.repos, "a call changed control files: "+strings.Join(paths, ", "))
 	}
-	errs := []error{controlErr, protectedErr, expectedErr}
-	found := map[string][]item{
-		ChangeProtected: slices.DeleteFunc(protected, func(i item) bool { return expected[i] }),
-		ChangeControl:   slices.DeleteFunc(control, func(i item) bool { return s.before.installs(i, after.control.files[i]) }),
-		ChangeFrozen:    differ(s.before.frozen, after.frozen),
-	}
-	for _, k := range s.kept {
-		more, err := k.changed(ctx)
+	found := map[string][]item{ChangeControl: control}
+	errs := []error{err}
+	// Git may not be able to look at the rest of what a call tampered with.
+	if err := s.plan.capture(ctx, after); err != nil {
 		errs = append(errs, err)
-		found[k.kind] = append(found[k.kind], more...)
+	} else {
+		protected, protectedErr := s.before.protected.changes(after.protected)
+		expected, expectedErr := s.expected(ctx, protected)
+		if expectedErr != nil {
+			protected = nil // some of them may be fine
+		}
+		errs = append(errs, protectedErr, expectedErr)
+		found[ChangeProtected] = slices.DeleteFunc(protected, func(i item) bool { return expected[i] })
+		found[ChangeFrozen] = slices.DeleteFunc(differ(s.before.frozen, after.frozen), func(i item) bool {
+			was, ok := s.before.unfiltered[i]
+			return ok && after.unfiltered[i] == was
+		})
+		for _, k := range s.kept {
+			more, err := k.changed(ctx)
+			errs = append(errs, err)
+			found[k.kind] = append(found[k.kind], more...)
+		}
 	}
 	seen := map[string]bool{}
 	var out []Change
@@ -385,7 +416,9 @@ func (p *plan) addControl(repo *checkout, paths []string) {
 	p.control = unique(append(p.control, paths...))
 	if repo != nil {
 		p.control = unique(append(append(p.control, filepath.Join(repo.common, "hooks"), repo.hooks), repo.info()...))
-		p.configs = unique(append(p.configs, filepath.Join(repo.common, "config"), filepath.Join(repo.gitDir, "config.worktree")))
+		if !slices.ContainsFunc(p.repos, func(c *checkout) bool { return c.root == repo.root && c.prefix == repo.prefix }) {
+			p.repos = append(p.repos, repo)
+		}
 	}
 }
 
@@ -407,51 +440,92 @@ func (c *checkout) hookSources(project *checkout) []string {
 	return unique(out)
 }
 
-func (p plan) capture(ctx context.Context) (state, error) {
-	s := state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, absent: map[string]string{}}
+// captureControl adds the control files to s.
+func (p plan) captureControl(ctx context.Context, s *state) error {
 	for _, path := range p.control {
 		if err := s.control.add(path); err != nil {
-			return s, err
+			return err
 		}
 	}
-	for _, path := range p.configs {
-		config, err := gitConfig(ctx, path)
-		if err != nil {
-			return s, err
+	for _, repo := range p.repos {
+		if err := s.addRepository(ctx, repo); err != nil {
+			return err
 		}
-		s.control.files[item{"", path}] = config
 	}
 	for hooks, sources := range p.sources {
 		for _, dir := range sources {
 			if err := s.addInstalled(hooks, dir); err != nil {
-				return s, err
+				return err
 			}
 		}
 	}
+	return nil
+}
+
+// addRepository records which repository Git takes repo's directory for now, and
+// its config. A .git or commondir file can lead Git to other config and hooks
+// while those that it used before stay as they are.
+func (s *state) addRepository(ctx context.Context, repo *checkout) error {
+	dir := filepath.Join(repo.root, repo.prefix)
+	if _, err := os.Stat(dir); missing(err) {
+		dir = repo.root // the agent may delete the directory it was in
+	}
+	if _, err := os.Stat(dir); missing(err) {
+		return nil
+	}
+	now, err := findCheckout(ctx, dir)
+	if errors.Is(err, errUnclear) || err == nil && now == nil {
+		return nil // what was recorded for it is missing then, which is a change
+	}
+	if err != nil {
+		return err
+	}
+	git := filepath.Join(now.root, ".git")
+	sum, err := fingerprint(git)
+	if err != nil {
+		return err
+	}
+	s.control.set(git, strings.Join([]string{sum, now.root, now.common, now.gitDir, now.format}, "\n"))
+	config, files, err := now.config(ctx)
+	if err != nil {
+		return err
+	}
+	s.control.set(filepath.Join(now.common, "config"), config+now.hooks) // which config can name
+	s.settings = append(s.settings, files...)
+	for _, path := range append(files, filepath.Join(now.gitDir, "commondir"), filepath.Join(now.common, "commondir")) {
+		if err := s.control.add(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// capture adds the rest to s.
+func (p plan) capture(ctx context.Context, s *state) error {
 	for _, w := range p.works {
 		if len(p.rules.Protect) == 0 {
 			break
 		}
 		scopes, absent, err := p.rules.protected(ctx, scope{repo: w.repo, dir: w.dir}, p.rules.Protect)
 		if err != nil {
-			return s, err
+			return err
 		}
 		s.scopes = append(s.scopes, scopes...)
 		maps.Copy(s.absent, absent)
 	}
 	for _, sc := range s.scopes {
 		if err := sc.read(ctx, s.protected); err != nil {
-			return s, err
+			return err
 		}
 	}
 	for _, t := range p.frozen {
-		touched, err := t.add(ctx, p.bases, s.frozen)
+		touched, err := t.add(ctx, p.bases, s)
 		if err != nil {
-			return s, err
+			return err
 		}
 		s.listed = append(s.listed, touched...)
 	}
-	return s, nil
+	return nil
 }
 
 func (s state) addInstalled(hooks, source string) error {
@@ -514,6 +588,9 @@ func (c *checkout) info() []string {
 
 func (c *checkout) file(name string) item { return item{"", filepath.Join(c.root, name)} }
 
+// errUnclear is what findCheckout returns if Git can't make out a repository.
+var errUnclear = errors.New("git can't describe")
+
 // findCheckout returns nil if dir isn't in a Git working tree.
 func findCheckout(ctx context.Context, dir string) (*checkout, error) {
 	out, message, err := tryGit(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir", "--git-path", "hooks", "--show-object-format")
@@ -522,7 +599,7 @@ func findCheckout(ctx context.Context, dir string) (*checkout, error) {
 	}
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if message != "" || len(lines) != 5 {
-		return nil, fmt.Errorf("git can't describe %s: %s%s", dir, message, out)
+		return nil, fmt.Errorf("%w %s: %s%s", errUnclear, dir, message, out)
 	}
 	c := &checkout{root: realPath(lines[0]), common: realPath(lines[1]), gitDir: realPath(lines[2]), hooks: realPath(lines[3]), format: lines[4]}
 	c.prefix, err = filepath.Rel(c.root, realPath(dir))
@@ -550,27 +627,47 @@ func headCommit(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(commit), err // empty before the first commit
 }
 
-// gitConfig returns the settings in one config file, without what Git and
-// Worktrunk record about each branch: creating or pushing one is not a change
-// of configuration.
-func gitConfig(ctx context.Context, path string) (string, error) {
-	if _, err := os.Lstat(path); missing(err) {
-		return "", nil
-	}
-	list, message, err := tryGit(ctx, filepath.Dir(path), "config", "--file", path, "--list", "-z")
+// config sums up the repository's own Git config, and returns the files that
+// belong to it: one that only this worktree has, and all that are included. It
+// leaves out what Git and Worktrunk record about each branch: creating or
+// pushing one is not a change of configuration. The owner's config outside the
+// repository counts only for files that it includes from in here.
+func (c *checkout) config(ctx context.Context) (sum string, files []string, err error) {
+	own := filepath.Join(c.common, "config")
+	files = []string{filepath.Join(c.gitDir, "config.worktree")}
+	list, message, err := tryGit(ctx, c.root, "config", "--list", "--includes", "--show-scope", "--show-origin", "-z")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if message != "" { // unreadable as config, so compare it as it is
-		return fingerprint(path)
+		sum, err = fingerprint(own)
+		return sum, files, err
 	}
 	var kept []string
-	for entry := range strings.SplitSeq(list, "\x00") {
-		if !strings.HasPrefix(entry, "branch.") && !strings.HasPrefix(entry, "worktrunk.") {
+	paths := map[string]string{}          // by what Git calls the file
+	fields := strings.Split(list, "\x00") // scope, origin, and the key and value
+	for i := 0; i+2 < len(fields); i += 3 {
+		scope, origin, entry := fields[i], fields[i+1], fields[i+2]
+		name, isFile := strings.CutPrefix(origin, "file:")
+		if !isFile {
+			continue
+		}
+		path, seen := paths[origin]
+		if !seen {
+			if path = name; !filepath.IsAbs(path) {
+				path = filepath.Join(c.root, path)
+			}
+			path = filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
+			paths[origin] = path
+			if path != own && (scope == "local" || scope == "worktree" || below(c.root, path) || below(c.common, path)) {
+				files = append(files, path)
+			}
+		}
+		if path == own && !strings.HasPrefix(entry, "branch.") && !strings.HasPrefix(entry, "worktrunk.") {
 			kept = append(kept, entry)
 		}
 	}
-	return hash([]byte(strings.Join(kept, "\x00"))), nil
+	return hash([]byte(strings.Join(kept, "\x00"))), unique(files), nil
 }
 
 // tryGit runs Git and returns its output or, if it failed, its message.
@@ -602,15 +699,22 @@ func runGitWith(ctx context.Context, dir, stdin string, env []string, args ...st
 
 // reading is a Git command that only looks at a repository. An agent may have
 // changed the repository, and Git would run what its config and hooks name, so
-// it starts no file monitor, and leaves the index alone, which has a hook. It
-// fetches nothing that a partial clone lacks: whatever is checked out is there.
-// Git before 2.45 knows only the second way to say so. It also doesn't show one
+// it starts no file monitor or hook, and leaves the index alone. It fetches
+// nothing that a partial clone lacks: whatever is checked out is there. Git
+// before 2.45 knows only the second way to say so. It also doesn't show one
 // commit in place of another, and gets none of the credentials that Mola was
-// started with.
+// started with. For a submodule, git diff could start another git diff there.
 func reading(dir string, env []string, args ...string) proc.Cmd {
-	args = append([]string{"--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false"}, args...)
+	config := []string{"core.fsmonitor=false", "diff.autoRefreshIndex=false", "diff.submodule=short"}
+	if args[0] != "rev-parse" { // which runs none, and says where they are
+		config = append(config, "core.hooksPath=/dev/null")
+	}
+	all := []string{"--no-optional-locks", "--no-replace-objects"}
+	for _, c := range config {
+		all = append(all, "-c", c)
+	}
 	env = append(env, "LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
-	return proc.Cmd{Name: Git, Args: args, Dir: dir, Env: env, Unset: secret.Names(os.Environ()), Timeout: 2 * time.Minute}
+	return proc.Cmd{Name: Git, Args: append(all, args...), Dir: dir, Env: env, Unset: secret.Names(os.Environ()), Timeout: 2 * time.Minute}
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {

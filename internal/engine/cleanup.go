@@ -79,9 +79,9 @@ func (e *Engine) removeCandidate(ctx context.Context, c store.Candidate, apply b
 		workspace.Checkout
 		head string
 	}
-	targets := []target{{workspace.Checkout{Backend: c.Backend, Repo: c.Repo, Root: c.Worktree, Branch: c.Branch, Base: c.Base}, c.Head}}
+	targets := []target{{workspace.Checkout{Backend: c.Backend, Repo: c.Repo, Root: c.Worktree, Branch: c.Branch, Base: c.Base, Filters: c.Filters}, c.Head}}
 	for _, r := range c.Repos {
-		targets = append(targets, target{workspace.Checkout{Backend: r.Backend, Repo: r.Repo, Root: r.Worktree, Branch: r.Branch, Base: r.Base}, r.Head})
+		targets = append(targets, target{workspace.Checkout{Backend: r.Backend, Repo: r.Repo, Root: r.Worktree, Branch: r.Branch, Base: r.Base, Filters: r.Filters}, r.Head})
 	}
 	out := make([]removal, len(targets))
 	present, failed := false, false

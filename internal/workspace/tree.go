@@ -50,6 +50,11 @@ func (t *tree) targets() []string { return slices.Sorted(maps.Keys(t.links)) }
 // entry, so creating it shows as a change.
 func (t *tree) add(path string) error { return eachFile(path, t.addFile) }
 
+// set records something about a path that isn't what the file there holds.
+func (t *tree) set(path, sum string) {
+	t.named[item{"", path}], t.files[item{"", path}] = true, sum
+}
+
 // addFile records a file that the rules cover.
 func (t *tree) addFile(path string) error {
 	t.named[item{"", path}] = true

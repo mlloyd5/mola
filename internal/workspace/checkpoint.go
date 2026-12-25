@@ -44,6 +44,9 @@ func (w *Checkout) checkpointGit(ctx context.Context, env []string, args ...stri
 	if err != nil {
 		return "", err
 	}
+	if r.ExitCode != 0 && strings.Contains(r.Stderr, "promisor remote") {
+		return "", fmt.Errorf("the repository is a partial clone without all files of the patch, and Mola fetches nothing: run git fetch --refetch --no-filter in %s, then start a new run (git %s: %s)", w.Repo, args[0], r.Stderr)
+	}
 	if r.ExitCode != 0 {
 		return "", fmt.Errorf("git %s: %s", args[0], r.Stderr)
 	}
@@ -69,7 +72,15 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	if _, err := w.head(ctx); err != nil {
 		return "", err
 	}
-	env, err := overridesBelow(w.trusting(ctx), w.Root)
+	ctx, err := w.trusting(ctx)
+	if err != nil {
+		return "", err
+	}
+	env, err := overrides(ctx, w.Root)
+	if err != nil {
+		return "", err
+	}
+	c, err := findCheckout(ctx, w.Root)
 	if err != nil {
 		return "", err
 	}
@@ -90,18 +101,33 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	}
 	// Refuse common credential paths, including deleted files (a deletion
 	// patch also contains the old contents).
-	names, err := w.checkpointGit(ctx, env, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", w.Base, "--")
+	names, err := w.checkpointGit(ctx, env, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", w.Base, "--")
 	if err != nil {
 		return "", err
 	}
 	for name := range strings.SplitSeq(names, "\x00") {
-		if sensitive(name) {
+		if !sensitive(name) {
+			continue
+		}
+		// It can be there only for a new modification time.
+		if changed, err := c.diff(ctx, c.root, literal(c, []string{filepath.Join(c.root, name)}), "diff", w.Base); err != nil {
+			return "", err
+		} else if len(changed) > 0 {
 			return "", fmt.Errorf("refusing checkpoint of sensitive path %q", name)
 		}
 	}
-	patch, err := w.checkpointGit(ctx, env, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", w.Base, "--")
+	patch, err := w.checkpointGit(ctx, env, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=dirty", w.Base, "--")
 	if err != nil {
 		return "", err
+	}
+	subs, err := c.dirtySubmodules(ctx, look{untracked: "no"})
+	if err != nil {
+		return "", err
+	}
+	for _, sub := range subs {
+		if patch, err = markDirty(ctx, patch, c, sub); err != nil {
+			return "", err
+		}
 	}
 	// Refuse rather than redact: an edited patch no longer reproduces the
 	// candidate. Scan before writing so the secret never reaches the file.
@@ -118,6 +144,26 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 		return "", err
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(patch))), nil
+}
+
+// markDirty says in a patch that sub has changes which the patch doesn't hold, in
+// the way that git diff does if it may look for them itself.
+func markDirty(ctx context.Context, patch string, c, sub *checkout) (string, error) {
+	head, err := headCommit(ctx, sub.root)
+	if err != nil {
+		return "", err
+	}
+	name, err := filepath.Rel(c.root, sub.root)
+	if err != nil {
+		return "", err
+	}
+	a, b := quotePath("a/"+filepath.ToSlash(name)), quotePath("b/"+filepath.ToSlash(name))
+	commit := "+Subproject commit " + head
+	before, after, changed := strings.Cut(patch, "\n+++ "+b+"\n")
+	if !changed {
+		return patch + fmt.Sprintf("diff --git %s %s\n--- %s\n+++ %s\n@@ -1 +1 @@\n-%s\n%s-dirty\n", a, b, a, b, commit[1:], commit), nil
+	}
+	return before + "\n+++ " + b + "\n" + strings.Replace(after, commit+"\n", commit+"-dirty\n", 1), nil
 }
 
 // Scan the exact patch first (including paths), then reconstruct each side

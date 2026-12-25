@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // Revision returns the last commit of the checkout that holds dir and whether
 // there are changes it doesn't have, untracked files included. Outside Git
-// both are empty. Mola's own state directory doesn't count.
+// both are empty. Mola's own state directory doesn't count, nor what Git is
+// told to ignore in submodules.
 func Revision(ctx context.Context, dir, state string) (head string, dirty bool, err error) {
 	repo, err := findCheckout(ctx, dir)
 	if err != nil || repo == nil {
@@ -23,31 +25,124 @@ func Revision(ctx context.Context, dir, state string) (head string, dirty bool, 
 	if head, err = headCommit(ctx, repo.root); err != nil {
 		return "", false, err
 	}
-	if ctx, err = trusting(ctx, repo); err != nil {
-		return "", false, err
+	if ctx.Value(trustedKey{}) == nil {
+		if ctx, err = trusting(ctx, repo); err != nil {
+			return "", false, err
+		}
 	}
-	dirty, err = repo.dirty(ctx, exclude(repo, realPath(state)))
+	specs := append([]string{":(top)", otherCheckouts}, exclude(repo, realPath(state))...)
+	dirty, err = repo.dirty(ctx, look{untracked: "normal", asSet: true, specs: specs})
 	return head, dirty, err
 }
 
-// dirty reports changes that aren't committed, also in submodules. Git would
-// look into those itself, but run whatever filters their config names.
-func (c *checkout) dirty(ctx context.Context, leaveOut []string) (bool, error) {
-	args := append([]string{"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty", "--", ":(top)", otherCheckouts}, leaveOut...)
-	status, err := gitFiltered(ctx, c.root, args...)
-	if err != nil || status != "" {
-		return status != "", err
+// look says which changes count that aren't committed.
+type look struct {
+	untracked string // as in git status --untracked-files
+	ignored   bool   // ignored files too, but not those of submodules
+	asSet     bool   // follow what config and .gitmodules say to ignore in submodules
+	specs     []string
+}
+
+// dirty reports changes that aren't committed, also in submodules.
+func (c *checkout) dirty(ctx context.Context, l look) (bool, error) {
+	args := []string{"status", "--porcelain", "-z", "--no-renames", "--untracked-files=" + l.untracked, "--ignore-submodules=dirty"}
+	if l.ignored {
+		args = append(args, "--ignored")
 	}
-	subs, err := submodules(ctx, c.root)
+	status, err := gitFiltered(ctx, c.root, append(append(args, "--"), l.specs...)...)
 	if err != nil {
 		return false, err
 	}
-	for _, sub := range subs {
-		if yes, err := sub.dirty(ctx, nil); err != nil || yes {
-			return yes, err
+	if status != "" {
+		ignore, err := c.ignoreIn(ctx, l)
+		if err != nil {
+			return false, err
+		}
+		for line := range strings.SplitSeq(strings.TrimSuffix(status, "\x00"), "\x00") {
+			// A new commit that is staged counts for Git even then.
+			if !strings.HasPrefix(line, " M ") || ignore(line[3:]) != "all" {
+				return true, nil
+			}
 		}
 	}
-	return false, nil
+	subs, err := c.dirtySubmodules(ctx, l)
+	return len(subs) > 0, err
+}
+
+// dirtySubmodules returns the submodules that have changes of their own. Git
+// would look into them itself, but run what their config names.
+func (c *checkout) dirtySubmodules(ctx context.Context, l look) ([]*checkout, error) {
+	entries, err := lsFiles(ctx, c.root, nil, l.specs)
+	if err != nil {
+		return nil, err
+	}
+	entries = slices.DeleteFunc(entries, func(e entry) bool { return e.mode != submoduleMode })
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	ignore, err := c.ignoreIn(ctx, l)
+	if err != nil {
+		return nil, err
+	}
+	found, errs := make([]*checkout, len(entries)), make([]error, len(entries))
+	var wg sync.WaitGroup
+	few := make(chan struct{}, 8) // there can be dozens
+	for i, e := range entries {
+		in := look{untracked: l.untracked, asSet: l.asSet}
+		switch ignore(e.name) {
+		case "all", "dirty":
+			continue
+		case "untracked":
+			in.untracked = "no"
+		}
+		wg.Go(func() {
+			few <- struct{}{}
+			defer func() { <-few }()
+			sub, err := checkoutAt(ctx, filepath.Join(c.root, e.name))
+			if err == nil && sub != nil {
+				var dirty bool
+				if dirty, err = sub.dirty(ctx, in); dirty {
+					found[i] = sub
+				}
+			}
+			errs[i] = err
+		})
+	}
+	wg.Wait()
+	return slices.DeleteFunc(found, func(sub *checkout) bool { return sub == nil }), errors.Join(errs...)
+}
+
+// ignoreIn returns what Git is told to ignore in the submodule at a path: all,
+// dirty, untracked, none or "". It finds a submodule's name in .gitmodules, and
+// the repository's config comes before what is said there.
+func (c *checkout) ignoreIn(ctx context.Context, l look) (func(path string) string, error) {
+	if !l.asSet {
+		return func(string) string { return "" }, nil
+	}
+	config, err := git(ctx, c.root, "config", "--list", "-z")
+	if err != nil {
+		return nil, err
+	}
+	modules := ""
+	if _, ok := readRegular(filepath.Join(c.root, ".gitmodules")); ok {
+		if modules, err = git(ctx, c.root, "config", "--file", ".gitmodules", "--list", "-z"); err != nil {
+			return nil, err
+		}
+	}
+	set, names := map[string]string{}, map[string]string{}
+	for entry := range strings.SplitSeq(modules+"\x00"+config, "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		set[key] = value
+		if name, ok := strings.CutSuffix(key, ".path"); ok && strings.HasPrefix(name, "submodule.") {
+			names[value] = name
+		}
+	}
+	return func(path string) string {
+		if own, ok := set[names[path]+".ignore"]; ok {
+			return own
+		}
+		return set["diff.ignoresubmodules"]
+	}, nil
 }
 
 // ErrNoFile is what CountLines returns for a name that isn't a file's.

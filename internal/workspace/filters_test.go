@@ -82,7 +82,7 @@ func TestFiltersFromBeforeTheCallRun(t *testing.T) {
 		t.Error(got)
 	}
 	os.Remove(seen)
-	write(t, dir, "s_test.go", "again\n")
+	write(t, dir, "s_test.go", "edible\n") // as long as it was, or Git needn't read it
 	if _, dirty, err := Revision(t.Context(), dir, ""); err != nil || !dirty {
 		t.Error(dirty, err)
 	}
@@ -102,5 +102,51 @@ func TestRevisionLooksInSubmodules(t *testing.T) {
 	write(t, dir, "lib/s.go", "edited\n")
 	if _, dirty, err := Revision(t.Context(), dir, ""); err != nil || !dirty {
 		t.Fatal(dirty, err)
+	}
+}
+
+// Git can be told not to report what is in a submodule, such as build output.
+// Reviews go by that. A comparison doesn't: an agent can set it.
+func TestRevisionFollowsWhatToIgnoreInSubmodules(t *testing.T) {
+	inModules := func(value string) func(dir string) {
+		return func(dir string) {
+			run(t, dir, "config", "--file", ".gitmodules", "submodule.lib.ignore", value)
+			run(t, dir, "commit", "-qam", "ignore")
+		}
+	}
+	untracked := func(dir string) { write(t, dir, "lib/new", "x\n") }
+	edited := func(dir string) { write(t, dir, "lib/s.go", "edited\n") }
+	committed := func(dir string) { run(t, dir+"/lib", "commit", "-qm", "x", "--allow-empty") }
+	for _, c := range []struct {
+		name        string
+		set, change func(dir string)
+		dirty       bool
+	}{
+		{"untracked, untracked", inModules("untracked"), untracked, false},
+		{"untracked, edited", inModules("untracked"), edited, true},
+		{"dirty, edited", inModules("dirty"), edited, false},
+		{"dirty, committed", inModules("dirty"), committed, true},
+		{"all, committed", inModules("all"), committed, false},
+		{"all, staged commit", inModules("all"), func(dir string) { committed(dir); run(t, dir, "add", "-f", "lib") }, true},
+		{"for all submodules", func(dir string) { run(t, dir, "config", "diff.ignoreSubmodules", "dirty") }, edited, false},
+		{"config comes first", func(dir string) { inModules("all")(dir); run(t, dir, "config", "submodule.lib.ignore", "none") }, untracked, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := repository(t)
+			withSubmodule(t, dir)
+			c.set(dir)
+			c.change(dir)
+			status, err := command(t.Context(), dir, Git, "status", "--porcelain")
+			if err != nil || (status != "") != c.dirty {
+				t.Fatalf("Git itself says %q %v", status, err)
+			}
+			if _, dirty, err := Revision(t.Context(), dir, ""); err != nil || dirty != c.dirty {
+				t.Error(dirty, err)
+			}
+			if got := changes(t, frozenRules(dir), func() { write(t, dir, "lib/s_test.go", "changed\n") }); got != "frozen lib/s_test.go" {
+				t.Error(got)
+			}
+		})
 	}
 }
