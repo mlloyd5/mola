@@ -486,6 +486,9 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	}
 	workdir, err := e.resolveWorkdir(stepID, wdTmpl, tctx)
 	if err != nil {
+		if selected != nil {
+			selected.void, selected.known = true, true // no call, so no cost
+		}
 		return harness.Result{}, agentName, err
 	}
 	dirs, writeDirs, err := e.repoDirs(tctx, repos, agent.Repos)
@@ -642,7 +645,10 @@ func agentEnv(a config.Agent) []string {
 	return env
 }
 
-// resolveWorkdir renders a workdir template; empty means the project dir and
+// errNoWorkdir is what resolveWorkdir returns for a template that gives nothing.
+var errNoWorkdir = errors.New("gave an empty path, so there is nowhere to work. .WinnerWorkdir, for example, is empty if a parallel step has no winner")
+
+// resolveWorkdir renders a workdir template; no template means the project dir and
 // relative paths are relative to it.
 func (e *Engine) resolveWorkdir(stepID, wdTmpl string, tctx *Context) (string, error) {
 	if wdTmpl == "" {
@@ -652,7 +658,10 @@ func (e *Engine) resolveWorkdir(stepID, wdTmpl string, tctx *Context) (string, e
 	if err != nil {
 		return "", fmt.Errorf("workdir: %w", err)
 	}
-	if wd = expandHome(strings.TrimSpace(wd)); !filepath.IsAbs(wd) {
+	if wd = strings.TrimSpace(wd); wd == "" {
+		return "", fmt.Errorf("workdir: the template %q %w", wdTmpl, errNoWorkdir)
+	}
+	if wd = expandHome(wd); !filepath.IsAbs(wd) {
 		wd = filepath.Join(e.Project.Dir, wd)
 	}
 	return wd, nil

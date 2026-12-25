@@ -107,11 +107,19 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			wdTmpl = e.Project.Agents[b.Agent].Workdir
 		}
 		wd, err := e.resolveWorkdir(st.ID, wdTmpl, tctx)
+		if errors.Is(err, errNoWorkdir) { // before any branch has a worktree
+			return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
+		}
 		if err != nil {
 			results[i].Error = err.Error()
-			continue
 		}
 		info.Workdir = wd
+	}
+	for i, info := range infos {
+		if results[i].Error != "" {
+			continue
+		}
+		wd := info.Workdir
 		if pa.Worktree {
 			repos, err := markMain(ctx, wd, sources)
 			if err != nil {
