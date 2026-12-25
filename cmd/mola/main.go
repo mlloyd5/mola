@@ -98,7 +98,7 @@ const noEvents = "no new events"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "mola:", err)
+		fmt.Fprintln(os.Stderr, "mola:", displayText(err.Error())) // it can quote an agent or a file
 		os.Exit(exitCode(err))
 	}
 }
@@ -371,8 +371,8 @@ func run(args []string) (result error) {
 		w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(w, "RUN\tFLOW\tSTATUS\tSTEPS\tCOST\tSTARTED\tEVENT")
 		for _, r := range runs {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t$%.4f\t%s\t%s\n", r.ID, r.Flow, r.Status, r.Steps, r.CostUSD,
-				r.StartedAt.Local().Format("Jan 02 15:04"), truncate(r.EventID, 50))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t$%.4f\t%s\t%s\n", r.ID, displayName(r.Flow), r.Status, r.Steps, r.CostUSD,
+				r.StartedAt.Local().Format("Jan 02 15:04"), displayName(truncate(r.EventID, 50)))
 		}
 		return w.Flush()
 	case "show":

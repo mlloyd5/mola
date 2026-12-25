@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -222,4 +223,20 @@ func TestRunsCantSeeHoldoutRuns(t *testing.T) {
 		t.Error(out)
 	}
 	b.fails("mola purge is for the operator", "purge", "-prompts", "-yes")
+}
+
+// Event IDs and errors can quote text that someone else wrote.
+func TestNoTerminalEscapesFromEventsAndErrors(t *testing.T) {
+	b := newPlans(t)
+	b.write("flows/manual.yaml", "steps:\n  s: {shell: 'true'}\n")
+	b.ok("run", "manual", "-id", "x\x1b[31m")
+	if out := b.ok("runs"); strings.ContainsRune(out, '\x1b') || !strings.Contains(out, "x?[31m") {
+		t.Errorf("%q", out)
+	}
+	b.write("flows/bad\x1b[31m.yaml", "nonsense: true\n")
+	cmd := exec.Command(os.Args[0], "-C", b.dir, "validate")
+	out, err := cmd.CombinedOutput()
+	if err == nil || strings.ContainsRune(string(out), '\x1b') || !strings.HasPrefix(string(out), "mola: ") || !strings.Contains(string(out), "bad?[31m") {
+		t.Errorf("%q %v", out, err)
+	}
 }
