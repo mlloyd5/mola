@@ -142,7 +142,17 @@ func routeRows(ctx context.Context, p *config.Project) ([]routeRow, error) {
 		return nil, err
 	}
 	addRefused(ctx, p, st, rows)
+	for i, r := range rows {
+		rows[i] = r.asShown()
+	}
 	return rows, nil
+}
+
+// asShown returns r with the state and reason of the table as its decision, which
+// is what the JSON output has.
+func (r routeRow) asShown() routeRow {
+	r.Decision.State, r.Decision.Why = r.shown(), r.why()
+	return r
 }
 
 // addRefused notes the tickets that have used up an objective limit of their
@@ -259,19 +269,27 @@ func cantRun(flow string, e store.PollError) string {
 	return "mola serve can't run " + flow + ": " + oneLine(e.Error)
 }
 
-// destination is the ROUTE column: an arrow only for tickets that will move.
-func (r routeRow) destination() string {
+// shown is the state in the ROUTE column.
+func (r routeRow) shown() string {
 	switch {
 	case r.state() == workSpent:
-		return workSpent + " (" + r.Decision.Flow + ")"
+		return workSpent
 	case r.Delivery != nil:
-		return r.Delivery.State + " (" + r.Decision.Flow + ")"
-	case r.Decision.State != ticket.Routed && r.Decision.Flow != "":
-		return r.Decision.State + " (" + r.Decision.Flow + ")"
-	case r.Decision.State != ticket.Routed:
-		return r.Decision.State
+		return r.Delivery.State
 	}
-	return "→ " + r.Decision.Flow
+	return r.Decision.State
+}
+
+// destination is the ROUTE column: an arrow only for tickets that will move.
+func (r routeRow) destination() string {
+	switch state := r.shown(); {
+	case state == ticket.Routed:
+		return "→ " + r.Decision.Flow
+	case r.Decision.Flow != "":
+		return state + " (" + r.Decision.Flow + ")"
+	default:
+		return state
+	}
 }
 
 func (r routeRow) why() string {
@@ -350,7 +368,7 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 		}
 		addRefused(ctx, p, st, rows)
 	}
-	row := rows[0]
+	row := rows[0].asShown()
 	checks := []ruleCheck{}
 	for i, r := range p.Routes {
 		checks = append(checks, ruleCheck{Rule: i + 1, Match: r.Match.String(), Flow: r.Flow,

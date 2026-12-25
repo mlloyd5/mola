@@ -942,6 +942,9 @@ func TestTicketAtItsRunLimit(t *testing.T) {
 	b.ok("ticket", "note", a, "once more")
 	atLimit(workSpent)
 	contains(t, b.ok("route", a), "at limit (build): flow build won't run it again (max_objective_runs 2)")
+	for _, args := range [][]string{{"route", "-json"}, {"route", "-json", a}} {
+		contains(t, b.ok(args...), `"state":"at limit","flow":"build","rule":3,"why":"flow build won't run it again (max_objective_runs 2)`)
+	}
 	b.write("flows/build.yaml", strings.Replace(flow, "runs: 2", "runs: 9", 1))
 	atLimit(workSpent)
 	b.write("flows/build.yaml", strings.Replace(flow, "runs: 2", "runs: 9, objective_group: again", 1))
