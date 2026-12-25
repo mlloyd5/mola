@@ -49,7 +49,10 @@ const (
 
 // indexSteps adds the text of the saved step ?2 of run ?1, or of all its steps
 // for 0. A parallel step is indexed by its branches: its own output repeats
-// them. An error that quotes a call's or a branch's is left to that one.
+// them. An error often quotes the one that caused it, a step a branch's and a
+// branch its call's. Then only the outer one is indexed, which says more.
+//
+// So a call's error waits for its step, as outputs do.
 const indexSteps = indexInto + `
 SELECT kind,run_id,seq,branch,step,at,` + indexBody + ` FROM (
  SELECT 'output' kind,s.run_id,s.seq,-1 branch,s.step,s.finished_at at,s.output body FROM steps s
@@ -59,22 +62,15 @@ SELECT kind,run_id,seq,branch,step,at,` + indexBody + ` FROM (
  UNION ALL
  SELECT 'output',s.run_id,s.seq,-2,s.step,s.finished_at,j.output FROM steps s JOIN judgments j USING(run_id,seq)
  UNION ALL
- SELECT 'error',s.run_id,s.seq,c.branch_index,s.step,s.finished_at,c.error FROM steps s JOIN candidates c USING(run_id,seq)
-  WHERE NOT EXISTS(SELECT 1 FROM invocations i WHERE i.run_id=c.run_id AND i.seq=c.seq AND i.branch_index=c.branch_index
-   AND i.detail!='' AND instr(c.error,rtrim(i.detail,'…')))
- UNION ALL
  SELECT 'error',s.run_id,s.seq,-1,s.step,s.finished_at,s.error FROM steps s
-  WHERE NOT EXISTS(SELECT 1 FROM invocations i WHERE i.run_id=s.run_id AND i.seq=s.seq
-   AND i.detail!='' AND instr(s.error,rtrim(i.detail,'…')))
-  AND NOT EXISTS(SELECT 1 FROM candidates c WHERE c.run_id=s.run_id AND c.seq=s.seq
-   AND c.error!='' AND instr(s.error,c.error))
+ UNION ALL
+ SELECT 'error',s.run_id,s.seq,c.branch_index,s.step,s.finished_at,c.error FROM steps s JOIN candidates c USING(run_id,seq)
+  WHERE NOT instr(s.error,c.error)
+ UNION ALL
+ SELECT 'error',i.run_id,i.seq,i.branch_index,i.step,i.finished_at,i.detail FROM invocations i
+  WHERE NOT EXISTS(SELECT 1 FROM steps s WHERE s.run_id=i.run_id AND s.seq=i.seq AND instr(s.error,rtrim(i.detail,'…')))
+  AND NOT EXISTS(SELECT 1 FROM candidates c WHERE c.run_id=i.run_id AND c.seq=i.seq AND instr(c.error,rtrim(i.detail,'…')))
 ) WHERE run_id=?1 AND (?2=0 OR seq=?2) AND trim(` + indexBody + `)!='' AND` + notHoldout
-
-// indexCalls adds why calls of run ?1 failed: the one at step ?2, branch ?3,
-// or all of them when the step is 0.
-const indexCalls = indexInto + `
-SELECT 'error',run_id,seq,branch_index,step,finished_at,detail FROM invocations
- WHERE run_id=?1 AND (?2=0 OR seq=?2 AND branch_index=?3) AND detail!='' AND` + notHoldout
 
 // indexPrompt adds prompt ?2 as run ?1 first used it, unless it is there.
 const indexPrompt = indexInto + `
@@ -85,10 +81,6 @@ SELECT 'prompt',i.run_id,i.seq,i.branch_index,i.step,i.started_at,` + indexBody 
 
 func (s *Store) indexSteps(ctx context.Context, tx *sql.Tx, run string, seq int) (int64, error) {
 	return changed(tx.ExecContext(ctx, indexSteps, run, seq))
-}
-
-func (s *Store) indexCalls(ctx context.Context, tx *sql.Tx, run string, seq, branch int) (int64, error) {
-	return changed(tx.ExecContext(ctx, indexCalls, run, seq, branch))
 }
 
 func (s *Store) indexPrompt(ctx context.Context, tx *sql.Tx, run, hash string) (int64, error) {
@@ -191,11 +183,7 @@ func (s *Store) indexBatch(ctx context.Context) (more bool, err error) {
 }
 
 func (s *Store) indexRun(ctx context.Context, tx *sql.Tx, run string) (int64, error) {
-	steps, err := s.indexSteps(ctx, tx, run, 0)
-	if err != nil {
-		return 0, err
-	}
-	calls, err := s.indexCalls(ctx, tx, run, 0, 0)
+	total, err := s.indexSteps(ctx, tx, run, 0)
 	if err != nil {
 		return 0, err
 	}
@@ -203,7 +191,6 @@ func (s *Store) indexRun(ctx context.Context, tx *sql.Tx, run string) (int64, er
 	if err != nil {
 		return 0, err
 	}
-	total := steps + calls
 	for _, hash := range hashes {
 		n, err := s.indexPrompt(ctx, tx, run, hash)
 		if err != nil {

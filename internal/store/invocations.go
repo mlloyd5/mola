@@ -151,9 +151,6 @@ func (s *Store) EndInvocation(ctx context.Context, i Invocation) error {
 			return err
 		}
 	}
-	if _, err = s.indexCalls(ctx, tx, i.RunID, i.Seq, i.Branch); err != nil {
-		return err
-	}
 	return tx.Commit()
 }
 

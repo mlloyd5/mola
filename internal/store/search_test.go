@@ -75,12 +75,24 @@ func history(t *testing.T, s *Store, id string, holdout bool) {
 	step(4, "", "", "shellerror without a call")
 	step(5, `{"notice":"`+MemoryNotice+` ...","rows":["recalledword"]}`, "", "")
 	call(6, -1, "askedword first. "+MemoryNotice+" recalledword", "ok", "")
+	step(6, "", "", "")
+	// The step and the branches say more than the call.
+	call(7, -1, "promptword", "limit_turns", "turnsdetail")
+	step(7, "", "", "step s: claude reached its ceiling: turnsdetail")
+	call(8, 0, "promptword", "error", "zerodetail")
+	call(8, 1, "promptword", "error", "onedetail")
+	step(8, "", "", "step s: all 2 parallel attempts failed: a: zerodetail", Candidate{Index: 0, Error: "a: zerodetail"}, Candidate{Index: 1, Error: "a: onedetail"})
+	call(9, -1, "promptword", "error", "unquoteddetail")
+	step(9, "", "", "step s: something else")
 }
 
 var historyWords = map[string]string{
 	"outputword": "output %[1]s/1/-1", "promptword": "prompt %[1]s/1/-1", "sharedword": "prompt %[1]s/2/0", "judgeprompt": "prompt %[1]s/2/-2",
 	"firstbranch": "output %[1]s/2/0", "secondbranch": "output %[1]s/2/1", "judgeword": "output %[1]s/2/-2",
 	"detailword": "error %[1]s/2/1", "lastdetail": "error %[1]s/3/-1", "shellerror": "error %[1]s/4/-1", "recalledword": "", "askedword": "prompt %[1]s/6/-1",
+	"ceiling": "error %[1]s/7/-1", "turnsdetail": "error %[1]s/7/-1",
+	"parallel": "error %[1]s/8/-1", "zerodetail": "error %[1]s/8/-1", "onedetail": "error %[1]s/8/1",
+	"unquoteddetail": "error %[1]s/9/-1",
 }
 
 func TestSearchIndexIsWrittenWithTheText(t *testing.T) {
