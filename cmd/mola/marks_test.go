@@ -143,6 +143,51 @@ func TestBatchRefusesATicketThatJustChanged(t *testing.T) {
 	}
 }
 
+// Space moves the cursor on, so without the mark a second try would act on
+// the row below the one that failed.
+func TestOneMarkThatFailsIsMarkedAgain(t *testing.T) {
+	c, tk := onWork(t, "One", "Two")
+	c.mark(tk[0].ID)
+	c.press("a")
+	c.edit("web", tk[0].ID, "delete everything")
+	c.update(c.press("y")())
+	if !strings.Contains(c.m.message, tk[0].ID+" changed since you read it") || len(c.m.marked) != 1 {
+		t.Fatal(c.m.message, c.m.marked)
+	}
+	c.refresh()
+	if c.press("a"); c.m.confirm != nil || c.approved("web", tk[1].ID) {
+		t.Fatal("asked about another row:", c.text())
+	}
+
+	// A flow that can't start is the same.
+	c = newConsole(t)
+	fakeLaunch(t, func(*config.Project, []string) *worker { return nil })
+	c.m.tab = tabFlows
+	c.refresh()
+	c.choose("fix")
+	c.space()
+	if c.update(c.decideBatch("n")()); len(c.m.marked) != 1 {
+		t.Fatal(c.m.message, c.m.marked)
+	}
+}
+
+// A short screen has one line for a decision's result and the marks that were
+// dropped after it. The result is shown nowhere else.
+func TestShortScreenKeepsTheResult(t *testing.T) {
+	c, tk := onWork(t, "One", "Two")
+	c.update(tea.WindowSizeMsg{Width: 90, Height: 11})
+	c.mark(tk[0].ID, tk[1].ID)
+	c.press("a")
+	for c.m.confirm != nil && !c.m.textEnd() {
+		c.press("j")
+	}
+	c.edit("web", tk[0].ID, "delete everything")
+	c.update(c.press("y")())
+	if got := c.refresh(); !strings.Contains(got, "Approve: 1 done, 1 failed. First: "+tk[0].ID) {
+		t.Fatal(got)
+	}
+}
+
 // A result that arrives after another list was opened marks nothing there.
 func TestFailuresAreMarkedOnTheirOwnList(t *testing.T) {
 	c, tk := onWork(t, "One", "Two")

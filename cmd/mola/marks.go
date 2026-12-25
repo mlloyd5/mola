@@ -35,6 +35,7 @@ type prompt struct {
 	bad   bool     // the text is refused
 	list  []string // what will be done, read to the end before y works
 	items []item
+	marks bool // the items were marked, not just selected
 }
 
 // decision is what came of carrying out a prompt.
@@ -189,7 +190,9 @@ func (m *dashboard) unmarkChanged() {
 }
 
 // notice says which marks were dropped. It stands before the message, which
-// may be the result of a decision, because a long line loses its end.
+// may be the result of a decision, because a long line loses its end. A short
+// screen has one line for both, and there the result comes first: it is shown
+// nowhere else.
 func (m dashboard) notice() string {
 	if len(m.dropped) == 0 {
 		return m.message
@@ -198,10 +201,13 @@ func (m dashboard) notice() string {
 	if m.lost {
 		out += ". Nothing is marked now; move or press esc before deciding"
 	}
-	if m.message != "" {
-		out += " · " + m.message
+	switch {
+	case m.message == "":
+		return out
+	case m.height < shortScreen:
+		return m.message + " · " + out
 	}
-	return out
+	return out + " · " + m.message
 }
 
 // some lists up to four names and counts the rest.
@@ -271,7 +277,7 @@ func (p *prompt) typed(text string) {
 // goes for a single one too: the cursor has usually moved on to another row,
 // and a delivery's number is the same in two projects.
 func question(items []item, skipped int, marked bool) *prompt {
-	p := &prompt{items: items}
+	p := &prompt{items: items, marks: marked}
 	stopped, workers := false, map[string]bool{}
 	var also []string
 	manual := map[string]bool{} // flows that get the typed inputs
@@ -521,7 +527,7 @@ func (p prompt) report(done []string, failed []failure) decision {
 	for _, it := range p.items {
 		d.tickets = d.tickets || it.tickets
 	}
-	if len(p.items) > 1 {
+	if p.marks {
 		for _, f := range failed {
 			d.failed[f.key] = f.mark
 		}
