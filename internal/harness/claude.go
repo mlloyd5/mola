@@ -35,7 +35,7 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 		unset = append(unset[:len(unset):len(unset)], claudeEffortEnv)
 	}
 	r, err := proc.Run(ctx, proc.Cmd{Name: argv[0], Args: argv[1:], Dir: req.Workdir, Env: req.Env, Unset: unset,
-		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
+		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout, Whole: true})
 	out, parseErr := readClaude(r.Stdout)
 	res := out.result(req)
 	if err != nil {
@@ -187,23 +187,26 @@ func (c claudeResult) outcome(exit int) (Outcome, string) {
 	if detail == "" {
 		detail = strings.TrimSpace(c.Result)
 	}
+	failed := c.IsError || (c.Subtype != "" && c.Subtype != "success")
 	switch {
 	case c.Subtype == "error_max_turns":
 		return LimitTurns, detail
 	case c.Subtype == "error_max_budget_usd":
 		return LimitCost, detail
-	case c.APIStatus.v == 429:
+	case (failed || exit != 0) && c.APIStatus.v == 429:
 		return RateLimited, detail
-	case c.APIStatus.v == 401 || c.APIStatus.v == 403:
+	case (failed || exit != 0) && (c.APIStatus.v == 401 || c.APIStatus.v == 403):
 		return Auth, detail
 	case c.Subtype == "error_max_structured_output_retries":
 		return Incomplete, detail
 	case c.StopReason.v == "max_tokens":
 		return Incomplete, "cut off at the output token limit"
+	case c.StopReason.v == "model_context_window_exceeded":
+		return Incomplete, "cut off because the context window was full"
 	case c.StopReason.v == "refusal":
 		// The subtype alone may still say success.
 		return Failed, strings.TrimSuffix("the model refused to answer: "+detail, ": ")
-	case c.IsError || (c.Subtype != "" && c.Subtype != "success"):
+	case failed:
 		if detail == "" {
 			detail = c.cause()
 		}

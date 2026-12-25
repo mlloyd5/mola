@@ -1,7 +1,7 @@
 description: Do one task of a plan, for an operator to check
 trigger: {type: ticket, every: 5m}
 limits:
-  max_steps: 3
+  max_steps: 4   # the three steps, and build once more if it is refused
   objective_fields: [issue]
   max_objective_runs: 3
 steps:

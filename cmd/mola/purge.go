@@ -12,6 +12,9 @@ import (
 )
 
 func cmdPurge(ctx context.Context, st *store.Store, args []string, in io.Reader, out io.Writer) error {
+	if err := operatorOnly("purge"); err != nil {
+		return err
+	}
 	fs := newFlags("purge")
 	prompts := fs.Bool("prompts", false, "delete the saved text of prompts; their hashes stay")
 	day := fs.String("before", "", "only prompts last used before this date (YYYY-MM-DD, local time)")

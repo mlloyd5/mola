@@ -91,3 +91,31 @@ func TestCallersReasonIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A command can exit and leave something behind, which only goes with it if the
+// caller says so.
+func TestWholeEndsWhatACommandLeft(t *testing.T) {
+	shortGrace(t, 300*time.Millisecond)
+	dir := t.TempDir()
+	for name, script := range map[string]string{
+		"polite": `sleep 30 >/dev/null 2>&1 & echo $! > "$0"; echo done; exit 3`,
+		"deaf":   `(trap '' TERM; echo ready > "$0.ready"; while :; do sleep .05; done) >/dev/null 2>&1 & echo $! > "$0"; until [ -e "$0.ready" ]; do sleep .05; done; echo done; exit 3`,
+	} {
+		for _, whole := range []bool{true, false} {
+			pidFile := filepath.Join(dir, name+strconv.FormatBool(whole))
+			r, err := Run(t.Context(), Cmd{Name: "sh", Args: []string{"-c", script, pidFile}, Whole: whole})
+			if err != nil || r.ExitCode != 3 || r.Stdout != "done\n" {
+				t.Errorf("%s: %+v %v", name, r, err)
+			}
+			pid := readPID(t, pidFile)
+			if whole {
+				waitFor(t, name+" to end", func() bool { return gone(pid) })
+				continue
+			}
+			if gone(pid) {
+				t.Errorf("%s: ended without being asked to", name)
+			}
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}

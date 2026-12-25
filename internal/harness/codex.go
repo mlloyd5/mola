@@ -115,7 +115,7 @@ type codexEvents struct {
 	lastError string // since the last completed turn; may have been retried, so it only explains a failure
 	warning   string // the same for a message that Codex sends as an item
 	usage     codexUsage
-	unknown   bool // a turn didn't say what it used
+	unknown   bool // a turn didn't say what it used, or the events weren't read to the end
 	declined  []string
 }
 
@@ -142,6 +142,7 @@ func (c *codexEvents) read(dec *json.Decoder) error {
 		if err := dec.Decode(&ev); err == io.EOF {
 			return nil
 		} else if err != nil {
+			c.unknown = true // what comes after it isn't read
 			return err
 		}
 		c.add(ev)

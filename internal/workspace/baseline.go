@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ func Resolve(ctx context.Context, dir string) (Source, error) {
 	if s.Repo, s.Prefix, err = locate(ctx, dir); err != nil {
 		return Source{}, err
 	}
-	s.Commit, err = command(ctx, dir, Git, "rev-parse", "--verify", "HEAD^{commit}")
+	s.Commit, err = startCommit(ctx, dir)
 	return s, err
 }
 
@@ -45,13 +46,28 @@ func ReadPatch(path, digest string) ([]byte, error) {
 }
 
 // Apply stages the accepted patch only in an isolated checkout. This keeps
-// accepted new files tracked for the following round's cumulative diff.
-func Apply(ctx context.Context, root string, patch []byte) error {
+// accepted new files tracked for the following round's cumulative diff. If it
+// fails, w is removed: no agent has worked in it.
+func (w *Checkout) Apply(ctx context.Context, patch []byte) error {
 	if len(patch) == 0 {
 		return nil
 	}
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: root, Timeout: 2 * time.Minute,
-		Args: []string{"apply", "--index", "--whitespace=nowarn", "-"}, Stdin: bytes.NewReader(patch)})
+	if w.trust.limited() {
+		return w.fill(ctx, patch, func(env []string) error { return apply(ctx, w.Root, patch, env) })
+	}
+	if err := apply(ctx, w.Root, patch, nil); err != nil {
+		return errors.Join(err, w.remove(ctx, "--force"))
+	}
+	return nil
+}
+
+func apply(ctx context.Context, root string, patch []byte, env []string) error {
+	if len(patch) == 0 {
+		return nil
+	}
+	// The patch can bring hooks along.
+	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: root, Env: env, Timeout: 2 * time.Minute,
+		Args: []string{"-c", "core.hooksPath=/dev/null", "apply", "--index", "--whitespace=nowarn", "-"}, Stdin: bytes.NewReader(patch)})
 	if err != nil {
 		return err
 	}
@@ -61,21 +77,42 @@ func Apply(ctx context.Context, root string, patch []byte) error {
 	return nil
 }
 
+// CheckEvaluator is Source.CheckEvaluator for the commit that w started from.
+func (w *Checkout) CheckEvaluator(ctx context.Context, files []string) error {
+	ctx, _, err := w.find(ctx)
+	if err != nil {
+		return err
+	}
+	return Source{Commit: w.Base, EvaluationFiles: files}.CheckEvaluator(ctx, w.Root)
+}
+
 // CheckEvaluator binds literal repository paths to the pinned Git tree.
 func (s Source) CheckEvaluator(ctx context.Context, root string) error {
 	if len(s.EvaluationFiles) == 0 {
 		return nil
 	}
 	args := []string{"--literal-pathspecs", "ls-files", "--error-unmatch", "--"}
-	if _, err := command(ctx, root, Git, append(args, s.EvaluationFiles...)...); err != nil {
+	if _, err := git(ctx, root, append(args, s.EvaluationFiles...)...); err != nil {
 		return fmt.Errorf("missing evaluation_files: %w", err)
 	}
-	args = []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", s.Commit, "--"}
-	diff, err := command(ctx, root, Git, append(args, s.EvaluationFiles...)...)
+	c, err := findCheckout(ctx, root)
 	if err != nil {
 		return err
 	}
-	if diff != "" {
+	var paths []string
+	for _, f := range s.EvaluationFiles {
+		paths = append(paths, filepath.Join(c.root, f))
+	}
+	specs := literal(c, paths)
+	changed, err := c.diff(ctx, c.root, specs, "diff", s.Commit)
+	if err != nil {
+		return err
+	}
+	subs, err := c.dirtySubmodules(ctx, look{untracked: "no", specs: specs})
+	if err != nil {
+		return err
+	}
+	if len(changed) > 0 || len(subs) > 0 {
 		return fmt.Errorf("candidate changed protected evaluation_files")
 	}
 	return nil
@@ -89,20 +126,34 @@ func (s Source) Verify(ctx context.Context, patch []byte, check string, timeout 
 	return err
 }
 
+// Applies checks only that patch still applies. No command reads the files, so
+// Git LFS needn't download any, from a server that the patch can name.
+func (s Source) Applies(ctx context.Context, patch []byte) error {
+	root, err := s.clone(ctx, patch, "GIT_LFS_SKIP_SMUDGE=1")
+	os.RemoveAll(root)
+	return err
+}
+
+// clone makes a fresh clone with patch in it, which the caller has to remove,
+// also after an error.
+func (s Source) clone(ctx context.Context, patch []byte, env ...string) (root string, err error) {
+	if root, err = os.MkdirTemp("", "mola-verify-*"); err != nil {
+		return "", err
+	}
+	if _, err := command(ctx, root, Git, "clone", "--quiet", "--no-checkout", "--shared", "--", s.Repo, root); err != nil {
+		return root, err
+	}
+	if _, err := commandWith(ctx, root, env, Git, "-c", "core.hooksPath=/dev/null", "checkout", "--detach", s.Commit); err != nil {
+		return root, err
+	}
+	return root, apply(ctx, root, patch, env)
+}
+
 // Replay runs one command in a fresh clone. Never reuse the files a scorer wrote.
 func (s Source) Replay(ctx context.Context, patch []byte, label, check string, timeout time.Duration) (string, error) {
-	root, err := os.MkdirTemp("", "mola-verify-*")
-	if err != nil {
-		return "", err
-	}
+	root, err := s.clone(ctx, patch)
 	defer os.RemoveAll(root)
-	if _, err := command(ctx, root, Git, "clone", "--quiet", "--no-checkout", "--shared", "--", s.Repo, root); err != nil {
-		return "", err
-	}
-	if _, err := command(ctx, root, Git, "-c", "core.hooksPath=/dev/null", "checkout", "--detach", s.Commit); err != nil {
-		return "", err
-	}
-	if err := Apply(ctx, root, patch); err != nil {
+	if err != nil {
 		return "", err
 	}
 	if err := s.CheckEvaluator(ctx, root); err != nil {

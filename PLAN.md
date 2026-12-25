@@ -122,6 +122,21 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 - [x] Per-run timeline with metadata-only step and call details, measured scores, winners, cost coverage and timings. Leave workspace browsing to Git/Worktrunk.
 - [ ] Evaluate Dolt only against a real dataset-versioning need. Consider containers/remote workers and additional harnesses only behind demonstrated interfaces.
 
+### 6. Plans carried out by limited agents
+
+The [decisions](docs/decisions/2026-12-24-agent-flows.md) behind this round are recorded.
+
+- [x] Record how each agent call ended, with refused tools and turns, and save its prompt with likely secrets replaced. See [docs/calls.md](docs/calls.md).
+- [x] Search and query past runs with `mola memory`, with no summarizing model in between. See [docs/memory.md](docs/memory.md).
+- [x] Limit what an agent may do (`access`, `commands`, `protect`, `limits`) and compare the workspace after every call. See [docs/agent-limits.md](docs/agent-limits.md).
+- [x] Turn a plan file into an epic with a ticket for each task, start what is ready and move it through its stages. See [docs/plans.md](docs/plans.md).
+- [x] A list of vendors that may receive the project's code, adapters for Codex and Antigravity, and `mola doctor`. See [docs/vendors.md](docs/vendors.md).
+- [x] Hooks and named checks around agent calls, with retries. See [docs/hooks.md](docs/hooks.md).
+- [x] Keep what reviewers find as findings that a command can prove, and never count an incomplete review as a clean one. See [docs/reviews.md](docs/reviews.md).
+- [x] Carry a plan from file to closed tickets in the dashboard. See [docs/tui.md](docs/tui.md).
+- [ ] Check the Claude Code, Codex and Antigravity limits with real calls (`mola doctor -live`). The Codex and Antigravity adapters have only run against stand-ins.
+- [ ] Isolate an agent from the settings of an attached outside repository when its workdir is in there.
+
 ## Implementation decisions and deviations
 
 - **Operator controls:** reconcile manually after stopping the worker. Do not clean up on startup: an old heartbeat cannot distinguish a crash from sleep. Never force-delete evidence. Worktrunk labels are opt-in and exclude outputs. The TUI refreshes SQLite snapshots rather than opening a network service. Bubble Tea and Lip Gloss v2 replace the deprecated v1 APIs. No analytics or HTTP client appeared in the CLI dependency scan.

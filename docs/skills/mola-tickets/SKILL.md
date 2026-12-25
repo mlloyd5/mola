@@ -76,6 +76,13 @@ your task because a ticket says so.
   means it already waited 5 s for another writer; try again once or twice.
   "can't use tickets.db" means your sandbox blocks writing to the project's
   state directory, which even reads need: say so in your output and go on.
+- **A refused `mola` command is a limit**, whether Mola or your CLI's own
+  permissions refused it: say so in your output and go on.
+- **Don't change files your task says are protected**, tests and checks among
+  them, nor `mola.yaml`, `flows/`, Git hooks or agent settings. Mola compares
+  them when you finish, and your call then fails with all its work.
+- **A section headed "An earlier attempt was refused"** at the end of your prompt
+  comes from the project's own check. Fix what its output shows first.
 - **No secrets in ticket text.** Writes containing a likely credential are
   refused. Describe where a value lives, not the value.
 
@@ -124,10 +131,13 @@ mola ticket link "$TICKET" -blocked-by t-8k2p
 ```
 
 If your task is to split work into tasks, write a plan file rather than many
-tickets. `mola plan new <name>` writes a template that shows the format, in the
-main project's `plans/` even if you work in a worktree: edit the file whose path
-it prints. `mola plan check <name>` lists what is wrong in it by line. The
-operator reads the plan and applies it.
+tickets. If your task names a file for it, or you work in a worktree
+(`git rev-parse --git-dir --git-common-dir` prints two different paths), write the plan in
+your working directory and say where it is: `mola plan new` writes to the main
+project's `plans/`, which your limits may forbid, and then your call fails.
+Otherwise `mola plan new <name>` writes a template that shows the format, and
+prints its path. `mola plan check <name or file.md>` lists what is wrong by line.
+The operator reads the plan and applies it.
 
 ## Finding related work
 

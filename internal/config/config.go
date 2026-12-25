@@ -108,6 +108,22 @@ type Limits struct {
 	MaxDuration      Duration `yaml:"max_duration"`
 }
 
+// check refuses what would otherwise count as unlimited.
+func (l Limits) check() error {
+	for _, v := range []struct {
+		name  string
+		value float64
+	}{
+		{"max_objective_runs", float64(l.MaxObjectiveRuns)}, {"max_objective_cost_usd", l.MaxObjectiveCost}, {"reserve_usd", l.ReserveUSD},
+		{"max_steps", float64(l.MaxSteps)}, {"max_cost_usd", l.MaxCostUSD}, {"max_duration", float64(l.MaxDuration)},
+	} {
+		if v.value < 0 || math.IsNaN(v.value) || math.IsInf(v.value, 0) {
+			return fmt.Errorf("limits.%s must be finite and not negative", v.name)
+		}
+	}
+	return nil
+}
+
 func (l Limits) merge(def Limits) Limits {
 	if l.ObjectiveGroup == "" {
 		l.ObjectiveGroup = def.ObjectiveGroup
@@ -364,6 +380,9 @@ func Load(dir string) (*Project, error) {
 	if p.Settings.PollInterval == 0 {
 		p.Settings.PollInterval = Duration(time.Minute)
 	}
+	if err := p.Settings.Limits.check(); err != nil {
+		return nil, fmt.Errorf("settings: %w", err)
+	}
 	if p.Settings.Limits.MaxSteps == 0 {
 		p.Settings.Limits.MaxSteps = 50
 	}
@@ -461,6 +480,9 @@ func (p *Project) validate() error {
 		if err := p.checkRepos("agent "+name, a.Repos); err != nil {
 			return err
 		}
+		if a.Timeout < 0 {
+			return fmt.Errorf("agent %s: timeout must not be negative", name)
+		}
 		if a.Harness == "" {
 			return fmt.Errorf("agent %s: harness is required", name)
 		}
@@ -506,10 +528,8 @@ func (p *Project) validate() error {
 
 func (p *Project) validateFlow(fl *Flow) error {
 	l := fl.Limits
-	for _, v := range []float64{l.MaxObjectiveCost, l.ReserveUSD, l.MaxCostUSD} {
-		if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-			return fmt.Errorf("limits must be finite and non-negative")
-		}
+	if err := l.check(); err != nil {
+		return err
 	}
 	if l.ObjectiveGroup != "" && (len(l.ObjectiveFields) == 0 || !experimentName.MatchString(l.ObjectiveGroup)) {
 		return fmt.Errorf("objective_group needs a stable name and objective_fields")
@@ -519,7 +539,7 @@ func (p *Project) validateFlow(fl *Flow) error {
 			return fmt.Errorf("empty objective key")
 		}
 	}
-	if l.MaxObjectiveRuns < 0 || (len(l.ObjectiveFields) > 0) != (l.MaxObjectiveRuns > 0 || l.MaxObjectiveCost > 0) {
+	if (len(l.ObjectiveFields) > 0) != (l.MaxObjectiveRuns > 0 || l.MaxObjectiveCost > 0) {
 		return fmt.Errorf("objective_fields require max_objective_runs or max_objective_cost_usd and vice versa")
 	}
 	if (l.MaxObjectiveCost > 0) != (l.ReserveUSD > 0) || l.ReserveUSD > l.MaxObjectiveCost {
@@ -564,6 +584,9 @@ func (p *Project) validateFlow(fl *Flow) error {
 		return fmt.Errorf("step %s: %s points to unknown step %q", st.ID, field, target)
 	}
 	for _, st := range fl.Steps {
+		if st.Timeout < 0 || st.MaxVisits < 0 || st.Patience < 0 {
+			return fmt.Errorf("step %s: timeout, max_visits and patience must not be negative", st.ID)
+		}
 		kinds := 0
 		if st.Agent != "" || st.Prompt != "" || st.PromptFile != "" {
 			kinds++

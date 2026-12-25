@@ -832,3 +832,104 @@ func TestBrokenProjectWithoutADatabaseRecovers(t *testing.T) {
 		t.Error("the project is opened again on every refresh")
 	}
 }
+
+// A run can succeed with findings, or with a review that is incomplete. Every
+// place that asks for its work to be accepted says so.
+func TestAcceptingSaysWhatTheReviewLeft(t *testing.T) {
+	c := newConsole(t)
+	c.m.width = 80
+	tk := c.create("api", ticketdb.New{Title: "Reviewed", Type: "task"})
+	c.refresh()
+	eng, ctx := c.m.eng, t.Context()
+	c.check(eng.Store.CreateRun(ctx, &store.Run{ID: "run-1", Flow: "fix", Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}))
+	c.claim("api", tk.ID, "run-1")
+	call := store.Invocation{RunID: "run-1", Seq: 1, Branch: 1, Step: "s", Agent: "bob", Harness: "echo", Outcome: "incomplete"}
+	c.check(eng.Store.StartInvocation(ctx, call))
+	c.check(eng.Store.EndInvocation(ctx, call))
+	_, err := eng.Store.AddReports(ctx, "run-1", 1, "s", []store.Report{{Agent: "ada", Complete: true, Verdict: "needs-attention",
+		Findings: []store.Finding{{Severity: "high", Title: "Loses a cent", File: "a.go", Status: store.FindingCandidate}}}, {Branch: 1, Agent: "bob", Detail: "timed out"}})
+	c.check(err)
+	fin := time.Now()
+	c.check(eng.Store.FinishRun(ctx, &store.Run{ID: "run-1", Status: store.StatusSucceeded, FinishedAt: &fin}))
+	const left = "run-1 finished (incomplete, 1 finding)"
+	for _, tab := range []int{tabAttention, tabWork} {
+		c.m.tab = tab
+		c.refresh()
+		c.choose(tk.ID)
+		contains(t, c.text(), left+"; check its work")
+		c.ask("c")
+		contains(t, c.text(), "Run "+left+". Accept its work and close "+tk.ID+"?")
+		c.press("esc")
+		c.press("*")
+		c.ask("c")
+		contains(t, c.text(), "accept run run-1 (incomplete, 1 finding) and close")
+		c.press("esc")
+		c.press("esc")
+	}
+	rows, err := operator{p: eng.Project}.work(t.Context())
+	c.check(err)
+	contains(t, operator{p: eng.Project}.held(rows[tk.ID], ""), left+"; check it with mola show")
+}
+
+// What a row can't say in one line continues below it while there is room, and a
+// line break in it is not a hidden character.
+func TestDetailUsesFreeLines(t *testing.T) {
+	c := newConsole(t)
+	tk := c.create("api", ticketdb.New{Title: "Hooked", Type: "task"})
+	c.refresh()
+	c.claim("api", tk.ID, "run-1")
+	eng := c.m.eng
+	c.finish(eng.Store, "run-1", tk.ID+"@2", `{"issue":"`+tk.ID+`"}`, store.StatusFailed, "step build: after hook acceptance refused the result: src/count.sh\na BUG marker is left")
+	c.m.width = 60
+	text := func() string { return strings.Join(strings.Fields(c.refresh()), " ") }
+	contains(t, text(), "refused the result: src/count.sh a BUG marker is left")
+	c.m.height = 7 // one row, and one line for the detail
+	contains(t, text(), tk.ID)
+	rows, err := operator{p: eng.Project}.work(t.Context())
+	c.check(err)
+	contains(t, operator{p: eng.Project}.held(rows[tk.ID], ""), "src/count.sh a BUG marker is left, see mola show run-1")
+
+	c.write("web/mola.yaml", "agents: {gpt: {harness: codex}}")
+	p, err := config.Load(filepath.Join(c.root, "web"))
+	if err == nil {
+		t.Fatal("codex needs no vendors?", p)
+	}
+	c.m.sites[1].eng, c.m.sites[1].err = nil, err
+	c.m.width, c.m.height = 100, 24
+	c.refresh()
+	c.choose("broken")
+	contains(t, strings.Join(strings.Fields(c.text()), " "), "add this line to mola.yaml: vendors: [anthropic, openai]")
+}
+
+// Until the tickets are read, a failed ticket is a bare run with other keys. The
+// first reading must not wait for the next second to put that right.
+func TestFirstBoardRebuildsTheRows(t *testing.T) {
+	for _, order := range []string{"rows first", "board first"} {
+		c := newConsole(t)
+		tk := c.create("web", ticketdb.New{Title: "Broke", Type: "task"})
+		for _, s := range c.m.sites {
+			s.refresh()
+		}
+		c.ended("web", tk.ID, "run-1", store.StatusFailed, "error")
+		rows := c.m.load()()
+		if order == "rows first" {
+			c.update(rows)
+			c.m.loading = false
+		}
+		cmd := c.update(loadBoard(t.Context(), c.m.sites))
+		if order == "board first" {
+			cmd = c.update(rows)
+		}
+		if cmd == nil {
+			t.Fatal(order, "reads nothing")
+		}
+		s, ok := cmd().(snapshot)
+		if !ok {
+			t.Fatalf("%s: waits for the next tick", order)
+		}
+		c.update(s)
+		c.choose(tk.ID)
+		c.ask("r")
+		contains(t, c.text(), "Release "+tk.ID+"?")
+	}
+}

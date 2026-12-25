@@ -270,8 +270,8 @@ func (s *site) readWork(ctx context.Context, eng *engine.Engine) siteWork {
 			pd.err = cmp.Or(err, ranErr)
 		}
 		for key, m := range pd.tickets.Tasks {
-			if r, open := work[m.ID]; open && pd.err == nil {
-				pd.checks[key], pd.err = checkResult(ctx, eng.Store, m.Labels, r)
+			if pd.err == nil {
+				pd.checks[key], pd.err = checkResult(ctx, eng.Store, m.Labels, runs[m.ID], work[m.ID])
 			}
 		}
 	}
@@ -320,6 +320,7 @@ func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
 	if err := addLost(ctx, eng.Store, rows); err != nil {
 		return nil, err
 	}
+	addRefused(ctx, eng.Project, eng.Store, rows)
 	slices.SortStableFunc(rows, func(a, b routeRow) int {
 		return slices.Index(workStates, a.state()) - slices.Index(workStates, b.state())
 	})
@@ -379,6 +380,7 @@ const (
 	workRunning    = "running"     // a run is in progress
 	workQueued     = "queued"      // in the flow's inbox
 	workRouted     = "routed"      // the flow will pick it up
+	workSpent      = "at limit"    // the flow has run it as often as it may
 	workUnrouted   = "unrouted"
 	workTriaging   = "triaging" // the council is to judge it first
 	workUnapproved = "unapproved"
@@ -386,7 +388,7 @@ const (
 	workWaiting    = "waiting"
 )
 
-var workStates = []string{workCut, workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
+var workStates = []string{workCut, workReview, workFailed, workRunning, workQueued, workRouted, workSpent, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
 
 func (r routeRow) state() string {
 	switch {
@@ -400,6 +402,8 @@ func (r routeRow) state() string {
 		return workFailed
 	case r.t.Status == "in_progress":
 		return workInProgress
+	case r.refused != "":
+		return workSpent
 	case r.Delivery != nil:
 		return workQueued
 	}
@@ -460,13 +464,27 @@ func took(r *store.Run, at time.Time) time.Duration {
 	return at.Sub(r.StartedAt)
 }
 
+// finished says that r's run succeeded, and what is notable about it all the
+// same: a review can have findings, or say nothing because it is incomplete.
+func (r routeRow) finished() string {
+	return "run " + r.run.ID + " finished" + r.inBrackets()
+}
+
+// inBrackets is what is notable about how r's run ended, such as " (1 finding)".
+func (r routeRow) inBrackets() string {
+	if len(r.ended) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(r.ended, ", ") + ")"
+}
+
 // reason explains the state in one line.
 func (r routeRow) reason() string {
 	switch r.state() {
 	case workCut:
 		return "run " + r.run.ID + " lost its worker; make sure that it stopped and check what it did"
 	case workReview:
-		return "run " + r.run.ID + " finished; check its work"
+		return r.finished() + "; check its work"
 	case workFailed:
 		return whyEnded(r.run)
 	case workRunning:

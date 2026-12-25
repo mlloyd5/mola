@@ -330,17 +330,13 @@ func (s *Store) AddStep(ctx context.Context, st *StepRecord, candidates ...Candi
 	return tx.Commit()
 }
 
-// ListRuns returns the most recent runs, optionally filtered by flow.
-func (s *Store) ListRuns(ctx context.Context, flow string, limit int) ([]Run, error) {
-	q := `SELECT ` + runColumns + ` FROM runs r`
-	var args []any
-	if flow != "" {
-		q += ` WHERE flow = ?`
-		args = append(args, flow)
-	}
-	q += ` ORDER BY started_at DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+// ListRuns returns the newest runs, only those of flow if it isn't "". viewer is
+// the run that asks, or "" for the operator: holdout runs other than itself are
+// hidden from it.
+func (s *Store) ListRuns(ctx context.Context, flow, viewer string, limit int) ([]Run, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+` FROM runs r WHERE (?1='' OR flow=?1)
+ AND (?2='' OR id=?2 OR NOT EXISTS(SELECT 1 FROM run_profiles WHERE run_id=r.id AND holdout))
+ ORDER BY started_at DESC LIMIT ?3`, flow, viewer, limit)
 	if err != nil {
 		return nil, err
 	}

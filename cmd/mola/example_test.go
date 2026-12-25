@@ -160,7 +160,7 @@ func TestTicketsExample(t *testing.T) {
 	ok(t, repo, "", "release", bug)
 	_, err = mola(t, "", "-C", repo, "poll", "fix")
 	check(err)
-	runs, err := st.ListRuns(t.Context(), "fix", 10)
+	runs, err := st.ListRuns(t.Context(), "fix", "", 10)
 	check(err)
 	if len(runs) != 4 || runs[0].Status != "limit" || runs[1].Status == "limit" {
 		t.Fatalf("want a fourth run stopped by the limit: %+v", runs)

@@ -43,7 +43,7 @@ func (Antigravity) Run(ctx context.Context, req Request) (Result, error) {
 	if err := agyCheck(ctx, req); err != nil {
 		return Result{Outcome: Failed, Detail: req.quote(err.Error()), CostKnown: true}, fmt.Errorf("agy was not started: %w", err)
 	}
-	r, err := proc.Run(ctx, proc.Cmd{Name: "agy", Args: agyArgs(req, req.Prompt), Dir: req.Workdir, Env: req.Env, Unset: req.Unset, Timeout: req.Timeout})
+	r, err := proc.Run(ctx, proc.Cmd{Name: "agy", Args: agyArgs(req, req.Prompt), Dir: req.Workdir, Env: req.Env, Unset: req.Unset, Timeout: req.Timeout, Whole: true})
 	out, parseErr := readAgy(r.Stdout)
 	res := out.result(req)
 	if err != nil {
@@ -275,7 +275,8 @@ func (a agyResult) outcome(exit int, stderr string, wantJSON bool) (Outcome, str
 var agyUnfinished = map[string]bool{"CANCELED": true, "INTERRUPTED": true, "WAITING": true, "RUNNING": true}
 
 var (
-	agyLimited  = regexp.MustCompile(`\bRESOURCE_EXHAUSTED\b|\b429\b`)
+	// A 429 alone can be a line or an offset.
+	agyLimited  = regexp.MustCompile(`\bRESOURCE_EXHAUSTED\b|(?i)\b(http(/[\d.]+)?|status|code|error)["' :=([]*429\b|\b429 too many requests`)
 	agySignedIn = regexp.MustCompile(`(?i)\bUNAUTHENTICATED\b|authentication required`)
 )
 

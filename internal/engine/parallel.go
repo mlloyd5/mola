@@ -77,7 +77,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	specs := pa.Resolved()
 	results := make([]BranchResult, len(specs))
 	infos := make([]*BranchInfo, len(specs))
-	batch := workspace.Batch{Backend: e.Project.Settings.Workspace.Backend}
+	batch := workspace.Batch{Backend: e.Project.Settings.Workspace.Backend, Trust: &rs.trust}
 	var patch []byte
 	if pa.Experiment != "" {
 		var err error
@@ -107,11 +107,19 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			wdTmpl = e.Project.Agents[b.Agent].Workdir
 		}
 		wd, err := e.resolveWorkdir(st.ID, wdTmpl, tctx)
+		if errors.Is(err, errNoWorkdir) { // before any branch has a worktree
+			return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
+		}
 		if err != nil {
 			results[i].Error = err.Error()
-			continue
 		}
 		info.Workdir = wd
+	}
+	for i, info := range infos {
+		if results[i].Error != "" {
+			continue
+		}
+		wd := info.Workdir
 		if pa.Worktree {
 			repos, err := markMain(ctx, wd, sources)
 			if err != nil {
@@ -127,11 +135,13 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 				results[i].Error = err.Error()
 				continue
 			}
+			if err := checkout.Apply(ctx, patch); err != nil {
+				results[i].Error = err.Error()
+				continue
+			}
 			info.Workdir, info.Branch = checkout.Dir, checkout.Branch
 			results[i].Worktree, results[i].Branch, results[i].checkout = checkout.Root, checkout.Branch, checkout
-			if err := workspace.Apply(ctx, checkout.Root, patch); err != nil {
-				results[i].Error = err.Error()
-			} else if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
+			if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
 			}
 		}
@@ -359,8 +369,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 			return
 		}
 		r.Patch, r.PatchSHA256 = path, digest
-		src := workspace.Source{Commit: r.checkout.Base, EvaluationFiles: st.Parallel.EvaluationFiles}
-		if err := src.CheckEvaluator(ctx, r.checkout.Root); err != nil {
+		if err := r.checkout.CheckEvaluator(ctx, st.Parallel.EvaluationFiles); err != nil {
 			r.Error = err.Error()
 			return
 		}

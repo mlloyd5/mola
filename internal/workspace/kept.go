@@ -40,6 +40,7 @@ type kept struct {
 	held     map[string]string // on disk
 	complete bool              // held has every file there was
 	ignore   *ignoreRules      // for a protected scope
+	lfs      map[item][]string // as in Snapshot
 }
 
 // keep records a scope. For a frozen one, names are the files that weren't as
@@ -69,13 +70,34 @@ func (s scope) keep(ctx context.Context, names []string) (kept, error) {
 	return k, err
 }
 
+// canCompare returns an error if a file that isn't as it was staged needs a
+// filter that is turned off. Mola can't tell which ID it gets once the agent
+// stages it, and that alone is no change.
+func (k kept) canCompare(ctx context.Context) error {
+	if _, off, err := k.repo.overrides(ctx, "clean"); err != nil || len(off) == 0 {
+		return err
+	}
+	changed, err := k.repo.diff(ctx, k.dir, k.specs, "diff")
+	if err != nil {
+		return err
+	}
+	var names []string
+	for name, id := range k.held {
+		_, tracked := k.staged[name]
+		if id != "" && (!tracked || slices.ContainsFunc(changed, func(b blob) bool { return b.name == name })) {
+			names = append(names, name)
+		}
+	}
+	return k.repo.needs(ctx, "clean", names)
+}
+
 // had reports whether a version of a file was there before the call, on disk
-// or in the index. An empty ID stands for no file.
+// or in the index, or is a hook that Git LFS added. An empty ID stands for no file.
 func (k kept) had(name, id string) bool {
 	if held, ok := k.held[name]; (ok || k.complete) && held == id {
 		return true
 	}
-	return k.staged[name] == id
+	return k.staged[name] == id || slices.ContainsFunc(k.lfs[k.repo.file(name)], func(text string) bool { return k.repo.blobID([]byte(text)) == id })
 }
 
 // changed lists the files of which another version was staged or committed.
@@ -199,6 +221,7 @@ func (s scope) recordedCommits(ctx context.Context) ([]string, error) {
 // aren't checked out, with the commit recorded for each.
 func (r Rules) protected(ctx context.Context, s scope, patterns []string) (scopes []scope, absent map[string]string, err error) {
 	s.kind = ChangeProtected
+	patterns = withContents(patterns)
 	for _, p := range patterns {
 		s.specs = append(s.specs, ":(glob)"+p)
 	}
@@ -257,6 +280,20 @@ func (c *checkout) ignoredInner(ctx context.Context, inners []inner) (map[string
 	return out, err
 }
 
+// withContents adds what is in the directories that a pattern matches. Git does
+// that itself only for a pattern without wildcards. A "*" at the end stays in
+// its directory.
+func withContents(patterns []string) []string {
+	out := slices.Clone(patterns)
+	for _, p := range patterns {
+		dir := strings.TrimSuffix(p, "/")
+		if last := path.Base(dir); dir != p || last != "*" && last != "**" {
+			out = append(out, dir+"/**")
+		}
+	}
+	return unique(out)
+}
+
 // patternsBelow turns Git glob patterns into ones that match the same files
 // from inside a directory. There are none if nothing in it can match.
 func patternsBelow(patterns []string, dir string) []string {
@@ -305,12 +342,14 @@ type blob struct{ name, id string }
 // of the other side. For plain git diff, that side is on disk and has no ID.
 func (c *checkout) diff(ctx context.Context, dir string, specs []string, args ...string) ([]blob, error) {
 	// The agent, or its owner, may have set defaults for these in Git config.
-	all := append([]string{args[0], "--raw", "-z", "--no-abbrev", "--no-relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none"}, args[1:]...)
-	out, err := git(ctx, dir, append(append(all, "--"), specs...)...)
+	all := append([]string{args[0], "--raw", "-z", "--no-abbrev", "--no-relative", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"}, args[1:]...)
+	out, err := c.gitFiltered(ctx, dir, append(append(all, "--"), specs...)...)
 	if err != nil {
 		return nil, err
 	}
 	var blobs []blob
+	var touched []string          // may only have a new time
+	before := map[string]string{} // the IDs of those
 	fields := strings.Split(out, "\x00")
 	for i := 0; i+1 < len(fields); i += 2 {
 		f := strings.Fields(fields[i]) // :mode mode ID ID status
@@ -320,10 +359,16 @@ func (c *checkout) diff(ctx context.Context, dir string, specs []string, args ..
 		id := f[3]
 		if strings.Trim(id, "0") == "" {
 			id = ""
+			if f[4] == "M" && f[0] == ":"+f[1] {
+				touched = append(touched, fields[i+1])
+				before[fields[i+1]] = f[2]
+			}
 		}
 		blobs = append(blobs, blob{fields[i+1], id})
 	}
-	return blobs, nil
+	// Git tells those apart only if it may write the index.
+	now, err := c.blobIDs(ctx, touched, before)
+	return slices.DeleteFunc(blobs, func(b blob) bool { return before[b.name] != "" && before[b.name] == now[b.name] }), err
 }
 
 // tree returns commit, or before the first one the empty tree.
@@ -393,7 +438,7 @@ func (c *checkout) blobIDs(ctx context.Context, names []string, staged map[strin
 	for _, name := range ask {
 		in.WriteString(quotePath(name) + "\n")
 	}
-	out, message, err := runGit(ctx, c.root, in.String(), "hash-object", "--stdin-paths")
+	out, message, err := c.filtered(ctx, c.root, in.String(), "hash-object", "--stdin-paths")
 	if err != nil {
 		return nil, err
 	}

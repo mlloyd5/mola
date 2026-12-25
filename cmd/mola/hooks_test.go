@@ -83,7 +83,7 @@ ok: 3 agents, 1 flows
 		t.Fatal(err)
 	}
 	defer st.Close()
-	runs, err := st.ListRuns(t.Context(), "f", 1)
+	runs, err := st.ListRuns(t.Context(), "f", "", 1)
 	if err != nil {
 		t.Fatal(err)
 	}

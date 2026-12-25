@@ -274,6 +274,7 @@ func TestFailedRunsAreReported(t *testing.T) {
 	c := newConsole(t)
 	c.write("api/flows/fix.yaml", "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 5}\nsteps:\n"+
 		"  s: {shell: 'test \"{{ .Event.title }}\" = Good'}\n")
+	c.m.eng.Project, _ = config.Load(filepath.Join(c.root, "api"))
 	for _, title := range []string{"Bad", "Good"} {
 		c.create("api", ticketdb.New{Title: title, Type: "bug", Labels: []string{"approved"}})
 	}
@@ -368,7 +369,7 @@ func TestWorkerThatStopsAtOnceIsReported(t *testing.T) {
 	c.m.tab = tabWork
 	c.refresh()
 	c.choose("Ready")
-	c.write("api/mola.yaml", "nonsense: true\n")
+	c.write("api/flows/broken.yaml", "nonsense: true\n")
 	c.update(c.decideBatch("n")())
 	if got := c.m.message; !strings.HasPrefix(got, "A worker for fix in api failed: ") || !strings.Contains(got, "nonsense") || !strings.Contains(got, " · log .mola/logs/") {
 		t.Fatal(got)
@@ -431,5 +432,39 @@ func TestInputsShowTheirFields(t *testing.T) {
 	c.update(c.press("enter")())
 	if got := strings.Join(args, "|"); got != "run|ask|-set|task=fix where retries=3 fails" {
 		t.Fatal(got)
+	}
+}
+
+// A worker reads the flow files again, so once they changed it would not do what
+// the question says.
+func TestStartRefusesChangedConfig(t *testing.T) {
+	c, tk := onWork(t, "One")
+	launched := 0
+	fakeLaunch(t, func(*config.Project, []string) *worker { launched++; return &worker{pid: 7} })
+	path := filepath.Join(c.root, "web/flows/fix.yaml")
+	was, err := os.ReadFile(path)
+	c.check(err)
+	// While the question is open.
+	c.choose(tk[0].ID)
+	c.ask("n")
+	c.write("web/flows/fix.yaml", string(was)+"# edited\n")
+	for !c.m.textEnd() {
+		c.press("j")
+	}
+	c.update(c.press("y")())
+	const why = "flows/fix.yaml changed since it was read here; quit and start mola ui again"
+	if launched != 0 || c.approved("web", tk[0].ID) || !strings.Contains(c.m.message, why) {
+		t.Fatal(launched, c.m.message)
+	}
+	// Before it, and on the flow's own row.
+	c.press("esc")
+	c.refresh()
+	c.choose(tk[0].ID)
+	if c.ask("n"); c.m.confirm != nil || !strings.Contains(c.m.message, why) {
+		t.Fatal(c.text())
+	}
+	web := c.m.sites[1].eng
+	if _, err := pollNow(web, "web", "fix", nil).start(""); err == nil || !strings.Contains(err.Error(), why) || launched != 0 {
+		t.Fatal(launched, err)
 	}
 }

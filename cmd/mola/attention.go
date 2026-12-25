@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -135,6 +136,13 @@ func (s *snapshot) attention(ctx context.Context) {
 
 func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine, w *waiting) error {
 	db := eng.Store
+	polls, err := db.PollErrors(ctx)
+	if err != nil {
+		return err
+	}
+	for _, flow := range slices.Sorted(maps.Keys(polls)) {
+		w.put(rankBroken, "broken", p, flow+"  can't run", polls[flow].At, cantRun(flow, polls[flow]))
+	}
 	// A run whose ticket has a row, and what it left in the inbox, are shown as
 	// the ticket.
 	shown := s.ticketsWaiting(p, eng, w)
@@ -143,7 +151,13 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 		return err
 	}
 	for _, i := range items {
-		if !shown[i.RunID] || i.RunID == "" {
+		if i.RunID != "" && shown[i.RunID] {
+			continue
+		}
+		// The ticket's later run says how it stands, and has a row if needed.
+		if old, err := db.Superseded(ctx, i.RunID); err != nil {
+			return err
+		} else if !old {
 			deliveryWaiting(ctx, p, db, i, w)
 		}
 	}
@@ -550,10 +564,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	settle := func(ctx context.Context, msg string, err error) (string, error) {
 		// The operator has dealt with this run, whatever its outcome.
 		if err == nil {
-			err = eng.Store.Dismiss(ctx, store.DismissRun, r.run.ID)
-		}
-		if err == nil && r.lost != 0 && r.giveUp == "" {
-			err = eng.Store.Resolve(ctx, r.lost, "ack")
+			err = eng.Store.Settle(ctx, t.ID, r.run.ID)
 		}
 		return msg, err
 	}
@@ -636,9 +647,12 @@ func (e *entry) held(o operator, r routeRow) string {
 	case workCut:
 		why = "its run was interrupted; once its worker has stopped, "
 	case workReview:
-		why = "its run finished; "
+		why = "its run finished" + r.inBrackets() + "; "
 	case workFailed:
 		why = "its run failed; "
+		if r.refused != "" {
+			why += r.refused + "; "
+		}
 	case workRunning:
 		return "run " + r.run.ID + " is working on it; t follows it"
 	default:
@@ -646,7 +660,8 @@ func (e *entry) held(o operator, r routeRow) string {
 	}
 	var ways []string
 	for _, a := range e.actions {
-		if what := map[string]string{"a": "accepts its work and moves it on", "c": "accepts it and closes the ticket", "r": "lets it start again", "m": "only marks the run failed"}[a.key]; what != "" {
+		what := map[string]string{"a": "accepts its work and moves it on", "c": "accepts it and closes the ticket", "r": "lets it start again", "m": "only marks the run failed"}[a.key]
+		if what != "" && (a.key != "r" || r.refused == "") {
 			ways = append(ways, a.key+" "+what)
 		}
 	}
@@ -654,32 +669,27 @@ func (e *entry) held(o operator, r routeRow) string {
 }
 
 // accept asks whether to accept the work of r's run and do then, and says so
-// if the run failed.
+// if the run failed or left something to look at.
 func (r routeRow) accept(then string) string {
-	if r.state() != workFailed {
-		return "Accept the work and " + then
+	switch {
+	case r.state() == workFailed:
+		return "Run " + r.run.ID + " ended " + r.run.Status + r.inBrackets() + ". Accept its work anyway, and " + then
+	case len(r.ended) > 0:
+		return capitalize(r.finished()) + ". Accept its work and " + then
 	}
-	how := r.run.Status
-	if words := strings.Join(r.ended, ", "); words != "" {
-		how += " (" + words + ")"
-	}
-	return "Run " + r.run.ID + " ended " + how + ". Accept its work anyway, and " + then
+	return "Accept the work and " + then
 }
 
 // accepting is the same for a line of a list, which hides the rows that say
-// which runs failed.
+// how the runs ended.
 func (r routeRow) accepting() string {
-	if r.state() != workFailed {
-		return "accept run " + r.run.ID
+	switch {
+	case r.state() != workFailed:
+		return "accept run " + r.run.ID + r.inBrackets()
+	case len(r.ended) == 0 && r.run.Status != store.StatusFailed:
+		return "accept FAILED run " + r.run.ID + " (" + r.run.Status + ")"
 	}
-	out := "accept FAILED run " + r.run.ID
-	switch words := strings.Join(r.ended, ", "); {
-	case words != "":
-		out += " (" + words + ")"
-	case r.run.Status != store.StatusFailed:
-		out += " (" + r.run.Status + ")"
-	}
-	return out
+	return "accept FAILED run " + r.run.ID + r.inBrackets()
 }
 
 // released says what happens to r's ticket once its run no longer holds it,
@@ -687,6 +697,8 @@ func (r routeRow) accepting() string {
 func released(p *config.Project, r routeRow) (then, next string) {
 	flow := r.Decision.Flow
 	switch {
+	case r.refused != "":
+		return capitalize(r.refused) + ".", capitalize(r.refused)
 	case r.t.Status == ticketdb.StatusDeferred:
 		// Release clears the assignee and keeps the status.
 		return "It stays deferred until you reopen it.", "It is deferred: mola ticket reopen " + r.Ticket + " lets it run"
@@ -704,7 +716,7 @@ func released(p *config.Project, r routeRow) (then, next string) {
 // like mola advance, or says why it can't.
 func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(context.Context, string, error) (string, error)) (action, string) {
 	p, t := eng.Project, r.t
-	from, to, err := p.Tickets.NextStage(t.Labels)
+	from, to, did, err := nextStage(p, t, r.run)
 	if err != nil {
 		return action{}, err.Error()
 	}
@@ -712,6 +724,9 @@ func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(c
 		return action{}, "its run doesn't hold it: a flow has to claim its ticket for its work to be accepted"
 	}
 	path := cmp.Or(from, "no stage") + " to " + to
+	if did != "" {
+		path += " (run " + r.run.ID + " did " + did + ")"
+	}
 	// It names no flow: the council may have to judge the ticket first.
 	return action{key: "a", verb: "advance", tickets: true, judges: true, failed: r.state() == workFailed, ask: r.accept("move "+t.ID+" from "+path) + "? It waits there for your approval." + filedStayOpen(len(r.filed)),
 		about: "accept the work and move it from " + path, does: r.accepting() + " and move from " + path + " in " + project,
@@ -726,7 +741,7 @@ func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(c
 			if err != nil {
 				return "", err
 			}
-			if a.ticket.Common().Revision != t.Revision || a.run.ID != r.run.ID {
+			if a.ticket.Common().Revision != t.Revision || a.run.ID != r.run.ID || a.to != to {
 				return "", fmt.Errorf("%s changed since you read it; look at it again, then advance it", t.ID)
 			}
 			return settle(ctx, "Moved "+t.ID+" to "+to+". "+a.whatNext(), a.do(ctx, s, eng.Store, false))

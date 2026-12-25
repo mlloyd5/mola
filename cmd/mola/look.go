@@ -42,7 +42,7 @@ func (p palette) tone(word string) (lipgloss.Style, bool) {
 	switch word {
 	case workCut, workFailed, "broken", "stale", "quarantined", "has errors", "limit", "file gone", store.HookRefused, "error":
 		return p.bad, true
-	case workReview, workUnapproved, workUnrouted, "ready", "changed", "not applied", "winner", "council", "approval", store.Stopping, "done":
+	case workReview, workUnapproved, workSpent, workUnrouted, "ready", "changed", "not applied", "winner", "council", "approval", store.Stopping, "done":
 		return p.warn, true
 	case workRunning, "active", "finishing", store.StatusSucceeded, "accepted", "ok", "pass":
 		return p.good, true

@@ -47,7 +47,7 @@ every write but new and note takes it):
   label <id> <label> [-remove]
   defer <id> [-until 2026-01-02T15:04:05Z]
   reopen <id>
-  release <id>
+  release <id> [-force]       -force also while its run is at work
   close <id> [-force] [-note text]
   close -filed-by <run-id> [-note text] [-yes]
 
@@ -1018,13 +1018,66 @@ func (c *ticketCmd) reopen(ctx context.Context, args []string) error {
 func (c *ticketCmd) release(ctx context.Context, args []string) error {
 	fs := newFlags("ticket release")
 	rev := revFlag(fs)
-	id, err := oneID(fs, args, "release <id> [-rev N]")
+	force := fs.Bool("force", false, "release even while its run is at work")
+	id, err := oneID(fs, args, "release <id> [-force] [-rev N]")
 	if err != nil {
 		return err
 	}
-	return c.write(func(s *ticketdb.Store) (ticketdb.Ticket, error) {
+	return c.decide(ctx, id, func(s *ticketdb.Store, holder string) (ticketdb.Ticket, error) {
+		if !*force {
+			if err := c.atWork(ctx, id, holder); err != nil {
+				return ticketdb.Ticket{}, err
+			}
+		}
 		return s.Release(ctx, c.by, id, rev.guard())
 	})
+}
+
+// atWork refuses to give away a ticket whose run goes on, since another run
+// would do the same work again. A run may release its own.
+func (c *ticketCmd) atWork(ctx context.Context, id, holder string) error {
+	if holder == "" || c.by.Run != "" {
+		return nil
+	}
+	st, err := openExisting(c.p)
+	if st == nil {
+		return err
+	}
+	defer st.Close()
+	run, err := st.LookupRun(ctx, holder)
+	if err != nil || run.ID != holder || run.FinishedAt != nil {
+		return nil // the claim can come from another checkout, with a database of its own
+	}
+	if _, end, err := giveUp(ctx, st, run); err != nil || end != "" {
+		return err // its worker is gone
+	}
+	return fmt.Errorf("run %s is still working on %s; stop it first (s on the dashboard), or give the ticket away anyway with -force", holder, id)
+}
+
+// decide is write for what ends the work on a ticket, given the run that holds
+// it. As on the dashboard, an operator who does that has dealt with the ticket's
+// runs, which would stay on Attention otherwise.
+func (c *ticketCmd) decide(ctx context.Context, id string, fn func(s *ticketdb.Store, holder string) (ticketdb.Ticket, error)) error {
+	holder := ""
+	err := c.write(func(s *ticketdb.Store) (ticketdb.Ticket, error) {
+		t, err := s.Get(ctx, id)
+		if err != nil {
+			return t, err
+		}
+		if run, ok := strings.CutPrefix(t.Assignee, ticket.ClaimPrefix); ok {
+			holder = run
+		}
+		return fn(s, holder)
+	})
+	if err != nil || c.by.Run != "" {
+		return err
+	}
+	st, err := openExisting(c.p)
+	if st == nil {
+		return err
+	}
+	defer st.Close()
+	return st.Settle(ctx, id, holder)
 }
 
 func (c *ticketCmd) close(ctx context.Context, args []string) error {
@@ -1050,7 +1103,7 @@ func (c *ticketCmd) close(ctx context.Context, args []string) error {
 	if len(pos) != 1 || *yes {
 		return errors.New("usage: mola ticket close <id> [-force] [-note text] [-rev N]")
 	}
-	return c.write(func(s *ticketdb.Store) (ticketdb.Ticket, error) {
+	return c.decide(ctx, pos[0], func(s *ticketdb.Store, _ string) (ticketdb.Ticket, error) {
 		return s.CloseTicket(ctx, c.by, pos[0], rev.guard(), *force, *note)
 	})
 }

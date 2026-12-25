@@ -425,6 +425,11 @@ func (pd *planned) changed() string {
 	return ""
 }
 
+// closed reports whether the operator closed the plan, by closing its epic.
+func (pd *planned) closed() bool {
+	return pd.tickets.Epic != nil && pd.tickets.Epic.Status == ticketdb.StatusClosed
+}
+
 // order lists the keys of the plan's tickets as in the file, then the others.
 func (pd *planned) order() (keys []string) {
 	if pd.file != nil {
@@ -485,7 +490,11 @@ func (o operator) planStatus(ctx context.Context, args []string) error {
 		o.printf("%s\n", pd.changed())
 		return nil
 	}
-	o.printf("%s  %s  (epic %s)\n", name, displayName(o.p.Secrets().Redact(pd.tickets.Epic.Title)), pd.tickets.Epic.ID)
+	closed := ""
+	if pd.closed() {
+		closed = ", closed"
+	}
+	o.printf("%s  %s  (epic %s%s)\n", name, displayName(o.p.Secrets().Redact(pd.tickets.Epic.Title)), pd.tickets.Epic.ID, closed)
 	if c := pd.changed(); c != "" {
 		o.printf("%s\n", c)
 	}
@@ -496,11 +505,17 @@ func (o operator) planStatus(ctx context.Context, args []string) error {
 	if st != nil {
 		defer st.Close()
 	}
+	var runs map[string][]store.Run
+	if st != nil {
+		if runs, err = planRuns(ctx, st, []*planned{pd}); err != nil {
+			return err
+		}
+	}
 	tw := tabwriter.NewWriter(o.out, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "\nTASK\tTICKET\tSTATE\tROUTE\tBLOCKED BY\tCHECK\tTITLE")
 	for _, key := range pd.order() {
 		m := pd.tickets.Tasks[key]
-		check, err := checkResult(ctx, st, m.Labels, pd.work[m.ID])
+		check, err := checkResult(ctx, st, m.Labels, runs[m.ID], pd.work[m.ID])
 		if err != nil {
 			return err
 		}
@@ -514,31 +529,38 @@ func (o operator) planStatus(ctx context.Context, args []string) error {
 	return nil
 }
 
-// checkResult is a ticket's check and how it ended last in the ticket's run.
-func checkResult(ctx context.Context, st *store.Store, labels []string, r routeRow) (string, error) {
+// checkResult is a ticket's check and how it ended in the last of the ticket's
+// runs that ran it. A later run, such as a review, may not. r is the ticket's
+// row while it is open: runs lacks one whose saved event was redacted.
+func checkResult(ctx context.Context, st *store.Store, labels []string, runs []store.Run, r routeRow) (string, error) {
 	check := ""
 	for _, l := range labels {
 		if name, ok := strings.CutPrefix(l, ticket.CheckLabel); ok {
 			check = name
 		}
 	}
-	run := ""
-	switch {
-	case r.run != nil:
-		run = r.run.ID
-	case r.Delivery != nil:
-		run = r.Delivery.RunID
-	}
-	if check == "" || run == "" || st == nil {
+	if check == "" || st == nil {
 		return check, nil
 	}
-	hooks, err := st.HookResults(ctx, run)
-	if err != nil {
-		return "", err
+	var ids []string
+	for _, run := range runs {
+		ids = append(ids, run.ID)
 	}
-	for _, h := range slices.Backward(hooks) {
-		if h.Check == check {
-			return check + " " + h.Status, nil
+	if r.Delivery != nil {
+		ids = append(ids, r.Delivery.RunID)
+	}
+	if r.run != nil {
+		ids = append(ids, r.run.ID)
+	}
+	for _, id := range slices.Backward(ids) {
+		hooks, err := st.HookResults(ctx, id)
+		if err != nil {
+			return "", err
+		}
+		for _, h := range slices.Backward(hooks) {
+			if h.Check == check {
+				return check + " " + h.Status, nil
+			}
 		}
 	}
 	return check, nil
@@ -556,6 +578,9 @@ func (o operator) nextSteps(pd *planned) {
 		open++
 		if r.startable() {
 			ready++
+			if r.stuck != "" && r.state() != workUnapproved {
+				o.printf("%s: %s\n", displayName(key), displayName(r.stuck))
+			}
 			continue
 		}
 		if r.state() != workWaiting {
@@ -604,7 +629,11 @@ func (o operator) planList(ctx context.Context) error {
 			}
 			done = fmt.Sprintf("%d of %d", n, len(pd.tickets.Tasks))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", pd.name, done, cmp.Or(pd.changed(), "-"))
+		note := pd.changed()
+		if pd.closed() {
+			note = strings.TrimSuffix("closed; "+note, "; ")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", pd.name, done, cmp.Or(note, "-"))
 	}
 	return tw.Flush()
 }

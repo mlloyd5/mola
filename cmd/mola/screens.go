@@ -72,7 +72,7 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 			}
 		}
 	case tabRuns:
-		runs, err := db.ListRuns(ctx, "", 40)
+		runs, err := db.ListRuns(ctx, "", "", 40)
 		if err != nil {
 			return err
 		}

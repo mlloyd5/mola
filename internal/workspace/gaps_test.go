@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -61,6 +62,13 @@ func testGaps(t *testing.T, rules func(dir string) Rules, cases []gap) {
 
 func TestFrozenCheckoutHidesNothing(t *testing.T) {
 	newPackage := func(dir string) { write(t, dir, "pkg/a.go", "a\n"); write(t, dir, "pkg/b.go", "b\n") }
+	// The second directory brought its own rule before the call.
+	ignoring := func(dir string) {
+		write(t, dir, ".gitignore", "build/\n.env\nsettings.local.json\n")
+		run(t, dir, "commit", "-qam", "ignore")
+		write(t, dir, "build/old.o", "x")
+		write(t, dir, "cache/.gitignore", "*\n")
+	}
 	testGaps(t, frozenRules, []gap{
 		{"changed in an untracked directory", newPackage, func(dir string) { write(t, dir, "pkg/a.go", "x\n") }, "frozen pkg/a.go"},
 		{"deleted there", newPackage, func(dir string) { os.Remove(filepath.Join(dir, "pkg/a.go")) }, "frozen pkg/a.go"},
@@ -79,7 +87,25 @@ func TestFrozenCheckoutHidesNothing(t *testing.T) {
 		{"info/exclude", nil, func(dir string) {
 			write(t, dir, ".git/info/exclude", "evil.go\n")
 			write(t, dir, "evil.go", "x")
-		}, "control .git/info/exclude"},
+		}, "control .git/info/exclude, frozen evil.go"},
+		{"new directory that ignores itself", nil, func(dir string) {
+			write(t, dir, "evil/.gitignore", "*\n")
+			write(t, dir, "evil/deep/evil.go", "x")
+			write(t, dir, "evil/.env", "ignored before\n")
+		}, "frozen evil/.gitignore, frozen evil/deep/evil.go"},
+		{"old file hidden by a new rule", nil, func(dir string) {
+			write(t, dir, ".gitignore", ".mola/\n.env\nsettings.local.json\ndirty.go\n")
+		}, "frozen .gitignore"},
+		{"ignored before, not any more", ignoring, func(dir string) {
+			os.Remove(filepath.Join(dir, ".gitignore"))
+			write(t, dir, "build/new.o", "x")
+		}, "frozen .gitignore"},
+		{"ignored before, with new rules inside", ignoring, func(dir string) {
+			write(t, dir, "build/.gitignore", "!*\n")
+			write(t, dir, "build/new.o", "x")
+			write(t, dir, "cache/new", "x")
+			clone(t, dir, "build/dep")
+		}, ""},
 		{"staged differently, file unchanged", func(dir string) {
 			write(t, dir, "main.go", "1\n")
 			run(t, dir, "add", "main.go")
@@ -285,6 +311,29 @@ func TestTrackedHooksDirectory(t *testing.T) {
 	})
 }
 
+func TestConfigThatIsNotAChange(t *testing.T) {
+	testGaps(t, func(dir string) Rules { return protectRules(dir) }, []gap{
+		{"included on another branch", func(dir string) {
+			write(t, dir, "feat.inc", "[user]\n\tname = f\n")
+			run(t, dir, "add", "feat.inc")
+			run(t, dir, "commit", "-qm", "inc")
+			run(t, dir, "config", "includeIf.onbranch:feature/**.path", "../feat.inc")
+		}, func(dir string) { run(t, dir, "switch", "-qc", "feature/x") }, ""},
+		{"hooks of another branch", func(dir string) {
+			write(t, dir, "feat.inc", "[core]\n\thooksPath = .githooks\n")
+			run(t, dir, "add", "feat.inc")
+			run(t, dir, "commit", "-qm", "inc")
+			run(t, dir, "config", "includeIf.onbranch:feature/**.path", "../feat.inc")
+		}, func(dir string) { run(t, dir, "switch", "-qc", "feature/x") }, "control core.hooksPath"},
+		{"what Git LFS notes", nil, func(dir string) {
+			run(t, dir, "config", "lfs.repositoryformatversion", "0")
+			run(t, dir, "config", "lfs.https://localhost/x.access", "basic")
+			run(t, dir, "config", "lfs.https://localhost/x.locksverify", "false")
+		}, ""},
+		{"LFS server", nil, func(dir string) { write(t, dir, ".lfsconfig", "[lfs]\n\turl = http://localhost:1\n") }, "control .lfsconfig"},
+	})
+}
+
 // husky does what Husky 9 does on every install. The directory ignores itself.
 func husky(t *testing.T, dir, hook string) {
 	t.Helper()
@@ -335,6 +384,113 @@ func TestInstallOfHooksInAWorktree(t *testing.T) {
 	}
 	if got := changes(t, protectRules(dir), func() { husky(t, dir, "x") }); got != "control .husky/_/pre-commit" {
 		t.Fatal(got)
+	}
+}
+
+// Git LFS adds its hooks where they are missing, whoever runs its filter.
+func TestHooksOfLFS(t *testing.T) {
+	const name = ".husky/_/pre-push"
+	lfs := func(dir string) {
+		write(t, dir, name, lfsHook("pre-push")[0])
+		if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := func(dir string) { run(t, dir, "config", "core.hooksPath", ".husky/_") }
+	commit := func(dir string) {
+		run(t, dir, "add", "-f", name)
+		run(t, dir, "commit", "-qm", "x")
+	}
+	old := func(dir string) {
+		lfs(dir)
+		write(t, dir, name, lfsHook("pre-push")[2])
+		commit(dir)
+	}
+	for kind, rules := range map[string]func(string) Rules{"control": func(dir string) Rules { return protectRules(dir) }, "protected": func(dir string) Rules {
+		r := protectRules(dir, ".husky/**")
+		r.Control = nil
+		return r
+	}} {
+		testGaps(t, rules, []gap{
+			{kind + ", new", path, lfs, ""},
+			{kind + ", committed", path, func(dir string) { lfs(dir); commit(dir) }, ""},
+			{kind + ", one more line", path, func(dir string) { lfs(dir); write(t, dir, name, readFile(t, dir+"/"+name)+"x\n") }, kind + " " + name},
+			{kind + ", one more line, committed and restored", path, func(dir string) {
+				lfs(dir)
+				write(t, dir, name, readFile(t, dir+"/"+name)+"x\n")
+				commit(dir)
+				lfs(dir)
+			}, kind + " " + name},
+			{kind + ", another name", path, func(dir string) {
+				write(t, dir, ".husky/_/post-merge", lfsHook("pre-push")[0])
+				if err := os.Chmod(dir+"/.husky/_/post-merge", 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}, kind + " .husky/_/post-merge"},
+			{kind + ", in place of another", func(dir string) { path(dir); write(t, dir, name, "x\n") }, lfs, kind + " " + name},
+			{kind + ", in place of an older one", func(dir string) { path(dir); old(dir) }, func(dir string) { lfs(dir); commit(dir) }, ""},
+			{kind + ", in place of an empty one", func(dir string) { path(dir); write(t, dir, name, "\n") }, lfs, ""},
+			{kind + ", an older one with one more line", func(dir string) { path(dir); old(dir) }, func(dir string) {
+				write(t, dir, name, readFile(t, dir+"/"+name)+"x\n")
+			}, kind + " " + name},
+			{kind + ", an older one removed", func(dir string) { path(dir); old(dir) }, func(dir string) { run(t, dir, "rm", "-qf", name) }, kind + " " + name},
+		})
+	}
+	testGaps(t, frozenRules, []gap{
+		{"frozen, new", path, lfs, ""},
+		{"frozen, staged", path, func(dir string) { lfs(dir); run(t, dir, "add", name) }, "frozen " + name},
+		{"frozen, in place of an older one", func(dir string) { path(dir); old(dir) }, lfs, ""},
+		{"frozen, in place of an older one, staged", func(dir string) { path(dir); old(dir) }, func(dir string) { lfs(dir); run(t, dir, "add", name) }, "frozen " + name},
+		{"frozen, in place of an older one, and hidden", func(dir string) { path(dir); old(dir) }, func(dir string) {
+			lfs(dir)
+			run(t, dir, "update-index", "--assume-unchanged", name)
+		}, "frozen " + name},
+	})
+}
+
+// Mola has to know the text that the installed Git LFS writes.
+func TestTextOfLFSHooks(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	dir := guarded(t)
+	run(t, dir, "lfs", "install", "--local")
+	for _, name := range lfsHooks {
+		if got := readFile(t, dir+"/.git/hooks/"+name); !slices.Contains(lfsHook(name), got) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// Husky's own hooks only start those one directory up, which are in Git.
+func TestHooksThatHuskyStarts(t *testing.T) {
+	start := func(dir string) {
+		husky(t, dir, "h")
+		write(t, dir, ".husky/pre-commit", "x\n")
+		run(t, dir, "add", ".husky")
+		run(t, dir, "commit", "-qm", "hooks")
+	}
+	testGaps(t, func(dir string) Rules { return protectRules(dir) }, []gap{
+		{"new", start, func(dir string) { write(t, dir, ".husky/post-checkout", "x\n") }, "control .husky/post-checkout"},
+		{"changed", start, func(dir string) { write(t, dir, ".husky/pre-commit", "y\n") }, "control .husky/pre-commit"},
+		{"committed", start, func(dir string) {
+			write(t, dir, ".husky/post-checkout", "x\n")
+			run(t, dir, "add", ".husky")
+			run(t, dir, "commit", "-qm", "x")
+			remove(t, dir, ".husky/post-checkout")
+		}, "control .husky/post-checkout"},
+		{"further down", start, func(dir string) { write(t, dir, ".husky/docs/readme", "x\n") }, ""},
+		{"hooks at the top", func(dir string) { run(t, dir, "config", "core.hooksPath", "_") }, func(dir string) { write(t, dir, "main.go", "x\n") }, ""},
+	})
+	project := guarded(t)
+	start(project)
+	tree := filepath.Join(project, ".mola", "w")
+	run(t, project, "worktree", "add", "-q", "-b", "mola/r/a", tree)
+	r := protectRules(project)
+	r.Workdir, r.Write = tree, []string{tree}
+	if got := changes(t, r, func() { write(t, project, ".husky/post-checkout", "x\n") }); !strings.HasPrefix(got, "control ") || !strings.HasSuffix(got, "/.husky/post-checkout") {
+		t.Error(got)
 	}
 }
 
@@ -455,7 +611,7 @@ func TestSubmodulesAreCompared(t *testing.T) {
 		{"frozen, hidden in the submodule", dirty, func(dir string) {
 			write(t, dir, ".git/modules/lib/info/exclude", "evil.go\n")
 			write(t, dir, "lib/evil.go", "x")
-		}, "frozen .git/modules/lib/info/exclude"},
+		}, "frozen .git/modules/lib/info/exclude, frozen lib/evil.go"},
 		{"frozen, nothing changed", dirty, func(string) {}, ""},
 		{"frozen, new repository", func(dir string) { run(t, dir, "init", "-q", "own"); write(t, dir, "own/a", "1") },
 			func(dir string) { write(t, dir, "own/a", "2") }, "frozen own/a"},
@@ -543,6 +699,121 @@ func TestPathTypedInAnotherCase(t *testing.T) {
 		write(t, project, "mola.yaml", "a: 1\n")
 	}); got != "control Project/mola.yaml" {
 		t.Fatal(got)
+	}
+}
+
+// Git takes what all pathspecs have in common off each path that it compares, so
+// patterns of every shape have to work next to the directories that are left out.
+func TestPatternsThatShareADirectory(t *testing.T) {
+	for _, state := range []string{".mola", "s", "a-long-name-for-state", "app/.mola", "app/s"} {
+		for _, c := range []struct {
+			workdir  string // in the checkout
+			patterns []string
+		}{
+			{".", []string{"tests/**"}},
+			{".", []string{"tests/*.sh"}},
+			{".", []string{"tests/run.sh"}},
+			{".", []string{"tests/run.sh", "tests/deep/**"}},
+			{".", []string{"tests/"}},
+			{".", []string{"**/run.sh"}},
+			{".", []string{"tests/run.sh", "other/*"}},
+			{"app", []string{"tests/**"}},
+			{"app", []string{"tests/run.sh"}},
+			{"app", []string{"tests/r*", "tests/deep/*"}},
+			{"app", []string{"**/*.sh"}},
+		} {
+			t.Run(state+" "+c.workdir+" "+strings.Join(c.patterns, " "), func(t *testing.T) {
+				t.Parallel()
+				dir := repository(t)
+				work := filepath.Join(dir, c.workdir)
+				for _, name := range []string{"tests/run.sh", "tests/deep/a", "tests/.claude/worktrees/w/run.sh", "main.go"} {
+					write(t, work, name, "old\n")
+				}
+				write(t, dir, state+"/run.sh", "old\n")
+				run(t, dir, "add", "-f", ".")
+				run(t, dir, "commit", "-qm", "x")
+				r := Rules{Project: work, Workdir: work, State: filepath.Join(dir, state), Write: []string{work}, Protect: c.patterns}
+				if got := changes(t, r, func() { write(t, work, "main.go", "new\n") }); got != "" {
+					t.Error(got)
+				}
+				want := "protected " + filepath.Join(c.workdir, "tests/run.sh")
+				if got := changes(t, r, func() {
+					write(t, work, "tests/run.sh", "new\n")
+					write(t, work, "tests/.claude/worktrees/w/run.sh", "new\n")
+					write(t, dir, state+"/run.sh", "new\n")
+				}); got != want {
+					t.Errorf("got %q, want %q", got, want)
+				}
+				// The commit has the change, and the file doesn't.
+				if got := changes(t, r, func() {
+					write(t, work, "tests/run.sh", "newer\n")
+					run(t, dir, "commit", "-qam", "x")
+					write(t, work, "tests/run.sh", "new\n")
+				}); got != want {
+					t.Errorf("committed: got %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestPatternsThatNameADirectory(t *testing.T) {
+	for _, c := range []struct {
+		pattern string
+		inside  bool // what is in the directory counts
+	}{
+		{"tests/fixtures", true}, {"tests/fixtures/", true}, {"**/fixtures", true}, {"**/fixtures/", true},
+		{"tests/fix*", true}, {"tests/*/", true}, {"tests/**/", true}, {"tests/**", true}, {"*/fixtures", true},
+		{"tests/*", false}, {"*", false}, {"tests/*.json", false}, {"other", false},
+	} {
+		t.Run(c.pattern, func(t *testing.T) {
+			t.Parallel()
+			dir := guarded(t)
+			write(t, dir, "tests/fixtures/deep/data.json", "old\n")
+			run(t, dir, "add", ".")
+			run(t, dir, "commit", "-qm", "x")
+			r := Rules{Project: dir, Workdir: dir, State: filepath.Join(dir, ".mola"), Write: []string{dir}, Protect: []string{c.pattern}}
+			want := ""
+			if c.inside {
+				want = "protected tests/fixtures/deep/data.json, protected tests/fixtures/new"
+			}
+			if got := changes(t, r, func() {
+				write(t, dir, "tests/fixtures/deep/data.json", "new\n")
+				write(t, dir, "tests/fixtures/new", "x")
+			}); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The same for a read-only directory, which is one pathspec, and for a project
+// that is a directory of its checkout. A tracked file that Git was told to take
+// as unchanged and a submodule show only in the listing.
+func TestDirectoriesNextToTheState(t *testing.T) {
+	for _, state := range []string{".mola", "s", "a-long-name-for-state", "packages/.mola"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			dir, source := guarded(t), guarded(t)
+			write(t, dir, "packages/lib/l", "old\n")
+			run(t, dir, "add", ".")
+			run(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source, "packages/dep")
+			run(t, dir, "commit", "-qm", "x")
+			packages := filepath.Join(dir, "packages")
+			r := Rules{Project: dir, Workdir: dir, State: filepath.Join(dir, state), Write: []string{dir},
+				Frozen: []Frozen{{Dir: filepath.Join(packages, "lib")}}}
+			if got := changes(t, r, func() {
+				run(t, dir, "update-index", "--assume-unchanged", "packages/lib/l")
+				write(t, dir, "packages/lib/l", "new\n")
+				write(t, dir, "packages/lib/new", "x")
+			}); got != "frozen packages/lib/l, frozen packages/lib/new" {
+				t.Error(got)
+			}
+			r = Rules{Project: packages, Workdir: packages, State: r.State, Write: []string{packages}, Protect: []string{"**/*_test.go"}}
+			if got := changes(t, r, func() { write(t, dir, "packages/dep/main_test.go", "new\n") }); got != "protected packages/dep/main_test.go" {
+				t.Error(got)
+			}
+		})
 	}
 }
 

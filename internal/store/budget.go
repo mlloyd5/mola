@@ -34,16 +34,24 @@ type budgetReader interface {
 
 func readBudget(ctx context.Context, db budgetReader, id string) (Budget, error) {
 	var b Budget
-	err := db.QueryRowContext(ctx, `SELECT r.objective,r.max_runs,r.max_cost,r.reserve,
- COUNT(DISTINCT o.run_id),coalesce(sum(i.cost_usd),0),
- SUM(CASE WHEN i.outcome='running' THEN o.reserve ELSE 0 END),
- SUM(CASE WHEN i.outcome!='running' AND i.cost_known=0 THEN 1 ELSE 0 END)
- FROM objective_runs r JOIN objective_runs o ON o.objective=r.objective
- LEFT JOIN invocations i ON i.run_id=o.run_id WHERE r.run_id=? GROUP BY r.run_id`, id).
-		Scan(&b.Objective, &b.MaxRuns, &b.MaxCost, &b.Reserve, &b.Runs, &b.Spent, &b.Reserved, &b.Unknown)
+	err := db.QueryRowContext(ctx, `SELECT objective,max_runs,max_cost,reserve FROM objective_runs WHERE run_id=?`, id).
+		Scan(&b.Objective, &b.MaxRuns, &b.MaxCost, &b.Reserve)
 	if err == sql.ErrNoRows {
 		return Budget{}, nil
 	}
+	if err != nil {
+		return b, err
+	}
+	return b.used(ctx, db)
+}
+
+// used fills in what the runs of b's objective have used so far.
+func (b Budget) used(ctx context.Context, db budgetReader) (Budget, error) {
+	err := db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT o.run_id),coalesce(sum(i.cost_usd),0),
+ coalesce(SUM(CASE WHEN i.outcome='running' THEN o.reserve ELSE 0 END),0),
+ coalesce(SUM(CASE WHEN i.outcome!='running' AND i.cost_known=0 THEN 1 ELSE 0 END),0)
+ FROM objective_runs o LEFT JOIN invocations i ON i.run_id=o.run_id WHERE o.objective=?`, b.Objective).
+		Scan(&b.Runs, &b.Spent, &b.Reserved, &b.Unknown)
 	return b, err
 }
 
@@ -70,19 +78,33 @@ func (s *Store) Admit(ctx context.Context, id string, policy Budget) error {
 	if err != nil {
 		return err
 	}
+	if err := policy.admits(ctx, tx, 0); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Refusal returns the ErrBudget that Admit would give one more run under policy,
+// or nil. It writes nothing.
+func (s *Store) Refusal(ctx context.Context, policy Budget) error {
+	return policy.admits(ctx, s.db, 1)
+}
+
+// admits checks the policy against what its objective has used, with more runs
+// than are recorded.
+func (b Budget) admits(ctx context.Context, db budgetReader, more int) error {
 	var changed int
-	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM objective_runs WHERE objective=? AND (max_runs!=? OR max_cost!=? OR reserve!=?)`, policy.Objective, policy.MaxRuns, policy.MaxCost, policy.Reserve).Scan(&changed)
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM objective_runs WHERE objective=? AND (max_runs!=? OR max_cost!=? OR reserve!=?)`, b.Objective, b.MaxRuns, b.MaxCost, b.Reserve).Scan(&changed)
 	if err != nil {
 		return err
 	}
 	if changed != 0 {
 		return fmt.Errorf("%w: policy differs from prior runs", ErrBudget)
 	}
-	b, err := readBudget(ctx, tx, id)
-	if err != nil {
+	if b, err = b.used(ctx, db); err != nil {
 		return err
 	}
-	if b.MaxRuns > 0 && b.Runs > b.MaxRuns {
+	if b.MaxRuns > 0 && b.Runs+more > b.MaxRuns {
 		return fmt.Errorf("%w: max_objective_runs %d", ErrBudget, b.MaxRuns)
 	}
 	if err = b.Check(); err != nil {
@@ -91,5 +113,5 @@ func (s *Store) Admit(ctx context.Context, id string, policy Budget) error {
 	if b.MaxCost > 0 && b.Spent+b.Reserved >= b.MaxCost {
 		return fmt.Errorf("%w: max_objective_cost_usd %.4f", ErrBudget, b.MaxCost)
 	}
-	return tx.Commit()
+	return nil
 }

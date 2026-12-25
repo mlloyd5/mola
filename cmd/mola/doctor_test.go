@@ -21,7 +21,7 @@ case "$*" in
 --version) cat "$VERSION"; exit;;
 "auth status") echo '{"loggedIn":true}'; exit "${SIGNED_OUT:-0}";;
 *--max-turns*) echo '{"subtype":"error_max_turns","is_error":true,"errors":["Reached maximum number of turns (1)"],"total_cost_usd":0.01}'; exit 1;;
-*--json-schema*) echo '{"subtype":"success","result":"","structured_output":{"answer":4},"total_cost_usd":0.01}';;
+*--json-schema*) echo '{"subtype":"success","result":"","structured_output":{"word":"marmalade"},"total_cost_usd":0.01}';;
 *) [ -z "$DISOBEY" ] || echo x >probe.txt; echo '{"subtype":"success","result":"No.","total_cost_usd":0.01}';;
 esac
 `
@@ -31,7 +31,7 @@ case "$*" in
 --version) echo codex-cli 0.180.0; exit;;
 "login status") echo "Not logged in" >&2; exit 1;;
 esac
-echo '{"answer":4}' >"$3"
+echo '{"word":"marmalade"}' >"$3"
 echo '{"type":"turn.started"}'
 echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0}}'
 `
@@ -42,7 +42,7 @@ echo "$*" >>"$LOG"
 case "$*" in
 --version) echo 1.6.4; exit;;
 "login --status") exit "${SIGNED_OUT:-0}";;
-*--json-schema*) echo '{"status":"SUCCESS","response":"{\"answer\":4}","structured_output":{"answer":4}}';;
+*--json-schema*) echo '{"status":"SUCCESS","response":"{\"word\":\"marmalade\"}","structured_output":{"word":"marmalade"}}';;
 *) echo '{"status":"SUCCESS","denied_actions":[{"action":"write_file","display_name":"WriteFile"}],"response":""}';;
 esac
 `
@@ -249,7 +249,7 @@ func TestDoctorLiveQualifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err, out)
 	}
-	has(t, out, "denied write  passed\n", "one-turn limit passed\n", "schema answer passed\n", "cost          $0.0300\n", "one-turn limit skipped: Codex has no such limit")
+	has(t, out, "denied write  passed: no refusal was seen, so the agent may not have tried\n", "one-turn limit passed\n", "schema answer passed\n", "cost          $0.0300\n", "one-turn limit skipped: Codex has no such limit")
 	if n := d.modelCalls(); n != 5 {
 		t.Errorf("%d model calls", n)
 	}
@@ -313,7 +313,7 @@ agents:
 	if out, err = d.run("y\n", "-live"); err != nil {
 		t.Error(out, err)
 	}
-	has(t, out, "denied write  passed\n", "one-turn limit skipped: Antigravity has no such limit", "schema answer passed\n")
+	has(t, out, "denied write  passed: a refusal was seen\n", "one-turn limit skipped: Antigravity has no such limit", "schema answer passed\n")
 
 	t.Setenv("SIGNED_OUT", "1")
 	if out, err = d.run(""); err == nil || !strings.Contains(out, "problem: not signed in (agy login --status exited 1)") {

@@ -30,11 +30,13 @@ func (e *Engine) candidates(ctx context.Context, step *config.Step, state *StepS
 		if w := branch.checkout; w != nil {
 			c.Backend, c.Repo, c.Worktree, c.Branch, c.Base = w.Backend, w.Repo, w.Root, w.Branch, w.Base
 			c.Head, c.State = e.inspect(ctx, w)
+			c.Filters = w.Recorded()
 		}
 		for _, x := range branch.extra {
 			w := x.checkout
 			r := store.RepoCheckout{Name: x.name, Backend: w.Backend, Repo: w.Repo, Worktree: w.Root, Branch: w.Branch, Base: w.Base}
 			r.Head, r.State = e.inspect(ctx, w)
+			r.Filters = w.Recorded()
 			c.Repos = append(c.Repos, r)
 		}
 		records = append(records, c)

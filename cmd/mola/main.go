@@ -98,7 +98,7 @@ const noEvents = "no new events"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "mola:", err)
+		fmt.Fprintln(os.Stderr, "mola:", displayText(err.Error())) // it can quote an agent or a file
 		os.Exit(exitCode(err))
 	}
 }
@@ -364,15 +364,15 @@ func run(args []string) (result error) {
 		if err := fs.Parse(cargs); err != nil {
 			return err
 		}
-		runs, err := st.ListRuns(ctx, *flow, *n)
+		runs, err := st.ListRuns(ctx, *flow, os.Getenv("MOLA_RUN_ID"), *n)
 		if err != nil {
 			return err
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(w, "RUN\tFLOW\tSTATUS\tSTEPS\tCOST\tSTARTED\tEVENT")
 		for _, r := range runs {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t$%.4f\t%s\t%s\n", r.ID, r.Flow, r.Status, r.Steps, r.CostUSD,
-				r.StartedAt.Local().Format("Jan 02 15:04"), truncate(r.EventID, 50))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t$%.4f\t%s\t%s\n", r.ID, displayName(r.Flow), r.Status, r.Steps, r.CostUSD,
+				r.StartedAt.Local().Format("Jan 02 15:04"), displayName(truncate(r.EventID, 50)))
 		}
 		return w.Flush()
 	case "show":
@@ -392,7 +392,7 @@ func run(args []string) (result error) {
 				data, err = st.ExperimentCandidates(ctx, cargs[1])
 			}
 		case len(cargs) == 1 && !strings.HasPrefix(cargs[0], "-"):
-			r, lookupErr := st.LookupRun(ctx, cargs[0])
+			r, lookupErr := lookupRun(ctx, st, cargs[0])
 			if lookupErr != nil {
 				return lookupErr
 			}
@@ -574,7 +574,11 @@ func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {
 }
 
 func cmdShow(ctx context.Context, st *store.Store, id string, w io.Writer) error {
-	r, steps, err := st.GetRun(ctx, id)
+	r, err := lookupRun(ctx, st, id)
+	if err != nil {
+		return err
+	}
+	r, steps, err := st.GetRun(ctx, r.ID)
 	if err != nil {
 		return err
 	}

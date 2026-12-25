@@ -270,14 +270,6 @@ func (m dashboard) below() []string {
 		return m.question()
 	}
 	c := m.colors()
-	var out []string
-	if !m.paned() { // the pane says it in full
-		detail := ""
-		if rows := m.rows(); m.text == nil && m.screen.err == nil && len(rows) > 0 {
-			detail = displayName(rows[m.pos].detail)
-		}
-		out = append(out, c.muted.Render(" "+detail))
-	}
 	msg := m.wrapped(m.eng.Store.Secrets.Redact(m.notice()))
 	most := 3
 	if m.height < shortScreen {
@@ -286,10 +278,31 @@ func (m dashboard) below() []string {
 	if len(msg) > most {
 		msg = append(msg[:most-1:most-1], strings.Join(msg[most-1:], " "))
 	}
+	var out []string
+	if !m.paned() { // the pane says it in full
+		for _, line := range m.detail(len(msg)) {
+			out = append(out, c.muted.Render(" "+line))
+		}
+	}
 	for _, line := range msg {
 		out = append(out, c.accent.Render(" "+line))
 	}
 	return out
+}
+
+// detail is the selected row's, over a message of msg lines. It wraps onto lines
+// that the list leaves empty and never takes one from a row.
+func (m dashboard) detail(msg int) []string {
+	rows := m.rows()
+	if m.text != nil || m.screen.err != nil || len(rows) == 0 {
+		return []string{""}
+	}
+	lines := m.wrapped(oneLine(rows[m.pos].detail))
+	// Three lines stand above the list, a blank one and the keys below it.
+	if room := max(1, m.height-5-msg-len(rows)); len(lines) > room {
+		lines = append(lines[:room-1:room-1], strings.Join(lines[room-1:], " "))
+	}
+	return lines
 }
 
 // question is the open question and the text typed into it, at least two
@@ -402,8 +415,9 @@ func (m dashboard) update(msg tea.Msg) (dashboard, tea.Cmd) {
 		}
 	case *board:
 		m.reading = max(0, m.reading-1)
+		first := m.board == nil
 		m.board = m.board.merge(v)
-		if m.follow() {
+		if m.follow() || first { // the rows so far know nothing of tickets
 			cmd = m.load()
 		}
 	case snapshot:
@@ -415,7 +429,9 @@ func (m dashboard) update(msg tea.Msg) (dashboard, tea.Cmd) {
 		m.screen = v
 		m.reselect()
 		m.unmarkChanged()
-		cmd = tickUI(v.at)
+		if cmd = tickUI(v.at); v.board == nil && m.board != nil {
+			cmd = m.load() // the first board came while this was read
+		}
 	case found:
 		m.keep(v)
 	case asked:

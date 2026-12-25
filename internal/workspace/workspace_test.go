@@ -81,11 +81,6 @@ case "$1" in
       test "$8" = --no-cd && test "$9" = --no-hooks || exit 20
     exec git worktree add -b "$3" "$7" "$5"
     ;;
-  remove)
-    test "$#" -eq 5 && test "$2" = --no-delete-branch && test "$3" = --foreground &&
-      test "$4" = --no-hooks || exit 21
-    exec git worktree remove "$5"
-    ;;
   *) exit 22 ;;
 esac
 `

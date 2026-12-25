@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/mlloyd5/mola/internal/proc"
+	"github.com/mlloyd5/mola/internal/secret"
 )
 
 // Rules say what one agent call may not change. Directories are absolute.
@@ -51,9 +53,11 @@ type Change struct{ Kind, Path string }
 // Snapshot holds what Rules forbid changing, as it was when it was taken. It
 // can't tell who made a change, only that there is one.
 type Snapshot struct {
-	plan   plan
-	before state
-	kept   []kept
+	plan    plan
+	trusted trusted
+	before  state
+	kept    []kept
+	lfs     map[item][]string // the hooks that Git LFS may write, with what
 }
 
 // agentConfig names what the agent CLIs load from a directory: settings,
@@ -70,10 +74,13 @@ type plan struct {
 	rules   Rules
 	home    string              // paths in here are shown relative to it
 	control []string            // files and directories
-	configs []string            // Git config files
+	repos   []*checkout         // whose Git config and place must stay
 	sources map[string][]string // for hooks in a checkout, where an install put them before
 	works   []workTree
 	frozen  []frozenTree
+	plain   []plainTree
+	outside bool              // the workdir or project must not change, but isn't in Git
+	trusted []*checkout       // whose filters Git may run, as they are before the call
 	bases   map[string]string // the commits of checkouts the agent may commit in
 }
 
@@ -91,21 +98,38 @@ type item struct{ root, name string }
 // checkouts also what Git says about them.
 type state struct {
 	control, protected *tree
+	settings           []string          // files that Git config consists of, apart from the main one
 	installed          map[item][]string // versions of new hooks that aren't a change
 	frozen             map[item]string
+	unfiltered         map[item]string   // files there whose filter is turned off
+	plain              map[item]stamp    // files outside Git
 	scopes             []scope           // where files are protected
 	absent             map[string]string // submodules there that aren't checked out
 	listed             []listed
+	ignore             map[string]*ignoreRules // of frozen checkouts before the call, by their top
 }
 
-// Take records everything that r forbids changing.
+func newState() *state {
+	return &state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, unfiltered: map[item]string{}, plain: map[item]stamp{}, ignore: map[string]*ignoreRules{}, absent: map[string]string{}}
+}
+
+// Take records everything that r forbids changing. In a run, ctx is the one that
+// Trust.Begin returned.
 func Take(ctx context.Context, r Rules) (*Snapshot, error) {
 	p, err := r.plan(ctx)
 	if err != nil {
 		return nil, err
 	}
-	s := &Snapshot{plan: p}
-	if s.before, err = p.capture(ctx); err != nil {
+	if ctx.Value(trustedKey{}) == nil {
+		if ctx, err = trusting(ctx, p.trusted...); err != nil {
+			return nil, err
+		}
+	}
+	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(trusted), before: *newState(), lfs: writableByLFS(slices.Concat(p.repos, p.trusted))}
+	if err = p.captureControl(ctx, &s.before); err != nil {
+		return nil, err
+	}
+	if err = p.capture(ctx, &s.before); err != nil {
 		return nil, err
 	}
 	return s, s.keep(ctx)
@@ -116,7 +140,7 @@ func (s *Snapshot) keep(ctx context.Context) error {
 	leaveOut := func(repo *checkout) []string { return append(exclude(repo, s.plan.rules.State), otherCheckouts) }
 	var scopes []scope
 	for _, w := range s.plan.works {
-		if specs := append(w.control, literal(w.repo, s.before.control.targets())...); len(w.control) > 0 {
+		if specs := append(w.control, literal(w.repo, append(s.before.control.targets(), s.before.settings...))...); len(w.control) > 0 {
 			scopes = append(scopes, scope{kind: ChangeControl, repo: w.repo, dir: w.dir, specs: append(specs, leaveOut(w.repo)...)})
 		}
 	}
@@ -132,7 +156,11 @@ func (s *Snapshot) keep(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		k.lfs = s.lfs
 		if sc.kind == ChangeProtected {
+			if err := k.canCompare(ctx); err != nil {
+				return err
+			}
 			if k.ignore, err = readIgnoreRules(ctx, sc.repo, leaveOut(sc.repo)); err != nil {
 				return err
 			}
@@ -144,6 +172,7 @@ func (s *Snapshot) keep(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		k.lfs = s.lfs
 		s.kept = append(s.kept, k)
 	}
 	return nil
@@ -152,26 +181,38 @@ func (s *Snapshot) keep(ctx context.Context) error {
 // Changes compares the workspace with the snapshot. Each path is listed once.
 // With an error there can be more changes than it returns.
 func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
-	after, err := s.plan.capture(ctx)
+	ctx = context.WithValue(ctx, trustedKey{}, s.trusted)
+	after := newState()
+	after.ignore = s.before.ignore
+	err := s.plan.captureControl(ctx, after)
 	if err != nil {
 		return nil, err
 	}
-	control, controlErr := s.before.control.changes(after.control)
-	protected, protectedErr := s.before.protected.changes(after.protected)
-	expected, expectedErr := s.expected(ctx, protected)
-	if expectedErr != nil {
-		protected = nil // some of them may be fine
-	}
-	errs := []error{controlErr, protectedErr, expectedErr}
-	found := map[string][]item{
-		ChangeProtected: slices.DeleteFunc(protected, func(i item) bool { return expected[i] }),
-		ChangeControl:   slices.DeleteFunc(control, func(i item) bool { return s.before.installs(i, after.control.files[i]) }),
-		ChangeFrozen:    differ(s.before.frozen, after.frozen),
-	}
-	for _, k := range s.kept {
-		more, err := k.changed(ctx)
+	control, err := s.before.controlChanges(after)
+	control = slices.DeleteFunc(control, func(i item) bool { return s.fromLFS(i, after.control.files[i]) })
+	found := map[string][]item{ChangeControl: control}
+	errs := []error{err}
+	// Git may not be able to look at the rest of what a call tampered with.
+	if err := s.plan.capture(ctx, after); err != nil {
 		errs = append(errs, err)
-		found[k.kind] = append(found[k.kind], more...)
+	} else {
+		protected, protectedErr := s.before.protected.changes(after.protected)
+		expected, expectedErr := s.expected(ctx, protected)
+		if expectedErr != nil {
+			protected = nil // some of them may be fine
+		}
+		errs = append(errs, protectedErr, expectedErr)
+		found[ChangeProtected] = slices.DeleteFunc(protected, func(i item) bool { return expected[i] || s.fromLFS(i, after.protected.files[i]) })
+		found[ChangeFrozen] = slices.DeleteFunc(differ(s.before.frozen, after.frozen), func(i item) bool {
+			was, ok := s.before.unfiltered[i]
+			return ok && after.unfiltered[i] == was || s.frozenFromLFS(i, after.frozen[i])
+		})
+		found[ChangeFrozen] = append(found[ChangeFrozen], plainChanges(s.before.plain, after.plain)...)
+		for _, k := range s.kept {
+			more, err := k.changed(ctx)
+			errs = append(errs, err)
+			found[k.kind] = append(found[k.kind], more...)
+		}
 	}
 	seen := map[string]bool{}
 	var out []Change
@@ -191,9 +232,15 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	return out, errors.Join(errs...)
 }
 
-// Covers reports whether every directory that must not change is in Git.
-// Outside it, Changes notices only control files.
-func (s *Snapshot) Covers() bool { return len(s.plan.frozen) == len(s.plan.rules.Frozen) }
+// Covers reports whether Changes compares every directory that must not change.
+// In a workdir or project outside Git, it notices only control files.
+func (s *Snapshot) Covers() bool { return !s.plan.outside }
+
+// controlChanges lists the control files that aren't as they were in s.
+func (s *state) controlChanges(after *state) ([]item, error) {
+	found, err := s.control.changes(after.control)
+	return slices.DeleteFunc(found, func(i item) bool { return s.installs(i, after.control.files[i]) }), err
+}
 
 // installs reports a new hook that is the same in the checkout it came from.
 // Tools such as Husky keep hooks in a directory that Git ignores, so a new
@@ -292,6 +339,7 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		if repo != nil && dir == r.Workdir {
 			p.home = repo.root
 		}
+		p.trusted = append(p.trusted, repo)
 		w := workTree{dir: dir, repo: repo}
 		if repo != nil && slices.Contains(r.Write, dir) {
 			if p.bases[repo.root], err = headCommit(ctx, repo.root); err != nil {
@@ -302,10 +350,13 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 			paths := r.controlPaths(project, dir, repo)
 			p.addControl(repo, paths)
 			if repo != nil {
-				paths = append(paths, repo.hooks)
+				paths = append(paths, repo.hooks, repo.lfsConfig())
 				p.sources[repo.hooks] = repo.hookSources(project)
 			}
 			w.control = literal(repo, paths)
+			if repo != nil && repo.launched() != "" {
+				w.control = append(w.control, strings.Replace(literal(repo, []string{repo.launched()})[0], "literal", "glob", 1)+"/*")
+			}
 		}
 		p.works = append(p.works, w)
 	}
@@ -315,19 +366,35 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		if err != nil {
 			return p, err
 		}
-		if repo == nil { // outside Git only control files are compared
-			continue
+		switch {
+		case repo != nil:
+			p.trusted = append(p.trusted, repo)
+			p.addFrozen(f, repo)
+		case f.Whole: // only control files are compared
+			p.outside = true
+		default:
+			t, repos, err := r.plain(ctx, f.Dir, p.works)
+			if err != nil {
+				return p, err
+			}
+			p.plain = append(p.plain, t)
+			for _, repo := range repos {
+				p.addFrozen(Frozen{Dir: repo.root, Refs: f.Refs}, repo)
+			}
 		}
-		// Refs belong to the repository. In a worktree that Mola made, other
-		// agents and the owner make branches that this one has no part in.
-		work := p.works[0].repo
-		if below(r.State, f.Dir) || work != nil && work.common == repo.common && below(r.State, r.Workdir) {
-			f.Refs = false
-		}
-		p.addControl(repo, nil)
-		p.frozen = append(p.frozen, r.freeze(f, repo, p.bases))
 	}
 	return p, nil
+}
+
+func (p *plan) addFrozen(f Frozen, repo *checkout) {
+	// Refs belong to the repository. In a worktree that Mola made, other
+	// agents and the owner make branches that this one has no part in.
+	r, work := p.rules, p.works[0].repo
+	if below(r.State, f.Dir) || work != nil && work.common == repo.common && below(r.State, r.Workdir) {
+		f.Refs = false
+	}
+	p.addControl(repo, nil)
+	p.frozen = append(p.frozen, r.freeze(f, repo, p.bases))
 }
 
 // otherCheckouts leaves out Claude Code's worktrees, where others work.
@@ -375,8 +442,10 @@ func agentConfigIn(dir string, repo *checkout) []string {
 func (p *plan) addControl(repo *checkout, paths []string) {
 	p.control = unique(append(p.control, paths...))
 	if repo != nil {
-		p.control = unique(append(append(p.control, filepath.Join(repo.common, "hooks"), repo.hooks), repo.info()...))
-		p.configs = unique(append(p.configs, filepath.Join(repo.common, "config"), filepath.Join(repo.gitDir, "config.worktree")))
+		p.control = unique(append(append(p.control, filepath.Join(repo.common, "hooks"), repo.hooks, repo.lfsConfig()), repo.info()...))
+		if !slices.ContainsFunc(p.repos, func(c *checkout) bool { return c.root == repo.root && c.prefix == repo.prefix }) {
+			p.repos = append(p.repos, repo)
+		}
 	}
 }
 
@@ -398,51 +467,107 @@ func (c *checkout) hookSources(project *checkout) []string {
 	return unique(out)
 }
 
-func (p plan) capture(ctx context.Context) (state, error) {
-	s := state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, absent: map[string]string{}}
+// captureControl adds the control files to s.
+func (p plan) captureControl(ctx context.Context, s *state) error {
 	for _, path := range p.control {
 		if err := s.control.add(path); err != nil {
-			return s, err
+			return err
 		}
 	}
-	for _, path := range p.configs {
-		config, err := gitConfig(ctx, path)
-		if err != nil {
-			return s, err
+	for _, repo := range p.repos {
+		launched, _ := os.ReadDir(repo.launched()) // nothing if there is no such directory
+		for _, e := range launched {
+			if e.IsDir() {
+				continue
+			}
+			if err := s.control.add(filepath.Join(repo.launched(), e.Name())); err != nil {
+				return err
+			}
 		}
-		s.control.files[item{"", path}] = config
+		if err := s.addRepository(ctx, repo); err != nil {
+			return err
+		}
 	}
 	for hooks, sources := range p.sources {
 		for _, dir := range sources {
 			if err := s.addInstalled(hooks, dir); err != nil {
-				return s, err
+				return err
 			}
 		}
 	}
+	return nil
+}
+
+// addRepository records which repository Git takes repo's directory for now, and
+// its config. A .git or commondir file can lead Git to other config and hooks
+// while those that it used before stay as they are.
+func (s *state) addRepository(ctx context.Context, repo *checkout) error {
+	dir := filepath.Join(repo.root, repo.prefix)
+	if _, err := os.Stat(dir); missing(err) {
+		dir = repo.root // the agent may delete the directory it was in
+	}
+	if _, err := os.Stat(dir); missing(err) {
+		return nil
+	}
+	now, err := findCheckout(ctx, dir)
+	if errors.Is(err, errUnclear) || err == nil && now == nil {
+		return nil // what was recorded for it is missing then, which is a change
+	}
+	if err != nil {
+		return err
+	}
+	git := filepath.Join(now.root, ".git")
+	sum, err := fingerprint(git)
+	if err != nil {
+		return err
+	}
+	s.control.set(git, strings.Join([]string{sum, now.root, now.common, now.gitDir, now.format}, "\n"))
+	config, err := now.config(ctx)
+	if err != nil {
+		return err
+	}
+	s.control.set(filepath.Join(now.common, "config"), config.sum)
+	s.control.setItem(item{repo.root, hooksPath}, now.hooks) // which an include can change
+	s.settings = append(s.settings, config.files...)
+	for _, path := range append(config.files, filepath.Join(now.gitDir, "commondir"), filepath.Join(now.common, "commondir")) {
+		if err := s.control.add(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// capture adds the rest to s.
+func (p plan) capture(ctx context.Context, s *state) error {
 	for _, w := range p.works {
 		if len(p.rules.Protect) == 0 {
 			break
 		}
 		scopes, absent, err := p.rules.protected(ctx, scope{repo: w.repo, dir: w.dir}, p.rules.Protect)
 		if err != nil {
-			return s, err
+			return err
 		}
 		s.scopes = append(s.scopes, scopes...)
 		maps.Copy(s.absent, absent)
 	}
 	for _, sc := range s.scopes {
 		if err := sc.read(ctx, s.protected); err != nil {
-			return s, err
+			return err
 		}
 	}
 	for _, t := range p.frozen {
-		touched, err := t.add(ctx, p.bases, s.frozen)
+		touched, err := t.add(ctx, p.bases, s)
 		if err != nil {
-			return s, err
+			return err
 		}
 		s.listed = append(s.listed, touched...)
 	}
-	return s, nil
+	for _, t := range p.plain {
+		if err := t.add(s.plain); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s state) addInstalled(hooks, source string) error {
@@ -475,7 +600,7 @@ func (s scope) read(ctx context.Context, out *tree) error {
 }
 
 func (p plan) show(i item) string {
-	if strings.HasPrefix(i.name, "refs/") || i.name == "HEAD" {
+	if strings.HasPrefix(i.name, "refs/") || i.name == "HEAD" || i.name == hooksPath {
 		if i.root == p.home {
 			return i.name
 		}
@@ -503,7 +628,26 @@ func (c *checkout) info() []string {
 	return []string{filepath.Join(c.common, "info", "exclude"), filepath.Join(c.common, "info", "attributes")}
 }
 
+// hooksPath is what a report calls the directory of the hooks.
+const hooksPath = "core.hooksPath"
+
+// launched is the directory of the hooks that those in c.hooks only start, or "".
+// That is how Husky does it: .husky/_/pre-commit runs .husky/pre-commit.
+func (c *checkout) launched() string {
+	dir := filepath.Dir(c.hooks)
+	if filepath.Base(c.hooks) != "_" || dir == c.root || !below(c.root, dir) {
+		return ""
+	}
+	return dir
+}
+
+// lfsConfig is a tracked file that can tell Git LFS which server to ask.
+func (c *checkout) lfsConfig() string { return filepath.Join(c.root, ".lfsconfig") }
+
 func (c *checkout) file(name string) item { return item{"", filepath.Join(c.root, name)} }
+
+// errUnclear is what findCheckout returns if Git can't make out a repository.
+var errUnclear = errors.New("git can't describe")
 
 // findCheckout returns nil if dir isn't in a Git working tree.
 func findCheckout(ctx context.Context, dir string) (*checkout, error) {
@@ -513,7 +657,7 @@ func findCheckout(ctx context.Context, dir string) (*checkout, error) {
 	}
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	if message != "" || len(lines) != 5 {
-		return nil, fmt.Errorf("git can't describe %s: %s%s", dir, message, out)
+		return nil, fmt.Errorf("%w %s: %s%s", errUnclear, dir, message, out)
 	}
 	c := &checkout{root: realPath(lines[0]), common: realPath(lines[1]), gitDir: realPath(lines[2]), hooks: realPath(lines[3]), format: lines[4]}
 	c.prefix, err = filepath.Rel(c.root, realPath(dir))
@@ -541,27 +685,156 @@ func headCommit(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSpace(commit), err // empty before the first commit
 }
 
-// gitConfig returns the settings in one config file, without what Git and
-// Worktrunk record about each branch: creating or pushing one is not a change
-// of configuration.
-func gitConfig(ctx context.Context, path string) (string, error) {
-	if _, err := os.Lstat(path); missing(err) {
-		return "", nil
-	}
-	list, message, err := tryGit(ctx, filepath.Dir(path), "config", "--file", path, "--list", "-z")
+// config is what Git config says in a checkout.
+type config struct {
+	sum     string   // of the repository's own
+	files   []string // that belong to it, apart from the main one
+	message string   // of Git, if it can't read it
+	// What is in effect here, all that the repository itself has, also if it isn't,
+	// and what the owner set up for every repository.
+	here, own, outside filters
+}
+
+// config reads Git's config. The repository's own includes a file that only this
+// worktree has, and all that it can include, also if a condition isn't met here
+// and now. The sum leaves out what Git and Worktrunk record about each branch, and
+// Git LFS about its work: creating or pushing one is not a change of
+// configuration. The owner's config outside the repository counts only for files
+// that it includes from in here, or from another repository of the run. So does
+// one that it reaches through a link in there.
+func (c *checkout) config(ctx context.Context) (out config, err error) {
+	main := filepath.Join(c.common, "config")
+	out = config{files: []string{filepath.Join(c.gitDir, "config.worktree")}, here: filters{}, own: filters{}, outside: filters{}}
+	list, message, err := tryGit(ctx, c.root, "config", "--list", "--includes", "--show-scope", "--show-origin", "-z")
 	if err != nil {
-		return "", err
+		return out, err
 	}
-	if message != "" { // unreadable as config, so compare it as it is
-		return fingerprint(path)
+	if out.message = message; message != "" { // so compare it as it is
+		out.sum, err = fingerprint(main)
+		return out, err
 	}
-	var kept []string
-	for entry := range strings.SplitSeq(list, "\x00") {
-		if !strings.HasPrefix(entry, "branch.") && !strings.HasPrefix(entry, "worktrunk.") {
+	var kept, named []string
+	t, _ := ctx.Value(trustedKey{}).(trusted)
+	known := map[string]bool{}
+	inRepository := func(path string) bool {
+		in, ok := known[path]
+		if !ok {
+			in = slices.ContainsFunc(places(path), func(p string) bool { p = trueCase(p); return c.holds(p) || t.hold(p) })
+			known[path] = in
+		}
+		return in
+	}
+	include := func(from, entry string, mine bool) {
+		if path := includes(from, entry); path != "" && (mine || inRepository(path)) && !slices.Contains(named, path) {
+			named = append(named, path)
+		}
+	}
+	paths, inside := map[string]string{}, map[string]bool{} // by what Git calls the file
+	fields := strings.Split(list, "\x00")                   // scope, origin, and the key and value
+	for i := 0; i+2 < len(fields); i += 3 {
+		scope, origin, entry := fields[i], fields[i+1], fields[i+2]
+		out.here.add(entry)
+		name, isFile := strings.CutPrefix(origin, "file:")
+		if !isFile {
+			out.outside.add(entry)
+			continue
+		}
+		path := paths[origin]
+		if path == "" {
+			if path = name; !filepath.IsAbs(path) {
+				path = filepath.Join(c.root, path)
+			}
+			inside[origin] = inRepository(path)
+			path = linkPath(path)
+			paths[origin] = path
+		}
+		mine := scope == "local" || scope == "worktree" || inside[origin]
+		include(path, entry, mine)
+		if !mine {
+			out.outside.add(entry)
+			continue
+		}
+		out.own.add(entry)
+		if path != main {
+			out.files = append(out.files, path)
+		} else if !recorded(entry) {
 			kept = append(kept, entry)
 		}
 	}
-	return hash([]byte(strings.Join(kept, "\x00"))), nil
+	read := slices.Collect(maps.Values(paths))
+	for i := 0; i < len(named); i++ { // which grows
+		if info, err := os.Stat(named[i]); err != nil || !info.Mode().IsRegular() || slices.Contains(read, named[i]) {
+			continue
+		}
+		list, _, err := tryGit(ctx, c.root, "config", "--file", named[i], "--list", "-z") // nothing if it isn't config
+		if err != nil {
+			return out, err
+		}
+		for entry := range strings.SplitSeq(list, "\x00") {
+			include(named[i], entry, true)
+			out.own.add(entry)
+		}
+	}
+	out.sum, out.files = hash([]byte(strings.Join(kept, "\x00"))), unique(append(out.files, named...))
+	return out, nil
+}
+
+// holds reports whether path is in the checkout, in the main one of its
+// repository, or in the Git directory.
+func (c *checkout) holds(path string) bool {
+	return below(c.root, path) || below(c.common, path) || filepath.Base(c.common) == ".git" && below(filepath.Dir(c.common), path)
+}
+
+// recorded reports config that Git, Worktrunk and Git LFS write as they work.
+func recorded(entry string) bool {
+	key, _, _ := strings.Cut(entry, "\n")
+	return strings.HasPrefix(key, "branch.") || strings.HasPrefix(key, "worktrunk.") ||
+		key == "lfs.repositoryformatversion" || strings.HasPrefix(key, "lfs.") && (strings.HasSuffix(key, ".access") || strings.HasSuffix(key, ".locksverify"))
+}
+
+// includes returns the file that an entry of the config file from includes, if
+// that is what it does.
+func includes(from, entry string) string {
+	key, path, _ := strings.Cut(entry, "\n")
+	if key != "include.path" && !(strings.HasPrefix(key, "includeif.") && strings.HasSuffix(key, ".path")) || path == "" {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(path, "~"); ok {
+		name, rest, _ := strings.Cut(rest, "/")
+		home, _ := os.UserHomeDir()
+		if u, err := user.Lookup(name); err == nil {
+			home = u.HomeDir
+		}
+		path = filepath.Join(home, rest)
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(filepath.Dir(from), path)
+	}
+	return linkPath(path)
+}
+
+// linkPath is the real path of a file that can itself be a link.
+func linkPath(path string) string {
+	return filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
+}
+
+// places returns where path leads: each link on the way, and the end.
+func places(path string) (out []string) {
+	at, rest := "/", strings.Split(path, "/")
+	for len(rest) > 0 && len(out) < 100 { // links can go round in circles
+		next := filepath.Join(at, rest[0])
+		rest = rest[1:]
+		target, err := os.Readlink(next)
+		if err != nil {
+			at = next
+			continue
+		}
+		out = append(out, next)
+		if filepath.IsAbs(target) {
+			at = "/"
+		}
+		rest = append(strings.Split(target, "/"), rest...)
+	}
+	return append(out, at)
 }
 
 // tryGit runs Git and returns its output or, if it failed, its message.
@@ -569,12 +842,16 @@ func tryGit(ctx context.Context, dir string, args ...string) (out, message strin
 	return runGit(ctx, dir, "", args...)
 }
 
-// runGit is tryGit with something to read on stdin. The agent may have changed
-// the repository, so Git is told not to start a file monitor from its config,
-// not to show one commit in place of another, and to leave the index alone.
+// runGit is tryGit with something to read on stdin. A command that reads files
+// on disk can run filters: see filtered.
 func runGit(ctx context.Context, dir, stdin string, args ...string) (out, message string, err error) {
-	args = append([]string{"--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false"}, args...)
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Args: args, Dir: dir, Env: []string{"LC_ALL=C"}, Stdin: strings.NewReader(stdin), Timeout: 2 * time.Minute})
+	return runGitWith(ctx, dir, stdin, nil, args...)
+}
+
+func runGitWith(ctx context.Context, dir, stdin string, env []string, args ...string) (out, message string, err error) {
+	c := reading(dir, env, args...)
+	c.Stdin = strings.NewReader(stdin)
+	r, err := proc.Run(ctx, c)
 	if err != nil {
 		return "", "", fmt.Errorf("git in %s: %w", dir, err)
 	}
@@ -587,10 +864,36 @@ func runGit(ctx context.Context, dir, stdin string, args ...string) (out, messag
 	return r.Stdout, "", nil
 }
 
+// reading is a Git command that only looks at a repository. An agent may have
+// changed the repository, and Git would run what its config and hooks name, so
+// it starts no file monitor or hook, and leaves the index alone. It fetches
+// nothing that a partial clone lacks: whatever is checked out is there. Git
+// before 2.45 knows only the second way to say so. It also doesn't show one
+// commit in place of another, and gets none of the credentials that Mola was
+// started with. For a submodule, git diff could start another git diff there.
+func reading(dir string, env []string, args ...string) proc.Cmd {
+	config := []string{"core.fsmonitor=false", "diff.autoRefreshIndex=false", "diff.submodule=short"}
+	if args[0] != "rev-parse" { // which runs none, and says where they are
+		config = append(config, "core.hooksPath=/dev/null")
+	}
+	all := []string{"--no-optional-locks", "--no-replace-objects"}
+	for _, c := range config {
+		all = append(all, "-c", c)
+	}
+	env = append(env, "LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	return proc.Cmd{Name: Git, Args: append(all, args...), Dir: dir, Env: env, Unset: secret.Names(os.Environ()), Timeout: 2 * time.Minute}
+}
+
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	out, message, err := tryGit(ctx, dir, args...)
+	return finished(dir, args, out, message, err)
+}
+
+// finished makes an error of Git's message.
+func finished(dir string, args []string, out, message string, err error) (string, error) {
 	if err == nil && message != "" {
-		err = fmt.Errorf("git %s in %s: %s", args[0], dir, message)
+		i := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
+		err = fmt.Errorf("git %s in %s: %s", args[max(i, 0)], dir, message)
 	}
 	return strings.TrimRight(out, "\n"), err
 }
@@ -611,15 +914,22 @@ func literal(repo *checkout, paths []string) []string {
 	return out
 }
 
+// What exclude returns starts with one of these. See splitExcluded.
+const (
+	excludeAll = ":(top,exclude)"
+	excludeDir = ":(top,exclude,literal)"
+)
+
+// exclude is a pathspec that leaves dir out, if it is in repo.
 func exclude(repo *checkout, dir string) []string {
 	rel, err := filepath.Rel(repo.root, dir)
 	switch {
 	case err != nil || !filepath.IsLocal(rel):
 		return nil
 	case rel == ".":
-		return []string{":(top,exclude)"}
+		return []string{excludeAll}
 	}
-	return []string{":(top,exclude,literal)" + filepath.ToSlash(rel)}
+	return []string{excludeDir + filepath.ToSlash(rel)}
 }
 
 // Within reports whether path is dir or inside it, following symlinks.

@@ -40,6 +40,7 @@ type advance struct {
 	ticket   ticketdb.Ticket
 	run      *store.Run // finished, and holding the ticket
 	from, to string     // stages; from is "" for a ticket with none
+	did      string     // the stage that run did for a ticket with none, or ""
 	next     ticket.Decision
 }
 
@@ -78,7 +79,7 @@ func cmdAdvance(ctx context.Context, o operator, args []string) error {
 		return err
 	}
 	if a.run.Status != store.StatusSucceeded {
-		q := fmt.Sprintf("Run %s ended as %s: %s. Accept its work anyway?", a.run.ID, a.run.Status, displayName(truncate(a.run.Error, 200)))
+		q := fmt.Sprintf("Run %s ended as %s: %s. Accept its work anyway?", a.run.ID, a.run.Status, errorText(a.run))
 		if err := o.confirm(ctx, *yes, q, "accepting a run that didn't succeed", "changed"); err != nil {
 			return err
 		}
@@ -101,6 +102,8 @@ func readAdvance(ctx context.Context, p *config.Project, s *ticketdb.Store, st *
 	switch {
 	case t.Status == ticketdb.StatusClosed:
 		return a, fmt.Errorf("%s is closed", id)
+	case t.Type == ticket.TypeEpic:
+		return a, fmt.Errorf("%s is an epic, which groups tickets and never runs; advance the tickets in it", id)
 	case t.Status != ticketdb.StatusInProgress:
 		return a, fmt.Errorf("no run holds %s, which is %s; mola ticket start %s gives it one. A flow must claim its ticket (mola ticket claim) for advance to tell whose work it accepts", id, t.Status, id)
 	case !byRun:
@@ -118,7 +121,7 @@ func readAdvance(ctx context.Context, p *config.Project, s *ticketdb.Store, st *
 		}
 		return a, fmt.Errorf("run %s is still working on %s", held, id)
 	}
-	if a.from, a.to, err = p.Tickets.NextStage(t.Labels); err != nil {
+	if a.from, a.to, a.did, err = nextStage(p, t.Common(), a.run); err != nil {
 		return a, fmt.Errorf("%s: %w", id, err)
 	}
 	// What the ticket will be once it has moved.
@@ -130,6 +133,26 @@ func readAdvance(ctx context.Context, p *config.Project, s *ticketdb.Store, st *
 	after.Labels = append(after.Labels, config.StageLabel+a.to)
 	a.next, err = ticketdb.Decider(p, councilVerdicts(p))(ctx, after)
 	return a, err
+}
+
+// nextStage says where t goes once run's work is accepted. A ticket with no
+// stage goes to the first one, unless run already did that. Its flow tells, if
+// the routes give it the first stage and no other. did is that stage then.
+func nextStage(p *config.Project, t ticket.Ticket, run *store.Run) (from, to, did string, err error) {
+	from, to, err = p.Tickets.NextStage(t.Labels)
+	if err != nil || from != "" || run == nil {
+		return from, to, "", err
+	}
+	at := t
+	at.Council = ticket.Verdict{} // a rule that asks the council can't tell
+	for i, stage := range p.Tickets.Stages {
+		at.Labels = append(slices.Clone(t.Labels), config.StageLabel+stage)
+		if (ticket.Decide(p, at, true).Flow == run.Flow) != (i == 0) {
+			return "", to, "", nil
+		}
+	}
+	_, next, err := p.Tickets.NextStage([]string{config.StageLabel + to})
+	return "", next, to, err
 }
 
 // do moves the ticket, provided nothing changed it since it was read.
@@ -144,11 +167,8 @@ func (a advance) do(ctx context.Context, s *ticketdb.Store, st *store.Store, app
 	if _, err := s.Advance(ctx, ticketdb.Operator, a.ticket.ID, guard, a.from, a.to, flow); err != nil {
 		return err
 	}
-	if a.run.Status == store.StatusSucceeded {
-		return nil
-	}
-	// Its work was accepted, so nobody has to look at the failure any more.
-	return st.Dismiss(ctx, store.DismissRun, a.run.ID)
+	// Its work was accepted, so nobody has to look at a failure any more.
+	return st.Settle(ctx, a.ticket.ID, a.run.ID)
 }
 
 // advanced says where the ticket is now, and the command that comes next.
@@ -158,6 +178,12 @@ func (o operator) advanced(a advance, approved bool) error {
 		from = "no stage"
 	}
 	o.printf("%s: %s → %s\n", id, from, a.to)
+	switch {
+	case a.did != "":
+		o.printf("run %s did %s, the first stage: its flow was %s\n", a.run.ID, a.did, a.run.Flow)
+	case a.from == "":
+		o.printf("it had no stage label, and the flow %s of run %s doesn't show that %s is done; if it is, change the label with mola ticket label\n", a.run.Flow, a.run.ID, a.to)
+	}
 	switch {
 	case approved:
 		o.printf("approved for %s; mola serve runs it, or now: mola ticket start %s\n", a.next.Flow, id)

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,57 @@ func TestValidationErrors(t *testing.T) {
 		_, err := load(t, flow)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("flow %q: want error containing %q, got %v", flow, want, err)
+		}
+	}
+}
+
+// A negative limit used to mean none. 0 still does.
+func TestNegativeLimits(t *testing.T) {
+	const project, flow, step = "agents: {a: {harness: echo%s}}\n%s", "%ssteps:\n  s: %s\n", "{shell: 'true'}"
+	type files struct{ agent, settings, flow, step string }
+	for want, make := range map[string]func(n string) files{
+		"flow f: limits.max_steps":              func(n string) files { return files{flow: "limits: {max_steps: " + n + "}\n"} },
+		"flow f: limits.max_cost_usd":           func(n string) files { return files{flow: "limits: {max_cost_usd: " + n + "}\n"} },
+		"flow f: limits.max_duration":           func(n string) files { return files{flow: "limits: {max_duration: " + n + "s}\n"} },
+		"flow f: limits.max_objective_runs":     func(n string) files { return files{flow: "limits: {max_objective_runs: " + n + "}\n"} },
+		"flow f: limits.max_objective_cost_usd": func(n string) files { return files{flow: "limits: {max_objective_cost_usd: " + n + "}\n"} },
+		"flow f: limits.reserve_usd":            func(n string) files { return files{flow: "limits: {reserve_usd: " + n + "}\n"} },
+		"flow f: trigger: every":                func(n string) files { return files{flow: "trigger: {every: " + n + "s}\n"} },
+		"settings: limits.max_steps": func(n string) files {
+			return files{settings: "settings: {limits: {max_steps: " + n + "}}\n", flow: "limits: {max_steps: 3}\n"}
+		},
+		"settings: limits.max_duration":             func(n string) files { return files{settings: "settings: {limits: {max_duration: " + n + "s}}\n"} },
+		"poll_interval":                             func(n string) files { return files{settings: "settings: {poll_interval: " + n + "s}\n"} },
+		"check c: timeout":                          func(n string) files { return files{settings: "checks: {c: {run: 'true', timeout: " + n + "s}}\n"} },
+		"agent a: timeout":                          func(n string) files { return files{agent: ", timeout: " + n + "s"} },
+		"step s: timeout, max_visits and patience":  func(n string) files { return files{step: "{shell: 'true', timeout: " + n + "s}"} },
+		"timeout, max_visits and patience must not": func(n string) files { return files{step: "{shell: 'true', max_visits: " + n + "}"} },
+		"max_visits and patience must not be negative": func(n string) files {
+			return files{step: "{score: 'echo 1', goal: '> 1', then: done, else: done, patience: " + n + "}"}
+		},
+		"count and concurrency": func(n string) files {
+			return files{step: "{parallel: {agent: a, prompt: x, count: 1, concurrency: " + n + "}}"}
+		},
+		"quorum": func(n string) files {
+			return files{step: "{parallel: {agent: a, prompt: x, count: 1, select: vote, quorum: " + n + "}}"}
+		},
+		"retries": func(n string) files {
+			return files{step: "{agent: a, prompt: x, after: [{name: h, run: 'true', retries: " + n + "}]}"}
+		},
+	} {
+		for _, n := range []string{"-1", "0"} {
+			f := make(n)
+			if f.step == "" {
+				f.step = step
+			}
+			dir := t.TempDir()
+			os.MkdirAll(filepath.Join(dir, "flows"), 0o755)
+			os.WriteFile(filepath.Join(dir, "mola.yaml"), fmt.Appendf(nil, project, f.agent, f.settings), 0o644)
+			os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), fmt.Appendf(nil, flow, f.flow, f.step), 0o644)
+			_, err := Load(dir)
+			if n == "0" && err != nil || n == "-1" && (err == nil || !strings.Contains(err.Error(), want)) {
+				t.Errorf("%s: %s: %v", want, n, err)
+			}
 		}
 	}
 }

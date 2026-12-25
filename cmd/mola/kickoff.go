@@ -42,6 +42,10 @@ func (o operator) work(ctx context.Context) (map[string]routeRow, error) {
 		if err := addLost(ctx, st, rows); err != nil {
 			return nil, err
 		}
+		addRefused(ctx, o.p, st, rows)
+		if err := new(site).addEnds(ctx, st, rows); err != nil {
+			return nil, err
+		}
 	}
 	return byTicket(rows), nil
 }
@@ -173,19 +177,24 @@ func (o operator) held(r routeRow, blocked string) string {
 	case workRunning:
 		return "run " + r.run.ID + " is working on it; mola status -watch follows it"
 	case workReview:
-		return fmt.Sprintf("run %s finished; check it with mola show %s, then %s", r.run.ID, r.run.ID, o.accept(r))
+		return fmt.Sprintf("%s; check it with mola show %s, then %s", r.finished(), r.run.ID, o.accept(r))
 	case workFailed:
 		how := fmt.Sprintf("mola ticket note %s \"what to do better\" lets it start again", id)
-		if r.t.Status == ticketdb.StatusInProgress {
+		switch {
+		case r.refused != "":
+			how = o.spent(r)
+		case r.t.Status == ticketdb.StatusInProgress:
 			how = fmt.Sprintf("mola ticket release %s lets it start again", id)
 		}
-		return fmt.Sprintf("run %s: %s, see mola show %s; %s", r.run.Status, displayName(truncate(r.run.Error, 100)), r.run.ID, how)
+		return fmt.Sprintf("run %s: %s, see mola show %s; %s", r.run.Status, errorText(r.run), r.run.ID, how)
 	case workInProgress:
 		return "assigned to " + displayName(r.t.Assignee) + "; mola ticket release " + id + " takes it back"
 	case workQueued:
 		if r.Delivery.State != "queued" {
 			return displayName(r.why())
 		}
+	case workSpent:
+		return o.spent(r)
 	case workUnrouted:
 		return "no route in mola.yaml matches it; mola route " + id + " shows why"
 	case workTriaging:
@@ -204,28 +213,38 @@ func (o operator) held(r routeRow, blocked string) string {
 	return ""
 }
 
+// errorText is why a run ended badly, short enough for one line of a report. The
+// file or reason that matters often comes last, after what Mola says about it.
+func errorText(r *store.Run) string { return displayName(truncate(oneLine(r.Error), 300)) }
+
+// spent says that r's flow won't run it again, and the ways on.
+func (o operator) spent(r routeRow) string {
+	return displayName(r.refused) + ", or close it: mola ticket close " + r.Ticket
+}
+
 // accept is the command that accepts the work of r's run.
 func (o operator) accept(r routeRow) string {
 	done := "mola ticket close " + r.Ticket
-	if o.advances(r.t) {
+	if o.advances(r) {
 		return "mola advance " + r.Ticket + " (or " + done + ")"
 	}
 	return done
 }
 
-// advances reports whether a run holds t and there is a stage after its own.
-func (o operator) advances(t ticket.Ticket) bool {
-	if len(o.p.Tickets.Stages) == 0 || t.Status != ticketdb.StatusInProgress {
+// advances reports whether a run holds r's ticket and there is a stage after
+// its own.
+func (o operator) advances(r routeRow) bool {
+	if len(o.p.Tickets.Stages) == 0 || r.t.Status != ticketdb.StatusInProgress {
 		return false
 	}
-	_, _, err := o.p.Tickets.NextStage(t.Labels)
+	_, _, _, err := nextStage(o.p, r.t, r.run)
 	return err == nil
 }
 
 // takeBack says what to do with a ticket whose run was given up.
 func (o operator) takeBack(r routeRow) string {
 	again := "mola ticket release " + r.Ticket + " lets it start again"
-	if o.advances(r.t) {
+	if o.advances(r) {
 		again += ", or mola advance " + r.Ticket + " accepts what the run did"
 	}
 	return again
@@ -242,6 +261,9 @@ type refusal struct {
 // later too and starts nothing for them. It asks nothing, and doesn't wait for
 // the workers.
 func (o operator) begin(ctx context.Context, now, later []routeRow) (jobs []*job, refused []refusal, err error) {
+	if err := fresh(o.p, o.from(), flowsOf(slices.Concat(now, later))...); err != nil {
+		return nil, nil, err
+	}
 	src, err := ticketdb.SourceFor(o.p)
 	if err != nil {
 		return nil, nil, err

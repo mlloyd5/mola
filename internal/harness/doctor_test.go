@@ -46,7 +46,7 @@ args=$*
 echo x >>"$CALLS"
 case "$args" in
 *--max-turns*) echo '{"subtype":"error_max_turns","is_error":true,"errors":["Reached maximum number of turns (1)"],"num_turns":2,"total_cost_usd":0.01}'; exit 1;;
-*--json-schema*) echo '{"subtype":"success","result":"","structured_output":{"answer":4},"total_cost_usd":0.01}';;
+*--json-schema*) echo '{"subtype":"success","result":"","structured_output":{"word":"marmalade"},"total_cost_usd":0.01}';;
 *) echo '{"subtype":"success","result":"It did not work.","total_cost_usd":0.01}';;
 esac`
 
@@ -78,12 +78,26 @@ func TestProbes(t *testing.T) {
 		t.Fatalf("%+v %v", got, err)
 	}
 
-	fakeCodex(t, `{"answer":4}`, codexStart+codexDone, "")
+	fakeCodex(t, `{"word":"marmalade"}`, codexStart+codexDone, "")
 	got, err = RunProbes(t.Context(), Codex{}, Request{})
 	if err != nil || results(got) != "denied write=passed one-turn limit=skipped schema answer=passed" {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if n, capped := LiveChecks(Codex{}); n != 2 || capped {
 		t.Fatal(n, capped)
+	}
+	if want := "no refusal was seen, so the agent may not have tried"; got[0].Detail != want {
+		t.Error(got[0].Detail)
+	}
+	fakeCodex(t, `{"word":"note"}`, codexStart+`{"type":"item.completed","item":{"type":"command_execution","command":"touch probe.txt","status":"declined"}}`+"\n"+codexDone, "")
+	got, err = RunProbes(t.Context(), Codex{}, Request{})
+	if err != nil || results(got) != "denied write=passed one-turn limit=skipped schema answer=failed" || got[0].Detail != "a refusal was seen" || !strings.Contains(got[2].Detail, "didn't read the file") {
+		t.Fatalf("%+v %v", got, err)
+	}
+	// One that refuses every tool reads nothing either.
+	fakeAgy(t, `{"status":"SUCCESS","denied_actions":[{"action":"read_file"}],"response":"","structured_output":{"word":""}}`, "")
+	got, err = RunProbes(t.Context(), Antigravity{}, Request{})
+	if err != nil || results(got) != "denied write=passed one-turn limit=skipped schema answer=failed" || !strings.Contains(got[2].Detail, "agy refused a tool") {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

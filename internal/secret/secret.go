@@ -40,6 +40,17 @@ var (
 	secretName  = regexp.MustCompile(`(?i)SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|PRIVATE|API_?KEY|ACCESS_?KEY|_KEY$|_PAT$`)
 )
 
+// Names lists the variables in env that hold a credential, going by their names.
+func Names(env []string) []string {
+	var out []string
+	for _, entry := range env {
+		if name, _, _ := strings.Cut(entry, "="); secretName.MatchString(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // New builds a scanner from KEY=value entries. Text listed in allow is known to
 // be harmless, such as a fixture key, and is never reported.
 func New(env, allow []string) *Scanner {
@@ -140,10 +151,14 @@ type rule struct {
 	re    *regexp.Regexp
 }
 
+// colored is a terminal's color code, as it is or as JSON and scripts write it.
+const colored = `(?:\x1b|\\u001[bB]|\\x1[bB]|\\033|\\e)\[[0-9;:?]*[A-Za-z]`
+
 // token anchors a format at a word boundary, including after an escaped
-// newline inside JSON, where the "n" would otherwise hide the boundary.
+// newline inside JSON or a color code, whose last letter would otherwise hide
+// the boundary.
 func token(kind, pattern string, hints ...string) rule {
-	return rule{kind, hints, regexp.MustCompile(`(?:\b|\\[nrt])(` + pattern + `)`)}
+	return rule{kind, hints, regexp.MustCompile(`(?:\b|\\[nrt]|` + colored + `)(` + pattern + `)`)}
 }
 
 const (

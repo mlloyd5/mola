@@ -252,6 +252,12 @@ func (p *Project) Changed(fl *Flow) []string {
 	if !slices.ContainsFunc(p.HookPlans(fl), func(h HookPlan) bool { return len(h.Hooks) > 0 }) {
 		return nil
 	}
+	return p.Stale(fl)
+}
+
+// Stale is Changed for any flow: what p says about fl, such as its limits, may
+// not be what a Mola started now would do.
+func (p *Project) Stale(fl *Flow) []string {
 	files := []string{filepath.Join(p.Dir, "mola.yaml"), fl.Path}
 	for _, path := range p.scripts {
 		files = append(files, filepath.Join(p.Dir, path))
@@ -450,11 +456,18 @@ func (p *Project) HookWarnings() []string {
 				out = append(out, fmt.Sprintf("%s: %s finds its own directory, which is in the project, not where an agent in a worktree or another workdir works; use the current directory or $MOLA_WORKDIR", r.where, path))
 			}
 		}
-		if name := p.unknownScript(r.run); name != "" {
-			out = append(out, fmt.Sprintf("%s: can't tell which script %s is, so a change to it during a run won't be noticed; use no variable but $MOLA_PROJECT in its path, and no pattern", r.where, name))
+		for _, what := range p.unsureScripts(r.run) {
+			out = append(out, fmt.Sprintf("%s: can't tell %s, so a change to it during a run won't be noticed; see \"If the files change\" in docs/hooks.md", r.where, what))
 		}
-		for _, name := range p.agentScripts(r.run) {
-			out = append(out, fmt.Sprintf("%s runs %s from the agent's workdir, where the agent can change it; start the command with ./%s, or write \"$MOLA_PROJECT/%s\"", r.where, name, name, name))
+		for _, w := range p.agentScripts(r.run) {
+			verb, advice := "runs", fmt.Sprintf(`start the command with ./%s, or write "$MOLA_PROJECT/%[1]s"`, w.text)
+			if w.place {
+				verb = "may run"
+			}
+			if isDir(filepath.Join(p.Dir, w.text)) {
+				advice = `name a script or .go files in "$MOLA_PROJECT" instead`
+			}
+			out = append(out, fmt.Sprintf("%s %s %s from the agent's workdir, where the agent can change it; %s", r.where, verb, w.text, advice))
 		}
 	}
 	return out
@@ -462,18 +475,23 @@ func (p *Project) HookWarnings() []string {
 
 // agentScripts finds words of a command that name a script of the project by a
 // path relative to the workdir. It is a guess, good enough for a warning.
-func (p *Project) agentScripts(run string) []string {
-	words := shellWords(run, true)
+func (p *Project) agentScripts(run string) []word {
+	words := p.follow(run)
 	if path, _, _ := hookScript(run); path != "" {
 		words = words[1:] // Mola runs the project's copy
 	}
-	var out []string
+	var out []word
 	for _, w := range words {
-		if !filepath.IsLocal(w.text) || assignment.MatchString(w.text) {
+		if !relative(w.text) {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(p.Dir, w.text)); err == nil && info.Mode().IsRegular() && (w.runs || executable(info)) {
-			out = append(out, filepath.Clean(w.text))
+		info, err := os.Stat(filepath.Join(p.Dir, w.text))
+		if err != nil || !((w.runs || w.place) && (info.Mode().IsRegular() || info.IsDir()) || executable(info)) {
+			continue
+		}
+		w = word{text: filepath.Clean(w.text), place: w.place}
+		if !slices.Contains(out, w) {
+			out = append(out, w)
 		}
 	}
 	return out

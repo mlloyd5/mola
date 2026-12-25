@@ -149,7 +149,7 @@ steps:
 	if r != nil || err == nil || !strings.Contains(err.Error(), "entire payload") || strings.Contains(err.Error(), "fictional-canary") {
 		t.Fatal("whole credential was not safely rejected", err)
 	}
-	runs, err := e.Store.ListRuns(t.Context(), fl.Name, 1)
+	runs, err := e.Store.ListRuns(t.Context(), fl.Name, "", 1)
 	must(t, err)
 	if len(runs) != 0 {
 		t.Fatal("started a run with no usable payload")

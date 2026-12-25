@@ -37,7 +37,7 @@ type handoff struct {
 }
 
 func writeHandoff(ctx context.Context, e *engine.Engine, id string, w io.Writer) error {
-	run, err := e.Store.LookupRun(ctx, id)
+	run, err := lookupRun(ctx, e.Store, id)
 	if err != nil {
 		return err
 	}

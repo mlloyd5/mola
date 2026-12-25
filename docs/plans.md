@@ -75,7 +75,7 @@ The text outside the tasks, all but the open questions, goes into an epic: a tic
 
 A plan can be written by a model, so `check` also refuses likely secrets, characters you couldn't see (terminal escapes, text direction marks, zero-width spaces) and the approval label. A file has at most 128 KB and 100 tasks, and a task at most 32 KB of text. Read the plan before applying it all the same: its text becomes the agents' instructions.
 
-`mola plan new <name> -from <file>` copies a file that passes `check` into `plans/`. It never overwrites a plan. A run in a worktree gets the main project's plans, so `new` and `check` print the full path there.
+`mola plan new <name> -from <file>` copies a file that passes `check` into `plans/`. It never overwrites a plan. A run in a worktree gets the main project's plans, so `new` and `check` print the full path there. For an agent with [`access`](agent-limits.md) in such a worktree, or with `none` or `read` anywhere, writing that file is a change outside its limits, and its call ends as `violation`. Let it write a draft in its workdir, or as its answer, and save that with `mola plan new <name> -from <file>` in a shell step after it, as the [`draft` flow](../examples/plans/flows/draft.yaml) does.
 
 ## Applying
 
@@ -128,7 +128,9 @@ mola advance <ticket>            # stage:build becomes stage:review
 mola ticket start <ticket>       # approve it for the review flow, and run it
 ```
 
-`advance` also releases the ticket and removes its approval, which was for the flow that is done. `-approve` approves it for the next flow at once, so that `mola serve` picks it up. It refuses a ticket that no finished run holds, so the flow has to claim its ticket (`"$MOLA_BIN" ticket claim`); if the run failed, it asks first. After the last stage, accept the work with `mola ticket close`. A ticket outside a plan that has no stage goes to the first one.
+`advance` also releases the ticket and removes its approval, which was for the flow that is done. `-approve` approves it for the next flow at once, so that `mola serve` picks it up. It refuses a ticket that no finished run holds, so the flow has to claim its ticket (`"$MOLA_BIN" ticket claim`); if the run failed, it asks first. After the last stage, accept the work with `mola ticket close`.
+
+A ticket outside a plan may have no stage. If the routes give the finished run's flow to the first stage and to no other, that stage is done and `advance` moves the ticket on to the second. Otherwise the ticket goes to the first stage, and `advance` says so.
 
 The next flow finds the run before it in `.Event.previous_run`, for `mola show`.
 

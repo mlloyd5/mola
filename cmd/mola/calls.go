@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,19 @@ import (
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
 )
+
+// lookupRun finds a run by ID or prefix for a command that runs may use too.
+// They can't see a holdout run other than themselves, since it measures them.
+func lookupRun(ctx context.Context, st *store.Store, id string) (*store.Run, error) {
+	r, err := st.LookupRun(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if me := os.Getenv("MOLA_RUN_ID"); r.Profile.Holdout && me != "" && r.ID != me {
+		return nil, fmt.Errorf("run %q not found", id)
+	}
+	return r, nil
+}
 
 func cmdCalls(ctx context.Context, st *store.Store, args []string, out io.Writer) error {
 	fs := newFlags("calls")
@@ -23,7 +37,7 @@ func cmdCalls(ctx context.Context, st *store.Store, args []string, out io.Writer
 	if fs.NArg() != 1 || *prompts && *hooks {
 		return fmt.Errorf("usage: mola calls [-prompts | -hooks] <run-id>")
 	}
-	run, err := st.LookupRun(ctx, fs.Arg(0))
+	run, err := lookupRun(ctx, st, fs.Arg(0))
 	if err != nil {
 		return err
 	}

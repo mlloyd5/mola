@@ -8,7 +8,7 @@ mola memory search parser timeout           # full-text search, best hits by kin
 mola memory query "SELECT flow, status, count(*) FROM runs GROUP BY flow, status"
 ```
 
-Agents learn to use it from the skill in [skills/mola-memory/SKILL.md](skills/mola-memory/SKILL.md). Install it the way you install [mola-tickets](../README.md#try-native-tickets): copy the directory into your harness's skills directory and commit it.
+Agents learn to use it from the skill in [skills/mola-memory/SKILL.md](skills/mola-memory/SKILL.md). Install it the way you install [mola-tickets](../README.md#try-native-tickets): copy the directory into your harness's skills directory and commit it. An agent with [`access: edit`](agent-limits.md) also needs `commands: ["mola memory *", "mola ticket *"]` in `mola.yaml`, and `mola` on its `PATH`, since `"$MOLA_BIN" memory …` doesn't match that pattern. One with `read` or `none` has [no shell](#agents-without-a-shell).
 
 ## Why it works this way
 
@@ -24,7 +24,7 @@ The usual way through is from coarse to fine: search for a few words, count and 
 |---|---|
 | `output` | What each step returned. For a parallel step, each branch's own reply and the judge's |
 | `error` | Why a step, branch or call failed, or a [hook](hooks.md) refused it. If one error quotes another, only the longer one is a hit |
-| `prompt` | What agents were asked. A prompt used many times is one hit, under the first run that used it |
+| `prompt` | What agents were asked. A prompt used many times is one hit, under one of the runs that used it: the first, or for runs from before the index the newest |
 | `ticket` | Titles, descriptions and acceptance |
 | `note` | Notes on tickets |
 | `finding` | Problems that [reviewers](reviews.md) reported. The rest of a complete review, its summary, is an `output` |
@@ -67,7 +67,7 @@ In the `task` flow, a shell step searches with the words of the task, a `reader`
 
 ## What is left out
 
-- **Holdout runs.** Runs of a flow with `holdout: true` are never added to the search index. Inside a run, the views leave them out too, so an agent can't look up how it is evaluated. From your terminal `query` shows them, with `holdout` set to 1. Notes that a holdout run left on a ticket are not hidden.
+- **Holdout runs.** Runs of a flow with `holdout: true` are never added to the search index. Inside a run, the views leave them out too, as do `mola runs`, `show`, `calls`, `handoff`, `experiments <run>` and `findings`, so an agent can't look up how it is evaluated. A ticket's `previous_run` is never one. From your terminal `query` shows them, with `holdout` set to 1. Notes that a holdout run left on a ticket are not hidden.
 - **The run that asks.** `search` skips the calling run's own texts. `query` doesn't.
 - **Prompts that aren't saved**, with `settings.log.prompts: false` or after `mola purge -prompts`. [Purging](calls.md#saved-prompts) removes them from the index as well.
 - **Transcripts.** Mola doesn't have them. `calls.session_id` finds one in the agent's own CLI.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/plan"
 	"github.com/mlloyd5/mola/internal/store"
@@ -105,9 +107,11 @@ func setUp(t *testing.T) {
 	t.Cleanup(func() { launchWait = old })
 }
 
-const claimFlow = `trigger: {type: ticket}
+const ticketFlow = `trigger: {type: ticket}
 limits: {objective_fields: [issue], max_objective_runs: 5}
-steps:
+`
+
+const claimFlow = ticketFlow + `steps:
   claim: {shell: '"$MOLA_BIN" ticket claim'}
 `
 
@@ -210,10 +214,22 @@ func TestPlansExample(t *testing.T) {
 		b.ok("ticket", "close", id[key])
 	}
 	contains(t, b.ok("plan", "status", "drafted"), "button", "1 can start")
+	// The flow has room for the retry of a check that refuses the first try.
+	yaml, err := fs.ReadFile(example, "mola.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.write("mola.yaml", strings.Replace(string(yaml), `test -s "$MOLA_OUTPUT_FILE"`, `test "$MOLA_HOOK_ATTEMPT" = 2`, 1))
+	b.ok("ticket", "label", id["button"], "check:answered")
 	contains(t, b.ok("plan", "start", "drafted", "button", "-yes"), "1 run succeeded")
 	b.ok("ticket", "close", id["button"])
 	contains(t, b.ok("plan", "status", "drafted"), "every task is closed", "mola ticket close "+id[""])
 	b.ok("ticket", "close", id[""])
+	// The build ran the check, not the review that came after it.
+	contains(t, b.ok("plan", "status", "drafted"), "(epic "+id[""]+", closed)", "answered pass")
+	if out := b.ok("plan", "status"); !regexp.MustCompile(`(?m)^drafted +3 of 3 +closed$`).MatchString(out) {
+		t.Error(out)
+	}
 
 	// The reviewer was told which run did the work.
 	st, err := openExisting(p)
@@ -221,7 +237,7 @@ func TestPlansExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	runs, err := st.ListRuns(t.Context(), "review", 5)
+	runs, err := st.ListRuns(t.Context(), "review", "", 5)
 	if err != nil || len(runs) != 2 || !strings.Contains(runs[0].Event, `"previous_run":"2`) || !strings.Contains(runs[0].Event, `"plan":"drafted"`) {
 		t.Errorf("%+v %v", runs, err)
 	}
@@ -593,8 +609,11 @@ func TestAdvance(t *testing.T) {
 	one := ok(t, b.dir, "", "new", "One")
 	b.fails("nothing has run in this project yet", "advance", one)
 	b.ok("ticket", "start", one, "-yes")
-	contains(t, b.ok("advance", one), "no stage → build", "mola ticket start "+one)
+	// Its flow is the one for the first stage, so that is done.
+	contains(t, b.ok("advance", one), "no stage → review", " did build", "mola ticket start "+one)
 	b.fails("no run holds "+one, "advance", one)
+	b.ok("ticket", "label", one, "stage:review", "-remove")
+	b.ok("ticket", "label", one, "stage:build")
 	b.ok("ticket", "start", one, "-yes")
 	contains(t, b.ok("advance", one, "-approve"), "build → review", "approved for review")
 	if got := show(t, b.dir, one); !slices.Equal(got.Labels, []string{"approved", "stage:review"}) || got.Status != "open" || got.Assignee != "" {
@@ -618,6 +637,48 @@ routes:
 	contains(t, b.ok("advance", one), "review → ship", "no route takes it there")
 	if got := show(t, b.dir, one); slices.Contains(got.Labels, "approved") {
 		t.Error("the approval of the last stage is still there")
+	}
+}
+
+// The run of a ticket with no stage may have been for something else.
+func TestAdvanceWithoutAStage(t *testing.T) {
+	b := newPlans(t)
+	const tickets = `tickets: {source: native, prefix: mo, stages: [%s]}
+routes:
+  - {match: {labels: ["%s"]}, flow: fix}
+  - {match: {type: bug}, flow: review}
+  - {match: {type: task}, flow: build}
+`
+	epic := ok(t, b.dir, "", "new", "All", "-type", "epic")
+	for _, label := range []string{
+		"stage:build", // another flow does that stage
+		"other",       // one flow does both
+	} {
+		b.write("mola.yaml", fmt.Sprintf(tickets, "build, review", label))
+		id := ok(t, b.dir, "", "new", "One")
+		b.ok("ticket", "start", id, "-yes")
+		contains(t, b.ok("advance", id), "no stage → build", "doesn't show that build is done")
+	}
+	b.write("mola.yaml", fmt.Sprintf(tickets, "build", "other"))
+	id := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", id, "-yes")
+	b.fails("build is the last stage", "advance", id)
+	b.fails("advance the tickets in it", "advance", epic)
+}
+
+func TestAdvanceWithoutAStageOnTheDashboard(t *testing.T) {
+	b := newPlans(t)
+	id := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", id, "-yes")
+	c := nativeConsole(t, b.dir)
+	c.m.tab, c.m.width, c.m.height = tabAttention, 100, 40
+	c.refresh()
+	c.choose(id)
+	c.ask("a")
+	contains(t, strings.Join(strings.Fields(c.text()), " "), "from no stage to review (run ", " did build)?")
+	c.yes()
+	if got := show(t, b.dir, id); !slices.Equal(got.Labels, []string{"stage:review"}) {
+		t.Error(got.Labels)
 	}
 }
 
@@ -657,7 +718,7 @@ agents:
 steps:
   think: {agent: coder, prompt: x, next: many, after: [{name: tests, run: y, retries: 2}]}
   many:
-    parallel: {count: 3, agent: other, prompt: x, branches: [{agent: echo}]}
+    parallel: {count: 3, concurrency: 2, agent: other, prompt: x, branches: [{agent: echo}]}
     next: pick
   pick: {agent: pool, prompt: x, timeout: 90s, next: test}
   test: {gate: "go   test\n./...", then: done, else: fail}
@@ -675,8 +736,9 @@ steps:
 		"f: 6 steps, a run stops at $5.00 or 2h or 50 step visits, at most 3 runs for the same issue",
 		"  think  agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1h)",
 		"           hooks: before clean, after tests (retries 2)",
-		"  many   1 at once, agent echo: echo, no model call (30m)",
-		"         2 at once, agent other: codex, its default model, access not limited, cost not known (30m)",
+		"  many   3 branches, 2 at once:",
+		"           agent echo: echo, no model call (30m)",
+		"           2 × agent other: codex, its default model, access not limited, cost not known (30m)",
 		"  pick   agent pool, one of:",
 		"           agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1m30s)",
 		"           agent other: codex, its default model, access not limited, cost not known (1m30s)",
@@ -761,4 +823,188 @@ func TestKickoffReportsEachFailure(t *testing.T) {
 		t.Error(err)
 	}
 	contains(t, out.String(), "Approve 1 ticket and start 2 tickets now? [y/N]")
+}
+
+// attention lists the kinds of row that the project has on Attention.
+func (b *bench) attention() []string {
+	b.t.Helper()
+	p, err := config.Load(b.dir)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	st, err := openExisting(p)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer st.Close()
+	sites := []*site{{name: "x", dir: b.dir, eng: &engine.Engine{Project: p, Store: st}}}
+	s := snapshot{at: time.Now(), sites: sites, board: loadBoard(b.t.Context(), sites)}
+	s.attention(b.t.Context())
+	var out []string
+	for _, r := range s.rows {
+		out = append(out, r.word)
+	}
+	return out
+}
+
+// Whoever releases, closes or advances a ticket on the command line has dealt
+// with its run, also with one that Mola stopped and whose delivery waits.
+func TestDecidingOnATicketSettlesItsRuns(t *testing.T) {
+	for _, tt := range []struct{ name, step string }{
+		{"failed", `{shell: '"$MOLA_BIN" ticket claim && exit 3'}`},
+		{"timed out", `{shell: '"$MOLA_BIN" ticket claim && sleep 20', timeout: 1s}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newPlans(t)
+			b.write("flows/build.yaml", ticketFlow+"steps:\n  s: "+tt.step+"\n")
+			for _, do := range [][]string{{"ticket", "release"}, {"ticket", "close"}, {"advance", "-yes"}} {
+				id := ok(t, b.dir, "", "new", "One", "-label", "stage:build")
+				b.ok("ticket", "start", id, "-yes")
+				if got := b.attention(); !slices.Equal(got, []string{workFailed}) {
+					t.Fatalf("before %v: %v", do, got)
+				}
+				b.ok(append(do, id)...)
+				if got := b.attention(); slices.Contains(got, workFailed) || slices.Contains(got, workCut) {
+					t.Errorf("after %v: %v", do, got)
+				}
+				if got := b.ok("inbox"); strings.TrimSpace(got) != "[]" {
+					t.Errorf("after %v: %s", do, got)
+				}
+				if do[1] == "release" {
+					b.ok("ticket", "close", id)
+				}
+			}
+		})
+	}
+}
+
+// A ticket whose flow never claims it can fail again and again. Only the last
+// run says how it stands.
+func TestATicketAppearsOnceOnAttention(t *testing.T) {
+	b := newPlans(t)
+	b.write("flows/build.yaml", ticketFlow+"steps:\n  s: {shell: 'sleep 20', timeout: 1s}\n")
+	id := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", id, "-yes")
+	b.ok("ticket", "note", id, "try harder")
+	b.write("flows/build.yaml", ticketFlow+"steps:\n  s: {shell: 'exit 3'}\n")
+	b.ok("ticket", "start", id, "-yes")
+	b.ok("ticket", "note", id, "even harder")
+	b.ok("ticket", "start", id, "-yes")
+	if got := b.attention(); !slices.Equal(got, []string{workFailed}) {
+		t.Error(got)
+	}
+}
+
+// Releasing a ticket under a run would let another do the same work.
+func TestReleaseWhileARunWorks(t *testing.T) {
+	b := newPlans(t)
+	id := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", id, "-yes")
+	b.loseWorker()
+	db, err := sql.Open("sqlite", filepath.Join(b.dir, ".mola/mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE inbox SET deadline=?", time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	b.fails("is still working on "+id, "ticket", "release", id)
+	if got := show(t, b.dir, id); got.Status != "in_progress" {
+		t.Error(got.Status)
+	}
+	b.ok("ticket", "release", id, "-force")
+}
+
+// Once a flow has run a ticket as often as it may, neither a note nor a higher
+// limit helps, so nothing says that they do.
+func TestTicketAtItsRunLimit(t *testing.T) {
+	b := newPlans(t)
+	flow := strings.Replace(ticketFlow, "runs: 5", "runs: 2", 1) + "steps:\n  s: {shell: 'exit 3'}\n"
+	b.write("flows/build.yaml", flow)
+	b.write("plans/x.md", threeTasks)
+	b.ok("plan", "apply", "x", "-yes")
+	a := b.ids("x")["a"]
+	b.ok("plan", "start", "x", "a", "-yes")
+	contains(t, b.ok("plan", "status", "x"), "mola ticket note "+a)
+	b.ok("ticket", "note", a, "again")
+	b.ok("plan", "start", "x", "a", "-yes")
+	atLimit := func(state string) {
+		t.Helper()
+		out := b.ok("plan", "status", "x")
+		contains(t, out, "limits.objective_group in flows/build.yaml", "mola ticket close "+a)
+		if row := regexp.MustCompile(`(?m)^a .* ` + state + ` `); !row.MatchString(out) || strings.Contains(out, "ticket note") {
+			t.Errorf("not %s:\n%s", state, out)
+		}
+		b.fails("limits.objective_group", "ticket", "start", a, "-yes")
+	}
+	atLimit(workFailed)
+	b.ok("ticket", "note", a, "once more")
+	atLimit(workSpent)
+	contains(t, b.ok("route", a), "at limit (build): flow build won't run it again (max_objective_runs 2)")
+	for _, args := range [][]string{{"route", "-json"}, {"route", "-json", a}} {
+		contains(t, b.ok(args...), `"state":"at limit","flow":"build","rule":3,"why":"flow build won't run it again (max_objective_runs 2)`)
+	}
+	b.write("flows/build.yaml", strings.Replace(flow, "runs: 2", "runs: 9", 1))
+	atLimit(workSpent)
+	b.write("flows/build.yaml", strings.Replace(flow, "runs: 2", "runs: 9, objective_group: again", 1))
+	contains(t, b.ok("ticket", "start", a, "-yes"), "1 run failed")
+}
+
+// The dashboard says it too, and starts and approves nothing that would fail.
+func TestRunLimitOnTheDashboard(t *testing.T) {
+	c := newConsole(t)
+	c.write("web/flows/fix.yaml", strings.Replace(ticketFlow, "runs: 5", "runs: 1", 1)+"steps:\n  s: {shell: 'exit 3'}\n")
+	tk := c.create("web", ticketdb.New{Title: "One", Type: "task"})
+	c.m.tab = tabWork
+	c.refresh()
+	eng, err := c.m.sites[1].engine()
+	c.check(err)
+	run, err := eng.Run(t.Context(), eng.Project.Flows["fix"], event.Event{ID: tk.ID + "@1", Data: map[string]any{"issue": tk.ID}})
+	c.check(err)
+	c.claim("web", tk.ID, run.ID)
+	c.refresh()
+	c.choose(tk.ID)
+	contains(t, c.m.rows()[c.m.pos].why("n"), "its run failed; flow fix won't run it again", "limits.objective_group in flows/fix.yaml", "c accepts it")
+	c.ask("r")
+	contains(t, strings.Join(strings.Fields(c.text()), " "), "Flow fix won't run it again")
+	c.yes()
+	c.refresh()
+	c.choose(tk.ID)
+	row := c.m.rows()[c.m.pos]
+	if row.word != workSpent || slices.ContainsFunc(row.actions, func(a action) bool { return a.key == "n" || a.key == "a" }) {
+		t.Errorf("%s %v", row.word, row.actions)
+	}
+}
+
+// A flow that serve can't poll keeps its tickets waiting without a word unless
+// their rows say why.
+func TestServeThatCantRunAFlow(t *testing.T) {
+	b := newPlans(t)
+	id := ok(t, b.dir, "", "new", "One", "-label", "approved")
+	b.write("plans/x.md", threeTasks)
+	b.ok("plan", "apply", "x", "-yes")
+	a := b.ids("x")["a"]
+	b.ok("ticket", "label", a, "approved")
+	st, err := store.Open(filepath.Join(b.dir, ".mola/mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const why = "mola serve can't run build: config changed since mola started; restart it (mola.yaml)"
+	if err := st.PollFailed(t.Context(), "build", "config changed since mola started; restart it (mola.yaml)", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, b.ok("route"), why)
+	contains(t, b.ok("route", id), why)
+	contains(t, b.ok("plan", "status", "x"), "a: "+why)
+	if got := b.attention(); !slices.Contains(got, "broken") {
+		t.Error(got)
+	}
+	if err := st.PollWorked(t.Context(), "build"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.attention(); slices.Contains(got, "broken") || strings.Contains(b.ok("route"), "can't run") {
+		t.Error(got)
+	}
 }

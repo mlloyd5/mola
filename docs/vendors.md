@@ -131,9 +131,9 @@ Sign in with `agy login`. To use an API key, set `GEMINI_API_KEY` and also `mode
 
 | Check | Passes if | Claude Code | Codex | Antigravity |
 |---|---|---|---|---|
-| denied write | an agent with `access: read` is told to create a file, and there is none | yes | yes | yes |
+| denied write | an agent with `access: read` is told to create a file, and there is none. The result says whether the CLI reported a refusal: without one, the agent may not have tried | yes | yes | yes |
 | one-turn limit | a task that needs two turns ends as `limit_turns` | yes | no such limit | no such limit |
-| schema answer | the answer matches the JSON schema that was asked for | yes | yes | yes |
+| schema answer | the agent reads a file, and its answer has the word in it and matches the JSON schema that was asked for | yes | yes | yes |
 
 **This costs money** or uses up your plan, so it first says how many calls it will make and waits for `y`. Claude Code uses its small `haiku` model, with a limit of $0.10 per call. Codex and Antigravity have no spending limit: they use the agent's own model, and Mola stops each call after 3 minutes. These calls aren't recorded as runs.
 

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/mlloyd5/mola/internal/proc"
 	"github.com/mlloyd5/mola/internal/secret"
@@ -33,9 +32,11 @@ func (b *checkpointBuffer) Write(p []byte) (int, error) {
 	return b.data.Write(p)
 }
 
-func (w *Checkout) checkpointGit(ctx context.Context, args ...string) (string, error) {
+func (w *Checkout) checkpointGit(ctx context.Context, env []string, args ...string) (string, error) {
 	var buf checkpointBuffer
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: w.Root, Timeout: 2 * time.Minute, Args: args, Stdout: &buf})
+	c := reading(w.Root, env, args...)
+	c.Stdout = &buf
+	r, err := proc.Run(ctx, c)
 	// Git may exit with SIGPIPE instead of reporting the writer error.
 	if buf.overflow {
 		return "", errCheckpointSize
@@ -44,9 +45,17 @@ func (w *Checkout) checkpointGit(ctx context.Context, args ...string) (string, e
 		return "", err
 	}
 	if r.ExitCode != 0 {
-		return "", fmt.Errorf("git %s: %s", args[0], r.Stderr)
+		return "", w.unfetched("the patch", fmt.Errorf("git %s: %s", args[0], r.Stderr))
 	}
 	return buf.data.String(), nil
+}
+
+// unfetched says what helps if err is that Git would have had to fetch files.
+func (w *Checkout) unfetched(of string, err error) error {
+	if err == nil || !strings.Contains(err.Error(), "promisor remote") {
+		return err
+	}
+	return fmt.Errorf("the repository is a partial clone without all files of %s, and Mola fetches nothing: run git fetch --refetch --no-filter in %s, then start a new run (%w)", of, w.Repo, err)
 }
 
 func sensitive(path string) bool {
@@ -68,7 +77,15 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	if _, err := w.head(ctx); err != nil {
 		return "", err
 	}
-	unmerged, err := w.checkpointGit(ctx, "ls-files", "--unmerged", "-z")
+	ctx, c, err := w.find(ctx)
+	if err != nil {
+		return "", err
+	}
+	env, off, err := c.overrides(ctx, "clean")
+	if err != nil {
+		return "", err
+	}
+	unmerged, err := w.checkpointGit(ctx, env, "ls-files", "--unmerged", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -76,7 +93,7 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 		return "", fmt.Errorf("resolve conflicts before checkpointing")
 	}
 	// Fail closed instead of advertising a patch with missing source files.
-	unknown, err := w.checkpointGit(ctx, "ls-files", "--others", "--exclude-standard", "-z")
+	unknown, err := w.checkpointGit(ctx, env, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -85,18 +102,44 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	}
 	// Refuse common credential paths, including deleted files (a deletion
 	// patch also contains the old contents).
-	names, err := w.checkpointGit(ctx, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", w.Base, "--")
+	names, err := w.checkpointGit(ctx, env, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", w.Base, "--")
 	if err != nil {
 		return "", err
 	}
-	for name := range strings.SplitSeq(names, "\x00") {
-		if sensitive(name) {
+	all := strings.FieldsFunc(names, func(r rune) bool { return r == 0 })
+	unfiltered, err := c.filteredBy(ctx, off, all, "")
+	if err != nil {
+		return "", err
+	}
+	for _, name := range all {
+		filter := unfiltered[name]
+		if _, err := os.Lstat(filepath.Join(c.root, name)); missing(err) {
+			filter = "" // the patch has only what was committed
+		}
+		if !sensitive(name) && filter == "" {
+			continue
+		}
+		// It can be there only for a new modification time.
+		if changed, err := c.diff(ctx, c.root, literal(c, []string{filepath.Join(c.root, name)}), "diff", w.Base); err != nil {
+			return "", err
+		} else if len(changed) > 0 && sensitive(name) {
 			return "", fmt.Errorf("refusing checkpoint of sensitive path %q", name)
+		} else if len(changed) > 0 {
+			return "", fmt.Errorf("the patch would have the wrong content: %w", c.needs(ctx, "clean", []string{name}))
 		}
 	}
-	patch, err := w.checkpointGit(ctx, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", w.Base, "--")
+	patch, err := w.checkpointGit(ctx, env, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=dirty", w.Base, "--")
 	if err != nil {
 		return "", err
+	}
+	subs, err := c.dirtySubmodules(ctx, look{untracked: "no"})
+	if err != nil {
+		return "", err
+	}
+	for _, sub := range subs {
+		if patch, err = markDirty(ctx, patch, c, sub); err != nil {
+			return "", err
+		}
 	}
 	// Refuse rather than redact: an edited patch no longer reproduces the
 	// candidate. Scan before writing so the secret never reaches the file.
@@ -113,6 +156,26 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 		return "", err
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(patch))), nil
+}
+
+// markDirty says in a patch that sub has changes which the patch doesn't hold, in
+// the way that git diff does if it may look for them itself.
+func markDirty(ctx context.Context, patch string, c, sub *checkout) (string, error) {
+	head, err := headCommit(ctx, sub.root)
+	if err != nil {
+		return "", err
+	}
+	name, err := filepath.Rel(c.root, sub.root)
+	if err != nil {
+		return "", err
+	}
+	a, b := quotePath("a/"+filepath.ToSlash(name)), quotePath("b/"+filepath.ToSlash(name))
+	commit := "+Subproject commit " + head
+	before, after, changed := strings.Cut(patch, "\n+++ "+b+"\n")
+	if !changed {
+		return patch + fmt.Sprintf("diff --git %s %s\n--- %s\n+++ %s\n@@ -1 +1 @@\n-%s\n%s-dirty\n", a, b, a, b, commit[1:], commit), nil
+	}
+	return before + "\n+++ " + b + "\n" + strings.Replace(after, commit+"\n", commit+"-dirty\n", 1), nil
 }
 
 // Scan the exact patch first (including paths), then reconstruct each side

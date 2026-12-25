@@ -25,7 +25,7 @@ go build -o mola ./cmd/mola
 ./mola -C examples/starter ui
 ```
 
-Press **5** for Runs, then **Enter** to inspect a run. For a noninteractive summary, use `./mola -C examples/starter runs`.
+Press **6** for Runs, then **Enter** to inspect a run. For a noninteractive summary, use `./mola -C examples/starter runs`.
 
 ## Monitoring active flows
 
@@ -75,7 +75,7 @@ Local state refreshes about once a second. While Attention, Work or Plans is ope
 
 For scripting, `status` shows run-level progress. Each unfinished run gets its own row with flow, run ID, current step, kind, visit, elapsed times, completed step count and cost **from completed steps**. A parallel step is one row, not live branch-level progress. The view excludes event data, prompts and outputs. Use `runs`, `show` and `experiments` for history.
 
-Workers send a local SQLite heartbeat every 10 seconds. `stale` means no heartbeat for over 30 seconds, not proof the worker is dead. `unverified` means no step heartbeat yet (including pre-upgrade runs). `finishing` means the displayed step has been recorded. Monitoring does not reclaim, retry or cancel work. Idle trigger polling isn't an executing flow.
+Workers send a local SQLite heartbeat every 10 seconds. `stale` means no heartbeat for over 30 seconds, not proof the worker is dead. `unverified` means no step heartbeat yet (including pre-upgrade runs). `finishing` means the displayed step has been recorded. `stopping` means you asked the run to stop, which its worker does within 10 seconds. A worker that was already running when you upgraded from a version without `s` doesn't see that: its run keeps saying `stopping` and goes on, until you stop the worker with `kill`. Monitoring does not reclaim, retry or cancel work. Idle trigger polling isn't an executing flow.
 
 ## Telemetry and network access
 
@@ -187,7 +187,7 @@ steps:
 - In a parallel step with `worktree: true`, each branch gets its own worktree of every **writable** repo in `parallel.repos`, created from one commit pinned per repo and named `<branch worktree>.<repo>` with branch `mola/<run>/<step>-<i>.<repo>`. In that branch `.Repos.<name>` and `MOLA_REPO_<NAME>` point at the branch's copy. A repo inside the same Git repository as the main workdir uses the branch's main worktree instead. That includes a path in another worktree of the repository, as long as the main workdir's commit contains that worktree's commit; otherwise the branch fails. Mola checks the listed repos before it creates any worktree.
 - **Later steps get the original repo, not the winner's copy.** After a parallel step, `.Repos.<name>`, `MOLA_REPO_<NAME>` and the directories passed to agents point at the path in `mola.yaml` again, even when a step sets `workdir` to `.WinnerWorkdir`, and a later parallel step starts from the original's commit (unless the repo is in the main workdir's Git repository, as above). An agent that edits a writable repo there changes your checkout. The winner's paths are only available as text, in `.Steps.<id>.WinnerRepos.<name>` and each branch's `.Repos`: put them in the prompt or script, or set `workdir` to one.
 - `mola experiments` and run candidates list these worktrees under `repos`. Losing branches are retired, and `mola cleanup` removes them, only when the main worktree and every repo worktree are clean, unchanged and removable by Git. Otherwise all of them are kept together. If a removal still fails partway, Mola stops there and keeps the rest.
-- If an agent can write a repo in a `worktree: true` step, that repo must be in `parallel.repos`, so branches never share a writable checkout. Read-only repos stay shared, so in these steps one can't overlap a writable repo's directory. `write: false` stops Mola from isolating a repo, but it **does not stop an agent from editing it**. For example, Claude Code with `--permission-mode acceptEdits` may edit any attached repo unless a deny rule covers it. Give the agent `access`, and the step fails if a read-only repo changed.
+- If an agent can write a repo in a `worktree: true` step, that repo must be in `parallel.repos`, so branches never share a writable checkout. Read-only repos stay shared, so in these steps one can't overlap a writable repo's directory. `write: false` stops Mola from isolating a repo, but it **does not stop an agent from editing it**. For example, Claude Code with `--permission-mode acceptEdits` may edit any attached repo unless a deny rule covers it. Give the agent `access: none`, `read` or `edit`, and the step fails if [something in a read-only repo changed](docs/agent-limits.md#what-mola-compares). With `access: full`, Mola checks only control files.
 - `checkpoint: tracked` and named experiments save one patch for the main workdir, so they don't accept writable repos yet.
 
 ### Switching between Pi and OpenCode
@@ -321,6 +321,7 @@ mola route -all            # the same view across all listed projects
 | `unapproved (fix)` | would go to `fix` once approved for it |
 | `waiting (fix)` | blocked, deferred or assigned |
 | `waiting` | an epic, which never runs |
+| `at limit (fix)` | `fix` has run it as often as its [objective limits](#limits) allow |
 | `unrouted` | no rule matches |
 | `triaging` | open, but a rule needs the [council](#routing-by-council)'s verdict first |
 | `queued (fix)`, `done (fix)`, … | this version of the ticket is already in that flow's inbox |
@@ -433,6 +434,14 @@ An agent whose harness runs it in a sandbox needs write access to the state dire
 
 Agents that work on tickets should load the skill in [docs/skills/mola-tickets/SKILL.md](docs/skills/mola-tickets/SKILL.md): copy the `mola-tickets` directory into your harness's skills directory (for Claude Code, `.claude/skills/`) and commit it, since steps that run in a workspace get a `git worktree` checkout with only tracked files; or install it per user (`~/.claude/skills/`). It covers reading `mola ticket context`, noting what was learned, filing work found along the way and what a run may not do.
 
+An agent with [`access: edit`](docs/agent-limits.md) runs only the commands you list, so give it these too:
+
+```yaml
+commands: ["mola ticket *", "mola memory *", "go test *"]
+```
+
+The patterns are compared with the text of a command, so `mola` must be on the `PATH` of the terminal or service that runs Mola: `"$MOLA_BIN" ticket …` doesn't match them. With `access: read` or `none` an agent has no shell. Let a step before it run `mola ticket context` and put the output in its prompt.
+
 ### Search what earlier runs recorded
 
 `mola memory search <words>` searches outputs, errors, prompts, tickets, notes and review findings, and `mola memory query "<SELECT ...>"` runs a read-only SQL query over them. Agents can use both to find out what was already tried. See [docs/memory.md](docs/memory.md), the offline example in `examples/memory/` and the skill in [docs/skills/mola-memory/SKILL.md](docs/skills/mola-memory/SKILL.md).
@@ -512,7 +521,7 @@ steps:
 
 `quorum: N` requires at least N branches to agree on the output, or on every vote field. A step that misses it takes its `else` edge (allowed only with a quorum), for example to escalate to a stronger model or a person; without `else` the step fails. Either way `.Winner` is -1, `.WinnerWorkdir` and `.WinnerBranch` are empty, `reward: winner` pays nothing and every worktree is kept. The output is then the most common value of each vote field or, without `vote_fields`, the same JSON array of all replies as `select: all`. `examples/starter/flows/triage-council.yaml` has Haiku, Sonnet and Opus size up a task this way.
 
-Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` Mola creates a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/` and preserves the workdir's relative location inside the checkout. Repeated visits add a visit suffix. Each source checkout's committed HEAD is pinned once per parallel step visit; uncommitted source edits are not copied. Failed branches are excluded from selection. If every branch fails, the step fails. A worker or branch scorer timeout also stops the run even if another branch answered; check external effects before retrying. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir`, `.WinnerBranch` and `.WinnerRepos`. `parallel.repos` gives each branch its own copy of writable [extra repos](#extra-repos). Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.
+Branch prompts also see `.Branch.Index | .Agent | .Workdir | .Branch`. With `worktree: true` Mola creates a branch `mola/<run>/<step>-<i>` under `<run dir>/worktrees/` and preserves the workdir's relative location inside the checkout. Once an [agent with limits](docs/agent-limits.md#new-worktrees) has started, it does so with Git hooks off: set a worktree up in a [`before` hook](docs/hooks.md) instead. Repeated visits add a visit suffix. Each source checkout's committed HEAD is pinned once per parallel step visit; uncommitted source edits are not copied. Failed branches are excluded from selection. If every branch fails, the step fails. A worker or branch scorer timeout also stops the run even if another branch answered; check external effects before retrying. The exception is a [reviewer](docs/reviews.md) that changed nothing in its Git checkout: the review is incomplete, and the run goes on. The step's cost is the sum of all branches plus the judge. Later steps can use `.Steps.<id>.Winner` (-1 if none), `.Branches`, `.WinnerWorkdir`, `.WinnerBranch` and `.WinnerRepos`. `.WinnerWorkdir` is empty without a winner, as after `select: all` or a missed quorum, and a step whose `workdir` template gives an empty path fails before it starts. `parallel.repos` gives each branch its own copy of writable [extra repos](#extra-repos). Each branch's output is saved as `<seq>-<step>-b<i>.out` in the run dir. Try `mola -C examples/starter run best-of-n`.
 
 **Pools in branches.** A branch's agent can be a pool. Each branch picks its own arm, ignoring `sticky`, so a parallel step can sample several models from one pool. Choose `reward: winner` for competition credit instead of run success. `examples/starter/flows/best-of-models.yaml` does this for real: Sonnet, Haiku and a `quick` pool branch answer, and an Opus judge picks the winner. That costs about $0.50 per run.
 
@@ -522,7 +531,7 @@ Run `./mola -C examples/starter run best-of-n` offline, then pass its run ID or 
 
 For isolated branches the record also includes the source repository, path, branch, base and observed HEAD when available. `checkout_state` describes the checkout at inspection, not whether the path still exists. **The commit SHA doesn't capture uncommitted edits.** Inspect dirty worktrees before removing them.
 
-After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup, and so does a lock or an initialized submodule, because Git refuses to remove those worktrees. Mola never commits, merges or publishes changes automatically.
+After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup, and so does a lock or an initialized submodule, because Git refuses to remove those worktrees. Git filters that an agent set up don't run for this; see [Filters](docs/agent-limits.md#filters). Mola never commits, merges or publishes changes automatically.
 
 ### Opt-in tracked checkpoints
 
@@ -565,7 +574,7 @@ The first run pins the original committed HEAD. By default the first verified, n
 
 `promote` runs the configured `verify` command via `sh -c` in a temporary local clone with the candidate patch applied, not the scorer's checkout. It uses the step timeout (default 30 minutes). This is a **trusted shell command**, not a template or sandbox. Use a separate trusted check for correctness and constraints; by default the original score is not remeasured. Promotion updates SQLite only, not a Git branch or remote.
 
-Each new step visit stages the accepted cumulative patch in its isolated worktrees against the original base. Workers see `.Branch.Experiment`, `.Branch.Parent`, `.Branch.BaselineScore` and `MOLA_EXPERIMENT`, `MOLA_PARENT_ATTEMPT`, `MOLA_BASELINE_SCORE`. The seed has no parent; it only has a score if measured. Keep the accepted patch, original commit and SQLite database available: missing or altered evidence stops replay. The winning branch itself may not contain the changes.
+Each new step visit stages the accepted cumulative patch in its isolated worktrees against the original base. Workers see `.Branch.Experiment`, `.Branch.Parent`, `.Branch.BaselineScore` and `MOLA_EXPERIMENT`, `MOLA_PARENT_ATTEMPT`, `MOLA_BASELINE_SCORE`. The seed has no parent; it only has a score if measured. Commit `.gitattributes` before the experiment: if a patch adds both a Git LFS rule and the first file for it, the next round gets an LFS pointer instead of the file. Keep the accepted patch, original commit and SQLite database available: missing or altered evidence stops replay. The winning branch itself may not contain the changes.
 
 Use one shared `parallel.workdir` (default: project directory). Names are scoped to the project database and bound to the flow, step, source checkout/subdirectory, optimization direction and score/verify command text. History includes SHA-256 fingerprints of rendered prompts and configured workers, excluding agent environment values. Repo paths count too, for the repos attached to an agent and those the score command names. A command hash doesn't capture external script contents, including repos only a script uses, or hardware. Use a new name when changing tasks, benchmarks or environments, and declare external dependencies as shown below.
 
@@ -629,7 +638,7 @@ settings:
     backend: worktrunk  # git | worktrunk
 ```
 
-The experimental adapter requires `wt switch` with `--base`, `--path`, `--no-cd`, and `wt remove` with `--foreground --no-delete-branch`. Both use `--no-hooks` to skip Worktrunk hooks. Optionally enable `settings.workspace.project_vars: true` to write a short attempt label, score and winner/failure indicator to the candidate branch's `mola` variable after persistence. Inspect with `wt config state vars get mola --branch <branch>` or configure a `wt list` custom column with `template = "{{ vars.mola }}"`. This projection is advisory; SQLite remains authoritative. Mola checks the checkout branch and revision before launching a worker. A missing or incompatible binary fails the branch rather than silently switching backends. Worktrees are not security sandboxes.
+The experimental adapter requires `wt switch` with `--base`, `--path`, `--no-cd` and `--no-hooks`, which skips Worktrunk hooks. Git hooks run as with the `git` backend, so not [after an agent with limits](docs/agent-limits.md#new-worktrees) has started. From then on Mola creates worktrees with Git itself, and `wt list` shows them as usual. Mola removes worktrees with `git worktree remove`, which keeps the branch and what Worktrunk recorded about it. Optionally enable `settings.workspace.project_vars: true` to write a short attempt label, score and winner/failure indicator to the candidate branch's `mola` variable after persistence. Inspect with `wt config state vars get mola --branch <branch>` or configure a `wt list` custom column with `template = "{{ vars.mola }}"`. This projection is advisory; SQLite remains authoritative. Mola checks the checkout branch and revision before launching a worker. A missing or incompatible binary fails the branch rather than silently switching backends. Worktrees are not security sandboxes.
 
 ## Hooks and checks
 
@@ -653,7 +662,7 @@ steps:
 
 A `before` hook that fails stops the call. An `after` hook accepts the result with exit 0 and refuses it with exit 1. With `retries`, the agent then runs again and is told why. **Any other exit code means that the hook itself is broken**, and the step fails at once. That is what `|| exit 1` is for with tools such as `make` and `tsc`, which exit with 2 when they find something.
 
-Hooks run in the agent's workdir or worktree, but their scripts come from the project directory, so an agent can't edit its own check. `mola validate -v` lists the hooks around every call, and `mola show` prints how they ended. See [Hooks and checks](docs/hooks.md), and try `mola -C examples/starter run hook-demo` offline.
+Hooks run in the agent's workdir or worktree, but their scripts come from the project directory, so an agent in a worktree can't replace them. If one that Mola can identify changes in the project directory during a run, the run stops. `mola validate` warns if a hook names something else in the project that it may run. `mola validate -v` lists the hooks around every call, and `mola show` prints how they ended. See [Hooks and checks](docs/hooks.md), and try `mola -C examples/starter run hook-demo` offline.
 
 ## Limits
 
@@ -677,7 +686,7 @@ max_objective_cost_usd: 24
 reserve_usd: 8
 ```
 
-The key is a hash of the flow name, field names and scalar event values (types matter). To share a budget across flows in one database, configure the same `objective_group: pr-work`, fields and policy on each flow and propagate the root identifiers unchanged. Reruns must use the same stable fields and policy. Each admitted attempt counts, including failures. Each concurrent invocation reserves the configured estimate atomically until its actual cost replaces it. Missing pricing or an interrupted, unpriced call blocks further spend under this objective policy. You can configure just a run count without reservations. This is local admission control, **not** a provider-enforced hard cap. Do not run unattended where a hard financial limit is necessary without provider-side enforcement.
+The key is a hash of the flow name, field names and scalar event values (types matter). To share a budget across flows in one database, configure the same `objective_group: pr-work`, fields and policy on each flow and propagate the root identifiers unchanged. Reruns must use the same stable fields and policy. Each admitted attempt counts, including failures. The policy is that of the first run for a key, so raising a number later refuses every further run: to go on with work that is `at limit`, such as a ticket after its last run, give the flow a new `objective_group`, which starts the count again. Each concurrent invocation reserves the configured estimate atomically until its actual cost replaces it. Missing pricing or an interrupted, unpriced call blocks further spend under this objective policy. You can configure just a run count without reservations. This is local admission control, **not** a provider-enforced hard cap. Do not run unattended where a hard financial limit is necessary without provider-side enforcement.
 
 ## Templates
 

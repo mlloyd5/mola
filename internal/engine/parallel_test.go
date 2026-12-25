@@ -347,6 +347,42 @@ func TestParallelQuorumMissKeepsWorktrees(t *testing.T) {
 	}
 }
 
+// A step meant for the winner's worktree must not work in the owner's checkout.
+func TestEmptyWorkdirFailsTheStep(t *testing.T) {
+	const dir = "workdir: '{{ .Steps.v.WinnerWorkdir }}'"
+	for _, c := range []struct{ vote, next, want string }{
+		{"quorum: 2", "{agent: sh, prompt: x, " + dir + "}", "x"},
+		{"quorum: 2", "{agent: there, prompt: x}", "x"},
+		{"quorum: 2", "{agent: pool, prompt: x}", "x"},
+		{"quorum: 2", "{parallel: {agent: sh, prompt: x, count: 2, " + dir + "}}", "x"},
+		// The first branch has a directory, but starts nothing either.
+		{"quorum: 2", "{parallel: {agent: sh, prompt: x, branches: [{workdir: .}, {" + dir + "}]}}", "x"},
+		{"quorum: 2", "{agent: sh, prompt: x}", ""},
+		{"quorum: 1", "{agent: sh, prompt: x, " + dir + "}", ""},
+	} {
+		e, fl := setupProject(t, `
+harnesses: {touch: {command: [sh, -c, "touch ran"]}}
+agents:
+  dry: {harness: echo}
+  sh: {harness: touch}
+  there: {harness: touch, `+dir+`}
+  pool: {pool: [there]}
+`, voteStep([]string{"x", "y"}, c.vote, "next: x\nelse: x")+"  x: "+c.next+"\n")
+		r, _ := runFlow(t, e, fl, nil)
+		_, err := os.Stat(filepath.Join(e.Project.Dir, "ran"))
+		if c.want == "" {
+			wantSucceeded(t, r)
+			if err != nil {
+				t.Errorf("%s: %v", c.next, err)
+			}
+			continue
+		}
+		if err == nil || r.Status != store.StatusFailed || !strings.Contains(r.Error, "step x: workdir: the template \"{{ .Steps.v.WinnerWorkdir }}\" gave an empty path") {
+			t.Errorf("%s: %s %q, ran: %v", c.next, r.Status, r.Error, err == nil)
+		}
+	}
+}
+
 // A null field abstains, like a missing one. With nothing but abstentions the
 // step fails even without a quorum, and says so.
 func TestParallelVoteFieldsNull(t *testing.T) {

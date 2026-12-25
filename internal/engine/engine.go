@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -25,6 +26,7 @@ import (
 	"github.com/mlloyd5/mola/internal/harness"
 	"github.com/mlloyd5/mola/internal/proc"
 	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 const defaultStepTimeout = 30 * time.Minute
@@ -118,6 +120,7 @@ type runState struct {
 	denied    atomic.Pointer[string]
 	changed   atomic.Pointer[string] // files behind the hooks, edited meanwhile
 	flow      *config.Flow
+	trust     workspace.Trust   // which Git filters may run
 	again     map[string]again  // steps a hook sent back
 	retried   map[[2]string]int // by step and hook
 	ctx       *Context
@@ -128,22 +131,24 @@ type runState struct {
 
 // Run executes flow for ev and returns the finished run record.
 func (e *Engine) Run(ctx context.Context, fl *config.Flow, ev event.Event) (*store.Run, error) {
-	r, _, err := e.run(ctx, fl, ev, "")
+	r, _, err := e.run(ctx, fl, ev, "", nil)
 	return r, err
 }
 
 // RunStep is Run that also returns the last state of one step, or nil if the
 // step never ran.
 func (e *Engine) RunStep(ctx context.Context, fl *config.Flow, ev event.Event, step string) (*store.Run, *StepState, error) {
-	r, c, err := e.run(ctx, fl, ev, "")
+	r, c, err := e.run(ctx, fl, ev, "", nil)
 	if c == nil {
 		return r, nil, err
 	}
 	return r, c.Steps[step], err
 }
 
-func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim) (*store.Run, error) {
-	r, _, err := e.run(ctx, fl, c.Event, c.Token)
+// RunClaim runs fl for a queued event. It calls started, which can be nil, once
+// nothing can refuse the run any more.
+func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim, started func()) (*store.Run, error) {
+	r, _, err := e.run(ctx, fl, c.Event, c.Token, started)
 	if errors.Is(err, errConfigChanged) {
 		// Nothing has started. Keep the event for the restarted Mola.
 		err = errors.Join(err, e.Store.Release(context.WithoutCancel(ctx), c, false))
@@ -151,7 +156,7 @@ func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim) 
 	return r, err
 }
 
-func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token string) (*store.Run, *Context, error) {
+func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token string, started func()) (*store.Run, *Context, error) {
 	if ev.Data == nil {
 		ev.Data = map[string]any{}
 	}
@@ -177,6 +182,9 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	}
 	if err := e.Store.StartRun(ctx, run, token); err != nil {
 		return nil, nil, err
+	}
+	if started != nil {
+		started()
 	}
 	log := e.Log.With("flow", fl.Name, "run", run.ID)
 	log.Info("run started", "event", ev.ID)
@@ -478,6 +486,9 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	}
 	workdir, err := e.resolveWorkdir(stepID, wdTmpl, tctx)
 	if err != nil {
+		if selected != nil {
+			selected.void, selected.known = true, true // no call, so no cost
+		}
 		return harness.Result{}, agentName, err
 	}
 	dirs, writeDirs, err := e.repoDirs(tctx, repos, agent.Repos)
@@ -496,6 +507,12 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		}
 		return harness.Result{}, agentName, err
 	}
+	seen := append([]string{workdir, e.Project.Dir}, dirs...)
+	limited := agent.Checked() || rs.review != nil
+	if limited {
+		seen = append(seen, e.workdirs(rs)...)
+	}
+	ctx = rs.trust.Begin(ctx, limited, seen...)
 	h, err := e.Project.Harness(agent.Harness)
 	if err != nil {
 		return harness.Result{}, agentName, err
@@ -628,7 +645,10 @@ func agentEnv(a config.Agent) []string {
 	return env
 }
 
-// resolveWorkdir renders a workdir template; empty means the project dir and
+// errNoWorkdir is what resolveWorkdir returns for a template that gives nothing.
+var errNoWorkdir = errors.New("gave an empty path, so there is nowhere to work. .WinnerWorkdir, for example, is empty if a parallel step has no winner")
+
+// resolveWorkdir renders a workdir template; no template means the project dir and
 // relative paths are relative to it.
 func (e *Engine) resolveWorkdir(stepID, wdTmpl string, tctx *Context) (string, error) {
 	if wdTmpl == "" {
@@ -638,10 +658,39 @@ func (e *Engine) resolveWorkdir(stepID, wdTmpl string, tctx *Context) (string, e
 	if err != nil {
 		return "", fmt.Errorf("workdir: %w", err)
 	}
-	if wd = expandHome(strings.TrimSpace(wd)); !filepath.IsAbs(wd) {
+	if wd = strings.TrimSpace(wd); wd == "" {
+		return "", fmt.Errorf("workdir: the template %q %w", wdTmpl, errNoWorkdir)
+	}
+	if wd = expandHome(wd); !filepath.IsAbs(wd) {
 		wd = filepath.Join(e.Project.Dir, wd)
 	}
 	return wd, nil
+}
+
+// workdirs lists the directories that any step of the flow may use, as far as
+// that can be told now. A template can need the result of an earlier step.
+func (e *Engine) workdirs(rs *runState) []string {
+	var dirs []string
+	for _, r := range e.Project.Repos {
+		dirs = append(dirs, r.Path)
+	}
+	add := func(st *config.Step, agent, tmpl string, tctx *Context) {
+		for _, name := range append([]string{agent}, e.Project.Agents[agent].Pool...) {
+			if dir, err := e.resolveWorkdir(st.ID, cmp.Or(tmpl, e.Project.Agents[name].Workdir), tctx); err == nil {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	for _, st := range rs.flow.Steps {
+		add(st, st.Agent, st.Workdir, rs.ctx)
+		if pa := st.Parallel; pa != nil {
+			add(st, pa.Judge, "", rs.ctx)
+			for i, b := range pa.Resolved() {
+				add(st, b.Agent, b.Workdir, e.branchContext(rs.ctx, &BranchInfo{Index: i, Agent: b.Agent}))
+			}
+		}
+	}
+	return dirs
 }
 
 func (e *Engine) execScore(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {

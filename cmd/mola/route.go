@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
@@ -43,6 +44,9 @@ type routeRow struct {
 	blocked string            // what it waits for, if a plan's ticket
 	filed   []ticketdb.Ticket // open tickets that run created, if it finished
 	ended   []string          // what is notable about how it finished (see ending)
+
+	stuck   string // why mola serve can't run its flow now, or ""
+	refused string // why its flow won't run it again (see addRefused), or ""
 
 	stopping bool // the operator asked the run to stop
 }
@@ -134,7 +138,49 @@ func routeRows(ctx context.Context, p *config.Project) ([]routeRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	return rows, addDeliveries(ctx, st, rows)
+	if err := addDeliveries(ctx, st, rows); err != nil {
+		return nil, err
+	}
+	addRefused(ctx, p, st, rows)
+	for i, r := range rows {
+		rows[i] = r.asShown()
+	}
+	return rows, nil
+}
+
+// asShown returns r with the state and reason of the table as its decision, which
+// is what the JSON output has.
+func (r routeRow) asShown() routeRow {
+	r.Decision.State, r.Decision.Why = r.shown(), r.why()
+	return r
+}
+
+// addRefused notes the tickets that have used up an objective limit of their
+// flow. Another run would end at once, however often the ticket is approved.
+func addRefused(ctx context.Context, p *config.Project, st *store.Store, rows []routeRow) {
+	for i, r := range rows {
+		switch r.state() {
+		case workRouted, workUnapproved, workQueued, workFailed:
+		default:
+			continue
+		}
+		fl := p.Flows[r.flow()]
+		if fl == nil {
+			continue
+		}
+		// Any other error is for the run to report.
+		if err := engine.Refusal(ctx, st, fl, r.t.Event(r.eid, r.Decision).Data); errors.Is(err, store.ErrBudget) {
+			rows[i].refused = fmt.Sprintf("flow %s won't run it again (%s); that takes a new limits.objective_group in %s, since changing the number isn't enough",
+				fl.Name, strings.TrimPrefix(err.Error(), store.ErrBudget.Error()+": "), flowFile(p, fl))
+		}
+	}
+}
+
+func flowFile(p *config.Project, fl *config.Flow) string {
+	if rel, err := filepath.Rel(p.Dir, fl.Path); err == nil {
+		return rel
+	}
+	return fl.Path
 }
 
 // ticketRows reads tickets and decides each one. With no verdicts, rules
@@ -195,6 +241,10 @@ func openExisting(p *config.Project) (*store.Store, error) {
 // didn't record the flow. Approving it again would run finished work twice, so
 // that run is noted; one still in the queue won't start and isn't.
 func addDeliveries(ctx context.Context, st *store.Store, rows []routeRow) error {
+	polls, err := st.PollErrors(ctx)
+	if err != nil {
+		return err
+	}
 	for i, r := range rows {
 		if r.Decision.State != ticket.Routed && r.Decision.State != ticket.Unapproved {
 			continue
@@ -207,24 +257,48 @@ func addDeliveries(ctx context.Context, st *store.Store, rows []routeRow) error 
 			continue
 		}
 		rows[i].Delivery = d
+		if e, ok := polls[r.Decision.Flow]; ok && (d == nil || d.State == "queued") {
+			rows[i].stuck = cantRun(r.Decision.Flow, e)
+		}
 	}
 	return nil
 }
 
+// cantRun says why the running serve starts nothing for flow.
+func cantRun(flow string, e store.PollError) string {
+	return "mola serve can't run " + flow + ": " + oneLine(e.Error)
+}
+
+// shown is the state in the ROUTE column.
+func (r routeRow) shown() string {
+	switch {
+	case r.state() == workSpent:
+		return workSpent
+	case r.Delivery != nil:
+		return r.Delivery.State
+	}
+	return r.Decision.State
+}
+
 // destination is the ROUTE column: an arrow only for tickets that will move.
 func (r routeRow) destination() string {
-	switch {
-	case r.Delivery != nil:
-		return r.Delivery.State + " (" + r.Decision.Flow + ")"
-	case r.Decision.State != ticket.Routed && r.Decision.Flow != "":
-		return r.Decision.State + " (" + r.Decision.Flow + ")"
-	case r.Decision.State != ticket.Routed:
-		return r.Decision.State
+	switch state := r.shown(); {
+	case state == ticket.Routed:
+		return "→ " + r.Decision.Flow
+	case r.Decision.Flow != "":
+		return state + " (" + r.Decision.Flow + ")"
+	default:
+		return state
 	}
-	return "→ " + r.Decision.Flow
 }
 
 func (r routeRow) why() string {
+	if r.state() == workSpent {
+		return r.refused
+	}
+	if r.stuck != "" && r.state() != workUnapproved {
+		return r.stuck
+	}
 	if d := r.Delivery; d != nil {
 		if d.RunID != "" {
 			return "already handled by run " + d.RunID
@@ -292,8 +366,9 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 		if err := addDeliveries(ctx, st, rows); err != nil {
 			return err
 		}
+		addRefused(ctx, p, st, rows)
 	}
-	row := rows[0]
+	row := rows[0].asShown()
 	checks := []ruleCheck{}
 	for i, r := range p.Routes {
 		checks = append(checks, ruleCheck{Rule: i + 1, Match: r.Match.String(), Flow: r.Flow,

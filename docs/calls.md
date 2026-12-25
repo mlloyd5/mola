@@ -19,7 +19,7 @@ mola purge -prompts                 # delete saved prompts
 | `limit_turns`, `limit_cost` | It reached the CLI's turn or spending limit, such as `--max-turns` or `--max-budget-usd`. |
 | `rate_limited` | The provider refused the request because of too much use. Wait before trying again. |
 | `auth` | The provider refused the login or API key. |
-| `incomplete` | The answer was cut off at the output token limit, or never matched the requested JSON schema. For Codex and Antigravity also: the CLI ended early or gave no answer. `detail` says which. Also a [review](reviews.md) that doesn't count. |
+| `incomplete` | The answer was cut off at the output token limit or because the context window was full, or never matched the requested JSON schema. For Codex and Antigravity also: the CLI ended early or gave no answer. `detail` says which. Also a [review](reviews.md) that doesn't count. |
 | `denied` | The CLI ended the call because it refused a tool. Only Antigravity's calls end this way. |
 | `violation` | Something changed that [the agent's limits](agent-limits.md#what-mola-compares) don't allow. `detail` lists what, and how the call itself ended if that wasn't `ok`. |
 | `timeout` | Mola stopped it at the step's or agent's `timeout`. |
@@ -56,11 +56,13 @@ mola purge -prompts -before 2026-12-01    # only those last used before that day
 mola purge -prompts -yes                  # for scripts
 ```
 
-Purged prompts also leave the [search index](memory.md). The calls and their hashes stay, so you can still tell which runs used the same prompt. Purging also rewrites `mola.db` without the unused space where SQLite can leave old copies. That briefly needs up to twice the file's size in free disk space, and running flows can't save while it happens, so purge a large database when nothing is running. If the rewrite fails, or another Mola process is reading the database, a copy can remain in `mola.db` or `mola.db-wal`; the command says so, and purging again removes it. Purging doesn't touch events, outputs, backups or the CLI's own transcripts.
+Purged prompts also leave the [search index](memory.md). The calls and their hashes stay, so you can still tell which runs used the same prompt. Purging also rewrites `mola.db` without the unused space where SQLite can leave old copies. That briefly needs up to twice the file's size in free disk space, and running flows can't save while it happens, so purge a large database when nothing is running. If the rewrite fails, or another Mola process is reading the database, a copy can remain in `mola.db` or `mola.db-wal`; the command says so, and purging again removes it. `purge` is for the operator: with `MOLA_RUN_ID` set it refuses. Purging doesn't touch events, outputs, backups or the CLI's own transcripts.
 
 ## How Mola stops a call
 
 A call, script or trigger that Mola stops is asked to exit first (`SIGTERM`), along with everything it started. Whatever is still running after 5 seconds is killed. This gives an agent CLI time to save its session and end its own commands.
+
+The same goes for what an agent CLI leaves running in the background when it exits by itself: a dev server, or a script that would edit a file later. Mola ends it before it [compares the workspace](agent-limits.md#what-mola-compares). What a script or hook of yours leaves running goes on.
 
 Neither signal reaches a process that has moved to its own process group. **Claude Code does this for command hooks**, so a hook that is running when Mola stops the call can finish later. Make such hooks short, or give them their own timeout.
 

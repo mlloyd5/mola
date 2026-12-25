@@ -130,11 +130,13 @@ func TestFilterKeepsHeadingsAndMarks(t *testing.T) {
 	c, tk := onWork(t, "Export the report", "Fix the button")
 	c.mark("Export the report")
 	c.press("/")
-	c.typeText("button q") // q is a letter here
-	if got := c.text(); !strings.Contains(got, "/button q") || !strings.Contains(got, "No row has") {
+	c.typeText("button qqqqq") // q is a letter here, and more of them than a ticket ID has
+	if got := c.text(); !strings.Contains(got, "/button qqqqq") || !strings.Contains(got, "No row has") {
 		t.Fatal(got)
 	}
-	c.update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	for range 5 {
+		c.update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
 	c.press("enter")
 	got := c.text()
 	if strings.Contains(got, "Export the report") || !strings.Contains(got, tk[1].ID) || !strings.Contains(got, "web   ·") {

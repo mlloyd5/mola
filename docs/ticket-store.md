@@ -77,7 +77,9 @@ command needs the project's `approve_label`, `prefix` and secret settings.
 So the engine sets `MOLA_PROJECT=<absolute project directory>` for every
 script and agent, next to `MOLA_RUN_ID` in `engine.env`. `mola ticket` uses
 `-C` if given, then `MOLA_PROJECT`, then `MOLA_DIR` or the current directory,
-and loads that project's `mola.yaml`. No other command reads `MOLA_PROJECT`.
+and loads that project's `mola.yaml`. `mola plan`, `advance`, `memory`,
+`findings` and `finding` find the project the same way. No other command reads
+`MOLA_PROJECT`.
 A directory with no `mola.yaml` is refused, naming the directory and `-C`:
 `config.Load` would take it as an empty project, so from `<project>/src` a
 read would find no tickets and `new` would start a second store. (Not to be
@@ -328,7 +330,10 @@ Status only changes through these commands:
 
 A claim never expires. A worker that crashes keeps its ticket until the
 operator releases or completes it: from the failed run's row on the dashboard,
-or with `mola ticket release`. This matched the Beads adapter ("a failed
+or with `mola ticket release`, which refuses while the run's worker still
+renews its lease unless `-force` is given. As on the dashboard, an operator's
+release or close, and `mola advance`, also take the ticket's ended runs off
+Attention and out of the inbox. The claim rule matched the Beads adapter ("a failed
 worker retains ownership") and follows `PLAN.md`: an old heartbeat can't tell a crash
 from sleep.
 
@@ -578,7 +583,7 @@ and changes nothing another writer read, so it takes no guard.
 | `note <id> [--] <text>` | claim owner, operator | Append to memory. The words after the ID are the text; words starting with `-` go after `--`. |
 | `link <id> -blocked-by\|-blocks\|-related\|-from\|-parent <other>` | operator; a run from its own tickets, never `-parent` | One kind per call. `-parent` makes `<id>` part of `<other>`. |
 | `unlink` (same flags), `edit <id> [-title -d -acceptance -type -p]`, `label <id> <label> [-remove]`, `defer <id> [-until time]`, `reopen <id>` | operator | `edit` changes only the flags given. |
-| `release <id>` | operator; claim owner | |
+| `release <id> [-force]` | operator; claim owner | The operator needs `-force` while the run that holds it is at work. |
 | `start <id> [-dry-run] [-yes]` | operator | Shows the flow the ticket goes to, asks if it needs approval, and runs only that ticket in the background. See [plans.md](plans.md#starting). |
 | `close <id> [-force] [-note text]` | operator | |
 | `close -filed-by <run-id> [-note text] [-yes]` | operator | Lists every open or deferred ticket that run created and that no one has claimed, asks unless `-yes`, then closes exactly the tickets listed (`ticketdb.CloseFiled`): each close is guarded by the revision shown and an empty assignee. Tickets claimed or edited since the list, or with open children, are skipped and listed with the reason; skips don't fail the command. Tickets the run filed after the list stay open, and the command says how many. The question goes to stderr; without a terminal on stdin (`/dev/null` counts as none) it refuses and says to pass `-yes`. A run is refused before anything is listed. The run ID may be given as `mola:<run-id>`, as `show` prints it; an empty one is refused, since it would mean the operator. |
@@ -934,8 +939,9 @@ Agreed with the owner on 2026-12-18:
 - Agents only add notes to the ticket they claimed; they don't edit its
   description or acceptance. After a release the approval would otherwise
   cover text the operator never read.
-- Workers find the project through a new `MOLA_PROJECT`, read only by
-  `mola ticket`, not through `MOLA_DIR` or a database path.
+- Workers find the project through a new `MOLA_PROJECT`, not through
+  `MOLA_DIR` or a database path. (Amended later: other commands that an agent
+  uses read it too; see Where tickets live.)
 - A label change, including holding then re-approving, counts as new work.
   It follows from "every change increases the revision"; a second counter for
   text only would bring the label race back.
@@ -979,12 +985,15 @@ Decided by the owner on 2026-12-19 (phase 7):
   refused where tickets are read rather than shown as empty
   (`ticketdb.CheckMoved`; see Go interface).
 
+Settled on 2026-12-24, with [plans](plans.md):
+
+- `epic` stays. An applied plan is an epic with a ticket for each task, and an
+  epic never starts a flow (see What starts a run).
+
 ## Open questions
 
 - Does any project need tickets shared across machines? If so, JSONL export
   in Git is the first answer, before Dolt or SQLite changesets.
-- Is `epic` worth keeping, or are `parent` links enough? A ticket with open
-  children is still ready and can be routed like any other.
 
 ## History
 
