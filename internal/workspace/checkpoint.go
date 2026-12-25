@@ -44,13 +44,18 @@ func (w *Checkout) checkpointGit(ctx context.Context, env []string, args ...stri
 	if err != nil {
 		return "", err
 	}
-	if r.ExitCode != 0 && strings.Contains(r.Stderr, "promisor remote") {
-		return "", fmt.Errorf("the repository is a partial clone without all files of the patch, and Mola fetches nothing: run git fetch --refetch --no-filter in %s, then start a new run (git %s: %s)", w.Repo, args[0], r.Stderr)
-	}
 	if r.ExitCode != 0 {
-		return "", fmt.Errorf("git %s: %s", args[0], r.Stderr)
+		return "", w.unfetched("the patch", fmt.Errorf("git %s: %s", args[0], r.Stderr))
 	}
 	return buf.data.String(), nil
+}
+
+// unfetched says what helps if err is that Git would have had to fetch files.
+func (w *Checkout) unfetched(of string, err error) error {
+	if err == nil || !strings.Contains(err.Error(), "promisor remote") {
+		return err
+	}
+	return fmt.Errorf("the repository is a partial clone without all files of %s, and Mola fetches nothing: run git fetch --refetch --no-filter in %s, then start a new run (%w)", of, w.Repo, err)
 }
 
 func sensitive(path string) bool {
@@ -102,7 +107,7 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 		return "", err
 	}
 	all := strings.FieldsFunc(names, func(r rune) bool { return r == 0 })
-	unfiltered, err := c.filteredBy(ctx, off, all)
+	unfiltered, err := c.filteredBy(ctx, off, all, "")
 	if err != nil {
 		return "", err
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,7 +54,7 @@ type Change struct{ Kind, Path string }
 // can't tell who made a change, only that there is one.
 type Snapshot struct {
 	plan    plan
-	trusted map[string]filters
+	trusted trusted
 	before  state
 	kept    []kept
 }
@@ -123,7 +124,7 @@ func Take(ctx context.Context, r Rules) (*Snapshot, error) {
 			return nil, err
 		}
 	}
-	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(map[string]filters), before: *newState()}
+	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(trusted), before: *newState()}
 	if err = p.captureControl(ctx, &s.before); err != nil {
 		return nil, err
 	}
@@ -685,8 +686,9 @@ type config struct {
 	sum     string   // of the repository's own
 	files   []string // that belong to it, apart from the main one
 	message string   // of Git, if it can't read it
-	// Those in the repository, and those that the owner set up for all of them.
-	own, everywhere filters
+	// What is in effect here, all that the repository itself has, also if it isn't,
+	// and what the owner set up for every repository.
+	here, own, outside filters
 }
 
 // config reads Git's config. The repository's own includes a file that only this
@@ -697,7 +699,7 @@ type config struct {
 // that it includes from in here.
 func (c *checkout) config(ctx context.Context) (out config, err error) {
 	main := filepath.Join(c.common, "config")
-	out = config{files: []string{filepath.Join(c.gitDir, "config.worktree")}, own: filters{}, everywhere: filters{}}
+	out = config{files: []string{filepath.Join(c.gitDir, "config.worktree")}, here: filters{}, own: filters{}, outside: filters{}}
 	list, message, err := tryGit(ctx, c.root, "config", "--list", "--includes", "--show-scope", "--show-origin", "-z")
 	if err != nil {
 		return out, err
@@ -716,9 +718,10 @@ func (c *checkout) config(ctx context.Context) (out config, err error) {
 	fields := strings.Split(list, "\x00") // scope, origin, and the key and value
 	for i := 0; i+2 < len(fields); i += 3 {
 		scope, origin, entry := fields[i], fields[i+1], fields[i+2]
+		out.here.add(entry)
 		name, isFile := strings.CutPrefix(origin, "file:")
 		if !isFile {
-			out.everywhere.add(entry)
+			out.outside.add(entry)
 			continue
 		}
 		path := paths[origin]
@@ -732,7 +735,7 @@ func (c *checkout) config(ctx context.Context) (out config, err error) {
 		mine := scope == "local" || scope == "worktree" || c.holds(path)
 		include(path, entry, mine)
 		if !mine {
-			out.everywhere.add(entry)
+			out.outside.add(entry)
 			continue
 		}
 		out.own.add(entry)
@@ -742,7 +745,7 @@ func (c *checkout) config(ctx context.Context) (out config, err error) {
 			kept = append(kept, entry)
 		}
 	}
-	read, idle := slices.Collect(maps.Values(paths)), filters{}
+	read := slices.Collect(maps.Values(paths))
 	for i := 0; i < len(named); i++ { // which grows
 		if info, err := os.Stat(named[i]); err != nil || !info.Mode().IsRegular() || slices.Contains(read, named[i]) {
 			continue
@@ -753,11 +756,9 @@ func (c *checkout) config(ctx context.Context) (out config, err error) {
 		}
 		for entry := range strings.SplitSeq(list, "\x00") {
 			include(named[i], entry, true)
-			idle.add(entry)
+			out.own.add(entry)
 		}
 	}
-	maps.Copy(idle, out.own) // what is in use comes first
-	out.own = idle
 	out.sum, out.files = hash([]byte(strings.Join(kept, "\x00"))), unique(append(out.files, named...))
 	return out, nil
 }
@@ -782,8 +783,12 @@ func includes(from, entry string) string {
 	if key != "include.path" && !(strings.HasPrefix(key, "includeif.") && strings.HasSuffix(key, ".path")) || path == "" {
 		return ""
 	}
-	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+	if rest, ok := strings.CutPrefix(path, "~"); ok {
+		name, rest, _ := strings.Cut(rest, "/")
 		home, _ := os.UserHomeDir()
+		if u, err := user.Lookup(name); err == nil {
+			home = u.HomeDir
+		}
 		path = filepath.Join(home, rest)
 	} else if !filepath.IsAbs(path) {
 		path = filepath.Join(filepath.Dir(from), path)

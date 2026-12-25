@@ -135,11 +135,13 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 				results[i].Error = err.Error()
 				continue
 			}
-			info.Workdir, info.Branch = checkout.Dir, checkout.Branch
-			results[i].Worktree, results[i].Branch, results[i].checkout = checkout.Root, checkout.Branch, checkout
 			if err := checkout.Apply(ctx, patch); err != nil {
 				results[i].Error = err.Error()
-			} else if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
+				continue
+			}
+			info.Workdir, info.Branch = checkout.Dir, checkout.Branch
+			results[i].Worktree, results[i].Branch, results[i].checkout = checkout.Root, checkout.Branch, checkout
+			if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
 			}
 		}

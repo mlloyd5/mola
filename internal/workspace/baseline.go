@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,19 +46,19 @@ func ReadPatch(path, digest string) ([]byte, error) {
 }
 
 // Apply stages the accepted patch only in an isolated checkout. This keeps
-// accepted new files tracked for the following round's cumulative diff.
+// accepted new files tracked for the following round's cumulative diff. If it
+// fails, w is removed: no agent has worked in it.
 func (w *Checkout) Apply(ctx context.Context, patch []byte) error {
-	if len(patch) == 0 || !w.trust.limited() {
-		return apply(ctx, w.Root, patch, nil)
+	if len(patch) == 0 {
+		return nil
 	}
-	env, err := w.quiet(ctx)
-	if err != nil {
-		return err
+	if w.trust.limited() {
+		return w.fill(ctx, patch, func(env []string) error { return apply(ctx, w.Root, patch, env) })
 	}
-	if err := apply(ctx, w.Root, patch, env); err != nil {
-		return err
+	if err := apply(ctx, w.Root, patch, nil); err != nil {
+		return errors.Join(err, w.remove(ctx, "--force"))
 	}
-	return w.isComplete(ctx)
+	return nil
 }
 
 func apply(ctx context.Context, root string, patch []byte, env []string) error {

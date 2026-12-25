@@ -43,26 +43,31 @@ type Checkout struct {
 // worked in w, by key. They can hold a password, so it has only their hashes.
 func (w *Checkout) Recorded() map[string]string {
 	sums := map[string]string{}
-	for key, value := range w.trust.of(w.common) {
-		sums[key] = hash([]byte(value))
+	for key, values := range w.trust.of(w.common) {
+		for _, value := range values {
+			sums[key] += hash([]byte(value)) + " "
+		}
 	}
 	return sums
 }
 
 // find returns the checkout at w.Root, and a context with the filters that it had
-// before an agent worked in it. Without a record, as an older Mola left none, that
-// has no filter of the repository's own config.
+// before an agent worked in it, or that it has now if no agent has limits.
+// Without a record, as an older Mola left none, that has no filter of the
+// repository's own config.
 func (w *Checkout) find(ctx context.Context) (context.Context, *checkout, error) {
 	c, err := mustFind(ctx, w.Root)
 	if err != nil {
 		return nil, nil, err
 	}
 	if w.trust != nil {
-		return w.trust.Begin(ctx, false), c, nil
+		return w.trust.Begin(ctx, false, w.Root), c, nil
 	}
-	own, _, err := c.filters(ctx)
-	maps.DeleteFunc(own, func(key, value string) bool { return w.Filters[key] != hash([]byte(value)) })
-	return context.WithValue(ctx, trustedKey{}, map[string]filters{c.common: own}), c, err
+	now, err := c.filters(ctx)
+	for key, values := range now.own {
+		now.own[key] = slices.DeleteFunc(values, func(v string) bool { return !strings.Contains(w.Filters[key], hash([]byte(v))) })
+	}
+	return context.WithValue(ctx, trustedKey{}, trusted{c.common: now.own}), c, err
 }
 
 func mustFind(ctx context.Context, dir string) (*checkout, error) {
@@ -73,33 +78,43 @@ func mustFind(ctx context.Context, dir string) (*checkout, error) {
 	return c, err
 }
 
-// quiet is the package's quiet for w.
-func (w *Checkout) quiet(ctx context.Context) ([]string, error) {
-	ctx, c, err := w.find(ctx)
-	if err != nil {
-		return nil, err
+// fill lets do write files to w, which Mola has just made: those of its commit,
+// or of a patch. do gets the environment for its Git. If a file needs a filter
+// that is off, or anything goes wrong, w is removed: nobody has worked in it.
+func (w *Checkout) fill(ctx context.Context, patch []byte, do func(env []string) error) error {
+	c, env, off, err := w.writing(ctx)
+	if err == nil {
+		err = c.canWrite(ctx, env, off, patch)
 	}
-	return c.quiet(ctx)
-}
-
-// isComplete returns an error if a file in w lacks what a filter that is turned
-// off would have made of it.
-func (w *Checkout) isComplete(ctx context.Context) error {
-	ctx, c, err := w.find(ctx)
-	if err != nil {
-		return err
+	if err == nil {
+		err = do(env)
 	}
-	files, err := lsFiles(ctx, c.root, nil, nil)
-	if err != nil {
-		return err
-	}
-	var names []string
-	for _, e := range files {
-		if strings.HasPrefix(e.mode, "100") { // no link or submodule
-			names = append(names, e.name)
+	if err == nil {
+		if _, now, _, again := w.writing(ctx); again != nil || !slices.Equal(now, env) {
+			err = errors.Join(errors.New("the Git config changed while Mola wrote the files"), again)
 		}
 	}
-	return c.needs(ctx, "smudge", names)
+	if err == nil {
+		return nil
+	}
+	return errors.Join(w.unfetched("the new worktree", err), w.remove(ctx, "--force"))
+}
+
+// writing is overrides for a Git that writes files to w. What is off in the
+// checkout that w came from, or gone from there, is off here too.
+func (w *Checkout) writing(ctx context.Context) (c *checkout, env []string, off map[string]bool, err error) {
+	ctx, off = w.trust.Begin(ctx, false), map[string]bool{}
+	for _, dir := range []string{w.Repo, w.Root} {
+		if c, err = mustFind(ctx, dir); err != nil {
+			return nil, nil, nil, err
+		}
+		var more map[string]bool
+		if env, more, err = c.overrides(ctx, "smudge"); err != nil {
+			return nil, nil, nil, err
+		}
+		maps.Copy(off, more)
+	}
+	return c, quiet(env), off, nil
 }
 
 func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*Checkout, error) {
@@ -140,18 +155,20 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if _, err := os.Lstat(w.Root); !os.IsNotExist(err) {
 		return nil, fmt.Errorf("workspace path unavailable: %s", w.Root)
 	}
-	var env []string
+	add, env := []string{"worktree", "add", "-b", w.Branch, w.Root, w.Base}, []string(nil)
 	limited := b.Trust.limited() // hooks and new filters can then be an agent's
 	if limited {
-		if env, err = source.quiet(b.Trust.Begin(ctx, false)); err != nil {
+		if env, _, err = source.overrides(b.Trust.Begin(ctx, false), "smudge"); err != nil {
 			return nil, err
 		}
+		// Which filters apply shows only in the worktree itself.
+		add, env = slices.Insert(add, 2, "--no-checkout"), quiet(env)
 	}
-	switch b.Backend {
-	case Git:
-		_, err = commandWith(ctx, repo, env, Git, "worktree", "add", "-b", w.Branch, w.Root, w.Base)
-	case Worktrunk:
-		_, err = commandWith(ctx, repo, env, "wt", "switch", "--create", w.Branch, "--base", w.Base, "--path", w.Root, "--no-cd", "--no-hooks")
+	switch {
+	case b.Backend == Git, b.Backend == Worktrunk && limited: // wt can't leave out the files
+		_, err = commandWith(ctx, repo, env, Git, add...)
+	case b.Backend == Worktrunk:
+		_, err = command(ctx, repo, "wt", "switch", "--create", w.Branch, "--base", w.Base, "--path", w.Root, "--no-cd", "--no-hooks")
 	default:
 		return nil, fmt.Errorf("unknown workspace backend %q", b.Backend)
 	}
@@ -167,10 +184,12 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 		return nil, fmt.Errorf("workspace %s: expected base %s, got %s", w.Root, w.Base, head)
 	}
 	if limited {
-		if err := w.isComplete(ctx); err != nil { // nobody has worked in it
-			return nil, errors.Join(fmt.Errorf("new worktree of %s: %w", repo, err), w.remove(ctx))
+		if err := w.fill(ctx, nil, func(env []string) error {
+			_, err := commandWith(ctx, w.Root, env, Git, "reset", "--hard", "--no-recurse-submodules")
+			return err
+		}); err != nil {
+			return nil, fmt.Errorf("new worktree of %s: %w", repo, err)
 		}
-		return w, nil
 	}
 	c, err := mustFind(ctx, w.Root)
 	if err != nil {
@@ -328,12 +347,16 @@ func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
 	return w.remove(ctx)
 }
 
-func (w *Checkout) remove(ctx context.Context) error {
-	env, err := w.quiet(ctx) // Git looks at the files first, as Inspect did
+func (w *Checkout) remove(ctx context.Context, flags ...string) error {
+	ctx, c, err := w.find(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = commandWith(ctx, w.Repo, env, Git, "worktree", "remove", w.Root)
+	env, _, err := c.overrides(ctx, "clean") // Git looks at the files first, as Inspect did
+	if err != nil {
+		return err
+	}
+	_, err = commandWith(ctx, w.Repo, quiet(env), Git, append(append([]string{"worktree", "remove"}, flags...), w.Root)...)
 	return err
 }
 

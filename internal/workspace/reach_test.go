@@ -158,10 +158,7 @@ func TestCheckpointKeepsTheOwnersFilter(t *testing.T) {
 	write(t, dir, "x.big", "content\n")
 	run(t, dir, "add", ".gitattributes", "x.big")
 	run(t, dir, "commit", "-qm", "big")
-	w, err := (&Batch{Backend: Git}).Create(t.Context(), dir, t.TempDir(), "r", "b")
-	if err != nil {
-		t.Fatal(err)
-	}
+	w := beforeLimits(t, dir)
 	patch := func() string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "p")
@@ -184,6 +181,26 @@ func TestCheckpointKeepsTheOwnersFilter(t *testing.T) {
 	if got := patch(); !strings.Contains(got, "+OTHER") {
 		t.Error(got)
 	}
+	// Git would run this one instead, and with none in its place, no filter.
+	run(t, dir, "config", "filter.up.process", "cat")
+	if _, err := w.Checkpoint(t.Context(), filepath.Join(t.TempDir(), "p"), nil); err == nil || !strings.Contains(err.Error(), "x.big needs the Git filter up") {
+		t.Error(err)
+	}
+}
+
+// An include of the owner's for another branch has no part in the patch.
+func TestCheckpointAsGitDoesIt(t *testing.T) {
+	t.Parallel()
+	dir := guarded(t)
+	write(t, dir, ".git/info/attributes", "* filter=x\n")
+	write(t, dir, ".git/release", "[filter \"x\"]\n\tclean = tr a-z A-Z\n")
+	run(t, dir, "config", "includeIf.onbranch:release/**.path", "release")
+	w := beforeLimits(t, dir)
+	write(t, w.Root, "main.go", "changed\n")
+	path := filepath.Join(t.TempDir(), "p")
+	if _, err := w.Checkpoint(t.Context(), path, nil); err != nil || !strings.Contains(readFile(t, path), "+changed") {
+		t.Error(readFile(t, path), err)
+	}
 }
 
 // Without its filter, a file would be in the patch with the wrong content.
@@ -195,10 +212,7 @@ func TestCheckpointNeedsItsFilters(t *testing.T) {
 	write(t, dir, "gone.big", "BIG\n")
 	run(t, dir, "add", ".")
 	run(t, dir, "commit", "-qm", "big")
-	w, err := (&Batch{Backend: Git}).Create(t.Context(), dir, t.TempDir(), "r", "b")
-	if err != nil {
-		t.Fatal(err)
-	}
+	w := beforeLimits(t, dir)
 	run(t, dir, "config", "filter.up.clean", "tr a-z A-Z") // nobody saw it before the agent
 	remove(t, w.Root, "gone.big")
 	write(t, w.Root, "main.go", "edited\n")
@@ -272,7 +286,16 @@ func TestPartialCloneOfTheOwner(t *testing.T) {
 	}
 	trust := &Trust{}
 	trust.Begin(t.Context(), true, dir)
-	if _, err := (&Batch{Backend: Git, Trust: trust}).Create(t.Context(), dir, t.TempDir(), "r", "c"); err != nil {
+	batch := &Batch{Backend: Git, Trust: trust}
+	if _, err := batch.Create(t.Context(), dir, t.TempDir(), "r", "c"); err != nil {
+		t.Error(err)
+	}
+	batch.bases = nil // so that it starts from the commit that comes now
+	write(t, source, "main.go", "newest\n")
+	run(t, source, "commit", "-qam", "newest")
+	run(t, dir, "fetch", "-q", "--filter=blob:none")
+	run(t, dir, "update-ref", "refs/heads/main", "origin/main")
+	if _, err := batch.Create(t.Context(), dir, t.TempDir(), "r", "d"); err == nil || !strings.Contains(err.Error(), "run git fetch --refetch --no-filter in "+realPath(dir)) {
 		t.Error(err)
 	}
 }

@@ -511,6 +511,36 @@ else echo big >x.big; git add x.big; fi`, flow)
 	}
 }
 
+// Nor does it matter later that the filter is new: not for the patch, and not
+// for removing a worktree in which nothing else changed.
+func TestFiltersOfAnAgentWithoutLimitsCount(t *testing.T) {
+	const flow = `
+steps:
+  x: {parallel: {agent: free, prompt: hi, count: 2, concurrency: 1, worktree: true, checkpoint: tracked, select: vote}}
+`
+	for _, retention := range []string{"keep-dirty", "all"} {
+		t.Run(retention, func(t *testing.T) {
+			e, fl := limitedProject(t, "access: edit", `git config filter.up.clean "tr a-z A-Z"; echo '*.big filter=up' >.gitattributes
+echo big >x.big; git add .; git commit -qm x; touch -t 202001010000 x.big`, flow)
+			e.Project.Settings.Workspace.Retention = retention
+			r, _ := runFlow(t, e, fl, nil)
+			wantSucceeded(t, r)
+			_, err := e.Cleanup(t.Context(), r.ID, true)
+			must(t, err)
+			cs, err := e.Store.RunCandidates(t.Context(), r.ID)
+			must(t, err)
+			for _, c := range cs {
+				if patch := read(t, c.Patch); !strings.Contains(patch, "+BIG") {
+					t.Error(patch)
+				}
+				if _, err := os.Stat(c.Worktree); c.Winner != (err == nil) {
+					t.Error("winner:", c.Winner, err)
+				}
+			}
+		})
+	}
+}
+
 // Mola looks at a losing worktree with the filters that the owner had, among
 // them one from a before hook, and not with one from another branch's agent.
 func TestLosersAreRetiredWithTheOwnersFilters(t *testing.T) {

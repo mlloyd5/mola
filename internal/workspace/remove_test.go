@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,10 +21,7 @@ func TestRemoveRunsNothingOfTheAgents(t *testing.T) {
 	for _, trap := range []string{"filter", "monitor"} {
 		t.Run(trap, func(t *testing.T) {
 			dir, ran := guarded(t), filepath.Join(t.TempDir(), "ran")
-			w, err := (&Batch{Backend: Git}).Create(t.Context(), dir, t.TempDir(), "r", "b")
-			if err != nil {
-				t.Fatal(err)
-			}
+			w := beforeLimits(t, dir)
 			touch := "touch '" + ran + "'"
 			if trap == "filter" {
 				run(t, dir, "config", "filter.x.clean", touch+"; cat")
@@ -122,6 +120,18 @@ func TestTrustEndsWhenTheFirstAgentStarts(t *testing.T) {
 		t.Error(err)
 	}
 	has("filter.hook.clean")
+}
+
+// beforeLimits is a worktree from just before the first agent with limits.
+func beforeLimits(t *testing.T, dir string) *Checkout {
+	t.Helper()
+	trust := &Trust{}
+	w, err := (&Batch{Backend: Git, Trust: trust}).Create(t.Context(), dir, t.TempDir(), "r", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust.Begin(t.Context(), true, dir, w.Root)
+	return w
 }
 
 // touching is a hook that shows that it ran.
@@ -255,6 +265,16 @@ func TestNewWorktreeRunsNoNewFilter(t *testing.T) {
 	set := func(key string) func(dir, program string) {
 		return func(dir, program string) { run(t, dir, "config", key, program) }
 	}
+	hidden := func(program string) string { return "[filter \"x\"]\n\tsmudge = " + program + "\n" }
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := func(dir, program string) {
+		write(t, dir, ".git/x.inc", hidden(program))
+		up := strings.Repeat("/..", strings.Count(realPath(me.HomeDir), "/"))
+		run(t, dir, "config", "includeIf.onbranch:mola/**.path", "~"+me.Username+up+realPath(dir)+"/.git/x.inc")
+	}
 	for name, c := range map[string]struct {
 		before func(dir string)
 		plant  func(dir, program string)
@@ -269,8 +289,55 @@ func TestNewWorktreeRunsNoNewFilter(t *testing.T) {
 			write(t, dir, "ci.gitconfig", "[filter \"x\"]\n\tsmudge = "+program+"\n")
 		}, ""},
 		"known":   {owners, func(_, _ string) {}, "M\n"},
-		"changed": {owners, set("filter.x.smudge"), "M\n"},
-		"removed": {owners, func(dir, _ string) { run(t, dir, "config", "--unset", "filter.x.smudge") }, "M\n"},
+		"changed": {owners, set("filter.x.smudge"), ""},
+		"removed": {owners, func(dir, _ string) { run(t, dir, "config", "--unset", "filter.x.smudge") }, ""},
+		"no longer required": {func(dir string) {
+			owners(dir)
+			run(t, dir, "config", "filter.x.required", "true")
+		}, func(dir, _ string) { run(t, dir, "config", "filter.x.required", "false") }, ""},
+		"in the config of a worktree": {needed, func(dir, program string) {
+			run(t, dir, "config", "extensions.worktreeConfig", "true")
+			write(t, dir, ".git/config.worktree", "[include]\n\tpath = ../x.inc\n") // copied to .git/worktrees/x
+			write(t, dir, ".git/worktrees/x.inc", hidden(program))
+		}, ""},
+		"through a link": {needed, func(dir, program string) {
+			write(t, dir, ".git/d/x.inc", hidden(program))
+			write(t, dir, ".git/d/e/f", "")
+			link(t, dir+"/.git/d/e", dir, ".git/l")
+			run(t, dir, "config", "includeIf.onbranch:mola/**.path", "l/../x.inc")
+		}, ""},
+		"by the name of a user": {needed, byName, ""},
+		"known, by the name of a user": {func(dir string) {
+			needed(dir)
+			byName(dir, "tr a-z A-Z")
+		}, func(_, _ string) {}, "M\n"},
+		"known, for another branch": {func(dir string) {
+			needed(dir)
+			write(t, dir, ".git/x.inc", hidden("tr a-z A-Z"))
+			run(t, dir, "config", "includeIf.onbranch:release/**.path", "x.inc")
+		}, func(_, _ string) {}, "m\n"},
+		"known, only for the project's branch": {func(dir string) {
+			needed(dir)
+			write(t, dir, ".git/x.inc", hidden("tr a-z A-Z"))
+			run(t, dir, "config", "includeIf.onbranch:main.path", "x.inc")
+		}, func(_, _ string) {}, "m\n"},
+		"left out of the checkout": {func(dir string) {
+			write(t, dir, ".git/info/attributes", "*.go filter=x\n")
+			run(t, dir, "sparse-checkout", "set", "--no-cone", "/flows", "!/main.go")
+		}, set("filter.x.smudge"), "-"},
+		"no longer left out": {func(dir string) {
+			needed(dir)
+			run(t, dir, "sparse-checkout", "set", "--no-cone", "/flows")
+			run(t, dir, "sparse-checkout", "disable")
+		}, set("filter.x.smudge"), ""},
+		"line ends that Git would change": {func(dir string) {
+			needed(dir)
+			write(t, dir, "main.go", "m\r\n")
+			run(t, dir, "commit", "-qam", "CRLF")
+			write(t, dir, ".gitattributes", "*.go text\n")
+			run(t, dir, "add", ".gitattributes")
+			run(t, dir, "commit", "-qm", "attributes")
+		}, set("filter.x.smudge"), ""},
 		"known, by an include for worktrees": {func(dir string) {
 			needed(dir)
 			onlyInWorktrees(t, dir, "[filter \"x\"]\n\tsmudge = tr a-z A-Z\n")
@@ -286,7 +353,11 @@ func TestNewWorktreeRunsNoNewFilter(t *testing.T) {
 				if c.want != "" && err != nil || c.want == "" && (err == nil || !strings.Contains(err.Error(), "needs the Git filter x, which is turned off") || !strings.Contains(err.Error(), "repos: in mola.yaml")) {
 					t.Fatal(err)
 				}
-				if err == nil && readFile(t, w.Root+"/main.go") != c.want {
+				if c.want == "-" {
+					if _, err := os.Stat(w.Root + "/main.go"); err == nil {
+						t.Error("the file is there")
+					}
+				} else if err == nil && readFile(t, w.Root+"/main.go") != c.want {
 					t.Error(readFile(t, w.Root+"/main.go"))
 				}
 				if list, err := command(t.Context(), dir, Git, "worktree", "list"); err != nil || c.want == "" && strings.Contains(list, "\n") {
@@ -315,11 +386,111 @@ func TestAppliedPatchRunsNoNewFilter(t *testing.T) {
 			if err := w.Apply(t.Context(), []byte(patch)); (err == nil) != fine || !fine && !strings.Contains(err.Error(), "a.big needs the Git filter x") {
 				t.Error(name, err)
 			}
+			if _, err := os.Stat(w.Root); (err == nil) != fine {
+				t.Error(name, "there:", err == nil)
+			}
 		}
 		if _, err := os.Stat(ran); err == nil {
 			t.Error("it ran")
 		}
 	})
+}
+
+// Whoever changes the config just then may have got a filter to run.
+func TestConfigThatChangesUnderANewWorktree(t *testing.T) {
+	t.Parallel()
+	dir := guarded(t)
+	w := beforeLimits(t, dir)
+	err := w.fill(t.Context(), nil, func([]string) error {
+		run(t, dir, "config", "filter.x.smudge", "cat")
+		return nil
+	})
+	if _, there := os.Stat(w.Root); err == nil || !strings.Contains(err.Error(), "config changed") || there == nil {
+		t.Error(err, there)
+	}
+}
+
+// With LFS, a file is as Git alone would make it, or there is no worktree. It is
+// never the pointer that Git has.
+func TestNewWorktreeHasNoPointers(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	const skip = "[filter \"lfs\"]\n\tsmudge = git-lfs smudge --skip -- %f\n\tprocess = git-lfs filter-process --skip\n"
+	type begin func(limited bool, dirs ...string)
+	include := func(config string) func(dir string, begin begin) {
+		return func(dir string, begin begin) {
+			write(t, dir, ".git/ci.inc", config)
+			run(t, dir, "config", "includeIf.onbranch:ci/**.path", "ci.inc")
+			begin(true, dir)
+		}
+	}
+	for name, c := range map[string]struct {
+		global string // how LFS is set up for all repositories
+		set    func(dir string, begin begin)
+		real   bool // or an error
+	}{
+		"include for another branch":        {"--force", include(skip), true},
+		"include that leaves out all files": {"--force", include("[lfs]\n\tfetchexclude = *\n"), true},
+		"another checkout": {"--force", func(dir string, begin begin) {
+			docs := filepath.Join(t.TempDir(), "docs")
+			run(t, dir, "config", "extensions.worktreeConfig", "true")
+			run(t, dir, "worktree", "add", "-q", "-b", "docs", docs)
+			run(t, docs, "lfs", "install", "--worktree", "--skip-smudge")
+			begin(true, dir, docs)
+		}, true},
+		"removed before the agent": {"--force", func(dir string, begin begin) {
+			run(t, dir, "config", "lfs.fetchexclude", "*")
+			begin(false, dir)
+			run(t, dir, "config", "--unset", "lfs.fetchexclude")
+			begin(true, dir)
+		}, true},
+		"repository that is known late": {"--skip-smudge", func(dir string, begin begin) {
+			run(t, dir, "lfs", "install", "--local")
+			begin(true)
+		}, false},
+		"set up during the run": {"--skip-smudge", func(dir string, begin begin) {
+			begin(true, dir)
+			run(t, dir, "lfs", "install", "--local")
+		}, false},
+		"changed during the run": {"", func(dir string, begin begin) {
+			run(t, dir, "lfs", "install", "--local", "--skip-smudge")
+			begin(true, dir)
+			run(t, dir, "lfs", "install", "--local", "--force")
+		}, false},
+		"set up twice": {"--force", func(dir string, begin begin) {
+			begin(true, dir)
+			run(t, dir, "lfs", "install", "--local")
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "config"))
+			if c.global != "" {
+				run(t, t.TempDir(), "lfs", "install", "--skip-repo", c.global)
+			}
+			for _, backend := range []string{Git, Worktrunk} {
+				dir, trust := guarded(t), &Trust{}
+				run(t, dir, "-c", "filter.lfs.process=git-lfs filter-process", "add", largeFile(t, dir), ".gitattributes")
+				run(t, dir, "commit", "-qm", "large file")
+				c.set(dir, func(limited bool, dirs ...string) { trust.Begin(t.Context(), limited, dirs...) })
+				w, err := (&Batch{Backend: backend, Trust: trust}).Create(t.Context(), dir, t.TempDir(), "r", "c")
+				if !c.real && (err == nil || !strings.Contains(err.Error(), "a.bin needs the Git filter lfs") || !strings.Contains(err.Error(), "changed during the run")) || c.real && err != nil {
+					t.Error(backend, err)
+				}
+				if err == nil && readFile(t, w.Root+"/a.bin") != "content\n" {
+					t.Error(backend, readFile(t, w.Root+"/a.bin"))
+				}
+			}
+		})
+	}
+}
+
+// largeFile returns the name of a new file that LFS has to look after.
+func largeFile(t *testing.T, dir string) string {
+	t.Helper()
+	write(t, dir, ".gitattributes", "*.bin filter=lfs\n")
+	write(t, dir, "a.bin", "content\n")
+	return "a.bin"
 }
 
 // A filter of the owner's own config can still go by that of the repository.
@@ -341,11 +512,14 @@ func TestNewWorktreeStartsNothingOfAnAgentThroughLFS(t *testing.T) {
 		run(t, dir, "add", ".")
 		run(t, dir, "commit", "-qm", "large file")
 		run(t, dir, "remote", "add", "origin", "ssh://git@127.0.0.1:1/x")
+		run(t, dir, "config", "credential.helper", "!true")
 	}
 	for name, c := range map[string]struct {
 		config map[string]string
 		gone   bool // the file has to be downloaded
 	}{
+		"errors":    {map[string]string{"remote.origin.url": server.URL + "/x", "lfs.skipdownloaderrors": "true"}, true},
+		"include":   {map[string]string{"remote.origin.url": server.URL + "/x", "includeIf.gitdir:**/worktrees/**.path": "x.inc"}, true},
 		"ssh":       {map[string]string{"core.sshCommand": "PROGRAM"}, true},
 		"transfer":  {map[string]string{"lfs.standalonetransferagent": "x", "lfs.customtransfer.x.path": "PROGRAM"}, true},
 		"password":  {map[string]string{"remote.origin.url": server.URL + "/x", "credential.helper": "PROGRAM"}, true},
@@ -356,6 +530,7 @@ func TestNewWorktreeStartsNothingOfAnAgentThroughLFS(t *testing.T) {
 			withLimits(t, set, func(t *testing.T, dir string, create func(string) (*Checkout, error)) {
 				ran := filepath.Join(t.TempDir(), "ran")
 				touching(t, filepath.Dir(ran), "program", ran)
+				write(t, dir, ".git/x.inc", "[credential]\n\thelper = "+filepath.Dir(ran)+"/program\n")
 				for key, value := range c.config {
 					run(t, dir, "config", key, strings.ReplaceAll(value, "PROGRAM", filepath.Dir(ran)+"/program"))
 				}
@@ -408,7 +583,7 @@ func TestHooksInConfigAreOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env, err := c.quiet(t.Context())
+	env, _, err := c.overrides(t.Context(), "smudge")
 	if i := slices.IndexFunc(env, func(s string) bool { return strings.HasSuffix(s, "=hook.x.enabled") }); err != nil || i < 0 || !strings.HasSuffix(env[i+1], "=false") {
 		t.Error(env, err)
 	}

@@ -2,7 +2,9 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"slices"
 	"sync"
 )
 
@@ -12,9 +14,14 @@ import (
 // Git hooks and with only these filters. The zero value is ready to use.
 type Trust struct {
 	mu      sync.Mutex
-	started bool               // an agent with limits has
-	filters map[string]filters // by the Git directory that all worktrees share
+	started bool // an agent with limits has
+	trusted trusted
 }
+
+// trusted has all filters that a repository had, by the Git directory that its
+// worktrees share, and those that were in effect in a checkout, by its top.
+// Contexts share it, so it never changes.
+type trusted map[string]filters
 
 // Begin is for just before an agent starts, after the hooks before it. The
 // context that it returns is for all that looks at the workspace because of that
@@ -24,39 +31,45 @@ func (t *Trust) Begin(ctx context.Context, limited bool, dirs ...string) context
 	if !t.limited() {
 		var repos []*checkout
 		for _, dir := range unique(dirs) {
-			if c, err := findCheckout(ctx, dir); err == nil && c != nil {
+			if c, err := findCheckout(ctx, dir); err == nil {
 				repos = append(repos, c)
 			}
 		}
-		t.learn(ctx, repos...)
+		t.learn(ctx, repos...) // whoever looks at one that Git can't read notices
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.started = t.started || limited
-	return context.WithValue(ctx, trustedKey{}, maps.Clone(t.filters))
+	return context.WithValue(ctx, trustedKey{}, t.trusted)
 }
 
-// learn adds the filters that repos have now, unless it is too late for that.
-// If Git can't read the config of one, whoever looks there notices.
-func (t *Trust) learn(ctx context.Context, repos ...*checkout) {
+// learn adds the filters that repos have now. Once an agent with limits has
+// started, that is only what is in effect in a checkout that is new.
+func (t *Trust) learn(ctx context.Context, repos ...*checkout) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.started {
-		return
-	}
-	if t.filters == nil {
-		t.filters = map[string]filters{}
-	}
+	var errs []error
 	for _, c := range repos {
-		own, _, err := c.filters(ctx)
-		if err != nil {
+		if c == nil || t.started && t.trusted[c.root] != nil {
 			continue
 		}
-		all := filters{} // contexts have the old map
-		maps.Copy(all, t.filters[c.common])
-		maps.Copy(all, own)
-		t.filters[c.common] = all
+		now, err := c.filters(ctx)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		all := trusted{}
+		maps.Copy(all, t.trusted)
+		all[c.root] = now.here
+		if !t.started {
+			for key, values := range all[c.common] {
+				now.own[key] = unique(slices.Concat(values, now.own[key]))
+			}
+			all[c.common] = now.own
+		}
+		t.trusted = all
 	}
+	return errors.Join(errs...)
 }
 
 func (t *Trust) limited() bool {
@@ -68,5 +81,5 @@ func (t *Trust) limited() bool {
 func (t *Trust) of(common string) filters {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.filters[common]
+	return t.trusted[common]
 }

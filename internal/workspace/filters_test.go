@@ -106,6 +106,7 @@ func TestFiltersArePerRepository(t *testing.T) {
 	}
 	ctx := (&Trust{}).Begin(t.Context(), true, dir, lib)
 	for repo, program := range map[string]string{dir: "tr a-z A-Z", lib: "tr a-z b-za"} {
+		run(t, repo, "config", "filter.a=b.clean", "cat")
 		if c, err := findCheckout(ctx, repo); err != nil {
 			t.Error(err)
 		} else if env, off, err := c.overrides(ctx, "clean"); err != nil || len(off) > 0 || !strings.HasSuffix(env[1], "="+program) {
