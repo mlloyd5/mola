@@ -43,6 +43,9 @@ func (o operator) work(ctx context.Context) (map[string]routeRow, error) {
 			return nil, err
 		}
 		addRefused(ctx, o.p, st, rows)
+		if err := new(site).addEnds(ctx, st, rows); err != nil {
+			return nil, err
+		}
 	}
 	return byTicket(rows), nil
 }
@@ -174,7 +177,7 @@ func (o operator) held(r routeRow, blocked string) string {
 	case workRunning:
 		return "run " + r.run.ID + " is working on it; mola status -watch follows it"
 	case workReview:
-		return fmt.Sprintf("run %s finished; check it with mola show %s, then %s", r.run.ID, r.run.ID, o.accept(r))
+		return fmt.Sprintf("%s; check it with mola show %s, then %s", r.finished(), r.run.ID, o.accept(r))
 	case workFailed:
 		how := fmt.Sprintf("mola ticket note %s \"what to do better\" lets it start again", id)
 		switch {
@@ -183,7 +186,7 @@ func (o operator) held(r routeRow, blocked string) string {
 		case r.t.Status == ticketdb.StatusInProgress:
 			how = fmt.Sprintf("mola ticket release %s lets it start again", id)
 		}
-		return fmt.Sprintf("run %s: %s, see mola show %s; %s", r.run.Status, displayName(truncate(r.run.Error, 100)), r.run.ID, how)
+		return fmt.Sprintf("run %s: %s, see mola show %s; %s", r.run.Status, errorText(r.run), r.run.ID, how)
 	case workInProgress:
 		return "assigned to " + displayName(r.t.Assignee) + "; mola ticket release " + id + " takes it back"
 	case workQueued:
@@ -209,6 +212,10 @@ func (o operator) held(r routeRow, blocked string) string {
 	}
 	return ""
 }
+
+// errorText is why a run ended badly, short enough for one line of a report. The
+// file or reason that matters often comes last, after what Mola says about it.
+func errorText(r *store.Run) string { return displayName(truncate(oneLine(r.Error), 300)) }
 
 // spent says that r's flow won't run it again, and the ways on.
 func (o operator) spent(r routeRow) string {

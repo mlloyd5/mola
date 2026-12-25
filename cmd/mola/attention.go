@@ -639,7 +639,7 @@ func (e *entry) held(o operator, r routeRow) string {
 	case workCut:
 		why = "its run was interrupted; once its worker has stopped, "
 	case workReview:
-		why = "its run finished; "
+		why = "its run finished" + r.inBrackets() + "; "
 	case workFailed:
 		why = "its run failed; "
 		if r.refused != "" {
@@ -661,32 +661,27 @@ func (e *entry) held(o operator, r routeRow) string {
 }
 
 // accept asks whether to accept the work of r's run and do then, and says so
-// if the run failed.
+// if the run failed or left something to look at.
 func (r routeRow) accept(then string) string {
-	if r.state() != workFailed {
-		return "Accept the work and " + then
+	switch {
+	case r.state() == workFailed:
+		return "Run " + r.run.ID + " ended " + r.run.Status + r.inBrackets() + ". Accept its work anyway, and " + then
+	case len(r.ended) > 0:
+		return capitalize(r.finished()) + ". Accept its work and " + then
 	}
-	how := r.run.Status
-	if words := strings.Join(r.ended, ", "); words != "" {
-		how += " (" + words + ")"
-	}
-	return "Run " + r.run.ID + " ended " + how + ". Accept its work anyway, and " + then
+	return "Accept the work and " + then
 }
 
 // accepting is the same for a line of a list, which hides the rows that say
-// which runs failed.
+// how the runs ended.
 func (r routeRow) accepting() string {
-	if r.state() != workFailed {
-		return "accept run " + r.run.ID
+	switch {
+	case r.state() != workFailed:
+		return "accept run " + r.run.ID + r.inBrackets()
+	case len(r.ended) == 0 && r.run.Status != store.StatusFailed:
+		return "accept FAILED run " + r.run.ID + " (" + r.run.Status + ")"
 	}
-	out := "accept FAILED run " + r.run.ID
-	switch words := strings.Join(r.ended, ", "); {
-	case words != "":
-		out += " (" + words + ")"
-	case r.run.Status != store.StatusFailed:
-		out += " (" + r.run.Status + ")"
-	}
-	return out
+	return "accept FAILED run " + r.run.ID + r.inBrackets()
 }
 
 // released says what happens to r's ticket once its run no longer holds it,

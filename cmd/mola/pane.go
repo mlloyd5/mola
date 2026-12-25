@@ -87,7 +87,7 @@ func (m dashboard) textOf(r entry) []string {
 	if text == nil {
 		text = []string{strings.Join(strings.Fields(r.label), " ")}
 		if r.detail != "" {
-			text = append(text, "", r.detail)
+			text = append(text, "", oneLine(r.detail))
 		}
 	}
 	if r.more == nil {

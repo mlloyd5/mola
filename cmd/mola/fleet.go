@@ -464,13 +464,27 @@ func took(r *store.Run, at time.Time) time.Duration {
 	return at.Sub(r.StartedAt)
 }
 
+// finished says that r's run succeeded, and what is notable about it all the
+// same: a review can have findings, or say nothing because it is incomplete.
+func (r routeRow) finished() string {
+	return "run " + r.run.ID + " finished" + r.inBrackets()
+}
+
+// inBrackets is what is notable about how r's run ended, such as " (1 finding)".
+func (r routeRow) inBrackets() string {
+	if len(r.ended) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(r.ended, ", ") + ")"
+}
+
 // reason explains the state in one line.
 func (r routeRow) reason() string {
 	switch r.state() {
 	case workCut:
 		return "run " + r.run.ID + " lost its worker; make sure that it stopped and check what it did"
 	case workReview:
-		return "run " + r.run.ID + " finished; check its work"
+		return r.finished() + "; check its work"
 	case workFailed:
 		return whyEnded(r.run)
 	case workRunning:
