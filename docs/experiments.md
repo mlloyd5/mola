@@ -155,8 +155,6 @@ steps:
 
 The first run fixes the starting commit, called the seed. Every later run starts from **that commit plus the accepted patch**, not from your latest commit. The patch is cumulative. If your code has moved on, start an experiment with a new name.
 
-**With Git LFS, commit `.gitattributes` before the experiment.** If a patch adds both an LFS rule and the first file for it, the next round gets an LFS pointer instead of the file.
-
 The agents get `MOLA_EXPERIMENT`, `MOLA_PARENT_ATTEMPT` and `MOLA_BASELINE_SCORE`, and prompts can use `.Branch.Experiment`, `.Branch.Parent` and `.Branch.BaselineScore`. Before the first promotion there is no parent, and no score either unless you [measure the seed](#measured-decisions).
 
 ### What promote checks
