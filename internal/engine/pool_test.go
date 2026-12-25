@@ -246,6 +246,7 @@ func TestPoolMovesOnWithoutResults(t *testing.T) {
 		for _, strategy := range bandit.Strategies {
 			e, fl := setupProject(t, "harnesses:\n  hang: {command: [sleep, \"5\"]}\n  free: {command: [cat]}\nagents:\n"+c.agents+
 				"  p: {pool: [bad, good], strategy: "+strategy+c.pool+"}\n", "steps:\n  x: {agent: p, prompt: hi"+c.step+"}\n")
+			e.Rand = rand.New(rand.NewSource(1)) // thompson could pick bad every time
 			var arms []string
 			for range 6 {
 				r, _ := runFlow(t, e, fl, nil)
