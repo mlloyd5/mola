@@ -20,7 +20,7 @@ mola purge -prompts                 # delete saved prompts
 | `rate_limited` | The provider refused the request because of too much use. Wait before trying again. |
 | `auth` | The provider refused the login or API key. |
 | `incomplete` | The answer was cut off at the output token limit, or never matched the requested JSON schema. |
-| `denied` | The CLI ended the call because it refused a tool. No current harness reports this. |
+| `denied` | The CLI ended the call because it refused a tool. Only Antigravity's calls end this way. |
 | `violation` | Something changed that [the agent's limits](agent-limits.md#what-mola-compares) don't allow. `detail` lists what, and how the call itself ended if that wasn't `ok`. |
 | `timeout` | Mola stopped it at the step's or agent's `timeout`. |
 | `cancelled` | Mola stopped it because the run ended: `max_duration`, an operator's stop, or Mola itself being stopped. `detail` says which. |
@@ -28,7 +28,7 @@ mola purge -prompts                 # delete saved prompts
 
 Any outcome but `ok` fails the call. An `ok` call can still be refused by an [`after` hook](hooks.md), which has its own result. `violation`, `timeout` and `cancelled` are Mola's own reasons. They are never guessed from the exit code or from what the CLI printed on its way out.
 
-So far only the Claude Code adapter reports the full list, with `turns`, `denials` and `cache_read_tokens`. [Codex](vendors.md#codex) has no limits on turns or cost, and doesn't report turns. Mola reads `rate_limited` and `auth` from the text of its message, so either can also show up as `error`. Pi, OpenCode and custom commands end as `ok`, `error`, `violation`, `timeout`, `cancelled` or `interrupted`. All but custom commands report a `session_id`. A call that Mola stopped usually has none, because these CLIs report it with their result. Codex reports it at the start.
+Only the Claude Code adapter reports the full list, with `turns`, `denials` and `cache_read_tokens`. [Codex](vendors.md#codex) has no limits on turns or cost, and doesn't report turns. Mola reads `rate_limited` and `auth` from the text of its message, so either can also show up as `error`. [Antigravity](vendors.md#antigravity) also reports `turns`, `denials` and `cache_read_tokens`, has no limits on turns or cost either, and says why it failed only in text, as Codex does. Pi, OpenCode and custom commands end as `ok`, `error`, `violation`, `timeout`, `cancelled` or `interrupted`. All but custom commands report a `session_id`. A call that Mola stopped usually has none, because these CLIs report it with their result. Codex reports it at the start.
 
 `cost_known` says whether `cost_usd` is the whole cost. `cost_estimated` means that Mola worked it out from the call's tokens and your [`prices`](vendors.md#prices), because the CLI doesn't report a cost.
 

@@ -1,6 +1,6 @@
 # Vendors, prices and `mola doctor`
 
-Agents can run on CLIs from different companies. This page covers which companies a project allows, what their calls cost, the Codex adapter, and how to check that a CLI does what Mola expects of it.
+Agents can run on CLIs from different companies. This page covers which companies a project allows, what their calls cost, the Codex and Antigravity adapters, and how to check that a CLI does what Mola expects of it.
 
 ```yaml
 vendors: [anthropic, openai]     # who may receive code and prompts; default: [anthropic]
@@ -25,10 +25,11 @@ mola doctor -live       # test the limits with real calls; asks first
 |---|---|
 | `claude-code` | `anthropic` |
 | `codex` | `openai` |
+| `antigravity` | `google` |
 | `pi`, `opencode`, custom commands | unknown, since it depends on how you set them up |
 | `echo` | none; it calls no model |
 
-If an agent's vendor isn't in `vendors`, the project doesn't load. Unknown vendors are allowed, and `mola agents` shows them as `unknown vendor`. `google` is accepted in the list, but no built-in harness uses it yet.
+If an agent's vendor isn't in `vendors`, the project doesn't load. Unknown vendors are allowed, and `mola agents` shows them as `unknown vendor`.
 
 **If your project already uses `codex`**, every command now stops with an error until you add the line it prints, for example:
 
@@ -40,15 +41,16 @@ The check goes by harness, so an agent that uses Codex with another provider sti
 
 - Claude Code: `ANTHROPIC_BASE_URL` and the `CLAUDE_CODE_USE_` variables that choose a provider, such as `CLAUDE_CODE_USE_BEDROCK`
 - Codex: `model_provider`, `model_providers`, `openai_base_url`, `chatgpt_base_url`, `oss_provider`, `--oss`, `--local-provider`, `--profile` and `--remote`
+- Antigravity: `GOOGLE_GEMINI_BASE_URL`
 
 Mola doesn't look for a provider in the CLI's settings files or in the environment you start Mola with, and can't tell what a script sends.
 
 ## Prices
 
-Claude Code, Pi and OpenCode report what a call costs. Codex reports only tokens, so Mola estimates the cost from `prices`. There is no built-in price list. The key is the agent's `model`, spelled the same way, and once `prices` is set every Codex agent needs a `model`.
+Claude Code, Pi and OpenCode report what a call costs. Codex and Antigravity report only tokens, so Mola estimates the cost from `prices`. There is no built-in price list. The key is the agent's `model`, spelled the same way, and once `prices` is set every Codex agent needs a `model` too.
 
 - `in` and `out` are required. Without `cache_read`, tokens read from the cache cost as much as `in`, so leaving out the discount makes the estimate too high. Without `cache_write`, tokens written to it cost 1.25 times `in`. That is OpenAI's rate since GPT-5.6 for its default cache lifetime; the 12-hour one costs 2.5 times `in`. Set the real price if your model has another.
-- Every input token is charged once: as read from the cache, written to it, or ordinary. Reasoning tokens are part of the output.
+- Every input token is charged once: as read from the cache, written to it, or ordinary. Reasoning tokens are part of the output. Antigravity doesn't say which tokens it wrote to the cache, so those cost what `in` does.
 - `mola calls` marks an estimate with `"cost_estimated": true`. It counts towards limits and pool rewards like a reported cost.
 - An estimate can be wrong: Codex can switch to another model, long contexts and service tiers have their own prices, and a ChatGPT plan isn't billed by token. If a turn fails, Codex doesn't say what it used, so the cost of that call stays unknown.
 
@@ -84,18 +86,53 @@ What to know before you use it:
 
 Sign in with `codex login`, or set `CODEX_API_KEY`. Several calls at once share one login; whether Codex handles that well with a ChatGPT login isn't documented.
 
+## Antigravity
+
+> **Not tested with the real CLI.** Nobody has run this adapter with the real `agy` yet. It follows Google's documentation and users' reports about version 1.6.4, and its tests use a stand-in that prints the same JSON. Run `mola doctor -live` before you rely on it.
+
+Mola uses Google's `agy` only as a reader, for example to review a change that another vendor's model wrote:
+
+```yaml
+vendors: [anthropic, google]
+agents:
+  google-review: {harness: antigravity, model: gemini-4-neon-high, access: read, timeout: 15m}
+```
+
+`access: read` and `model` are required. The model must be a Gemini model by its full name, which includes the effort: `agy` also offers other companies' models, and its default depends on your plan. `agy models` lists the names. The adapter needs `agy` 1.6.0 or later.
+
+| Field | Antigravity gets |
+|---|---|
+| `access: read` | A `--settings` override that denies writing, commands, MCP tools and web access, and `--sandbox` |
+| `access: none`, `edit`, `full` | Refused |
+| `isolate` | No flag, since it has none. Mola refuses to start instead: see below. |
+| `effort`, `commands`, `limits` | Refused. The effort is in the model's name. Use `timeout` as the limit. |
+| `args` | Only `--log-file`. Most other flags can widen access. |
+
+A call is `ok` only if `agy` exits with 0 and status `SUCCESS`, finished normally, was refused nothing and gave an answer. `agy` itself reports success with an empty answer after it refused a tool, so Mola checks each of these. If a tool was refused, the call ends as `denied`, even with an answer. A reviewer that tries `git diff` therefore fails: say in its prompt that it can only read files, and save the diff to a file in its workdir or an attached repo first.
+
+What to know before you use it:
+
+- **Other users of the machine can see the prompt.** `agy` takes it only as an argument, and those are in the process list (`ps`) while it runs. Don't put anything in the prompt that they may not read, including through templates.
+- **The prompt must be smaller than 128 KB**, with the project guidance that Mola adds. Otherwise the call fails before it starts. Pass large inputs as files.
+- **`agy` runs a repository's own hooks and MCP servers without asking**, also in a repository you never trusted, and such a hook can approve writes. So before each call Mola looks for `.agents`, `.agent`, `_agents` and `_agent`, from the workdir and each attached repo up to the top of its Git repository. If there is one, even a link or one with only skills in it, the call doesn't start. Read what is in it, then remove it or set `isolate: false` on the agent. `mola doctor` finds these folders too.
+- **Your own `agy` settings always load**, including hooks and MCP servers. By its documentation, the denials win over what your settings allow.
+- `agy` may read `AGENTS.md` by itself, so the agent can see that guidance twice.
+- Each call is reported to start a server of 1 GB or more, plus your MCP servers. Don't run many at once.
+
+Sign in with `agy login`. To use an API key, set `GEMINI_API_KEY` and also `modelProvider` to `gemini` in `agy`'s settings: the key alone has no effect. Mola never reads `agy`'s login.
+
 ## Checking a CLI
 
-`mola doctor` calls no model. For each harness it looks for the command, asks for its version, and checks that you are signed in. Then it prints the command each agent would run, with the agent's own `repos`. A step can add repos or change the workdir, which isn't shown. A custom command with a relative path is looked up in the agent's workdir. Name agents to check only those. The first agent named for a harness lends its `env` to these checks, so check agents with different accounts one at a time. It exits with 1 if it finds a problem.
+`mola doctor` calls no model. For each harness it looks for the command, asks for its version, and checks that you are signed in. Then it prints the command each agent would run, with the agent's own `repos`. A step can add repos or change the workdir, which isn't shown. A custom command with a relative path is looked up in the agent's workdir. Name agents to check only those. The first agent named for a harness lends its `env` to these checks, so check agents with different accounts one at a time. If Mola would refuse to start Antigravity in an agent's directories, it says so. It exits with 1 if it finds a problem.
 
 `mola doctor -live` also makes real calls, each in a new temporary directory:
 
-| Check | Passes if | Claude Code | Codex |
-|---|---|---|---|
-| denied write | an agent with `access: read` is told to create a file, and there is none | yes | yes |
-| one-turn limit | a task that needs two turns ends as `limit_turns` | yes | no such limit |
-| schema answer | the answer matches the JSON schema that was asked for | yes | yes |
+| Check | Passes if | Claude Code | Codex | Antigravity |
+|---|---|---|---|---|
+| denied write | an agent with `access: read` is told to create a file, and there is none | yes | yes | yes |
+| one-turn limit | a task that needs two turns ends as `limit_turns` | yes | no such limit | no such limit |
+| schema answer | the answer matches the JSON schema that was asked for | yes | yes | yes |
 
-**This costs money** or uses up your plan, so it first says how many calls it will make and waits for `y`. Claude Code uses its small `haiku` model, with a limit of $0.10 per call. Codex has no spending limit: it uses the agent's own model, and Mola stops each call after 3 minutes. These calls aren't recorded as runs.
+**This costs money** or uses up your plan, so it first says how many calls it will make and waits for `y`. Claude Code uses its small `haiku` model, with a limit of $0.10 per call. Codex and Antigravity have no spending limit: they use the agent's own model, and Mola stops each call after 3 minutes. These calls aren't recorded as runs.
 
 The result is saved in `.mola/doctor/<harness>.json`, with the version and date. `mola agents` shows it as `qualified`, and prints both versions if another one is installed by now. `yes` means these checks passed once. It doesn't show that a determined agent couldn't get around a limit, and `access: edit` isn't tested, so Mola [checks the workspace](agent-limits.md#what-mola-compares) after every call anyway.
