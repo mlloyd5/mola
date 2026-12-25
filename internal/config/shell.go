@@ -343,7 +343,10 @@ func shellWords(run string, comments bool) []word {
 		}
 		cmd.output = outputOption.MatchString(w.text)
 		w.maybe = cmd.unsure
-		if w.loop = cmd.loop; cmd.name == "for" && cmd.loop == "" {
+		if w.text != "in" {
+			w.loop = cmd.loop
+		}
+		if cmd.name == "for" && cmd.loop == "" {
 			cmd.loop = w.text
 		}
 		cmd.last = len(out)

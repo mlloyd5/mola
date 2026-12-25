@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,7 +74,7 @@ func TestPoolWarnings(t *testing.T) {
 	}{
 		{"{pool: [a, b], strategy: epsilon, epsilon: 0.1, cost_weight: 1}", nil},
 		{"{pool: [a, b], strategy: epsilon, epsilon: 0}", nil}, // on purpose
-		{"{pool: [a, b], strategy: epsilon}", []string{"agent p: strategy epsilon without epsilon"}},
+		{"{pool: [a, b], strategy: epsilon}", []string{"agent p: strategy epsilon without epsilon only picks the member with the best mean"}},
 		{"{pool: [a, b], epsilon: 0.1}", []string{"agent p: epsilon has no effect with strategy thompson"}},
 		{"{pool: [a, b], reward: score, reward_objective: m}", nil},
 		{"{pool: [a, b], reward: score, reward_objective: nope}", []string{"agent p: reward_objective nope is no score step"}},
@@ -98,10 +99,33 @@ func TestTriggerWarnings(t *testing.T) {
 		"./gone.sh":               {"f: trigger: ./gone.sh doesn't exist"},
 		"sh gone.sh":              {"f: trigger: gone.sh doesn't exist"},
 		`"$HOME/bin/anywhere.sh"`: nil,
+		"nice -n 5 ./gone.sh":     {"f: trigger: ./gone.sh doesn't exist"},
+		"cd sub && ./gone.sh":     {"f: trigger: ./gone.sh doesn't exist"},
+		"cd sub && ./x.sh":        nil,
+		// The script can be there when its turn comes.
+		"for f in x; do sh sub/$f.sh; done":                       nil,
+		"for d in sub; do sh $d/x.sh; done":                       nil,
+		"cd ../ext && ./x.sh":                                     nil,
+		`cd "$HOME/tools" && ./x.sh`:                              nil,
+		"cd ~/tools && ./x.sh":                                    nil,
+		`cd "$(git rev-parse --show-toplevel)/scripts" && ./x.sh`: nil,
+		"cd $(git rev-parse --show-toplevel)/scripts && ./x.sh":   nil,
+		`[ -x sub/extra.sh ] && sub/extra.sh || echo "[]"`:        nil,
+		"[ -d extra ] && extra/x.sh":                              nil,
+		`printf "echo []" > .mola/g.sh; sh .mola/g.sh`:            nil,
 	} {
-		p, err := project(t, "", map[string]string{"f": "trigger: {type: script, command: '" + command + "'}\nsteps:\n  s: {shell: x}\n"}, func(t *testing.T, dir string) {
-			if err := os.WriteFile(filepath.Join(dir, "there.sh"), nil, 0o700); err != nil {
+		text, err := json.Marshal(command) // which is YAML too
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := project(t, "", map[string]string{"f": "trigger: {type: script, command: " + string(text) + "}\nsteps:\n  s: {shell: x}\n"}, func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
 				t.Fatal(err)
+			}
+			for _, name := range []string{"there.sh", "sub/x.sh"} {
+				if err := os.WriteFile(filepath.Join(dir, name), nil, 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 		if err != nil {

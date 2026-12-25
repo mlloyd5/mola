@@ -305,9 +305,9 @@ Every command refuses a project with unknown keys, missing ones, targets and age
 It warns about what is probably a mistake:
 
 - A key that belongs to another kind of step, such as `goal` on a shell step
-- A template with a field that Mola doesn't have, such as `.Evnt`, or with a step that the flow doesn't have
+- A template with a field that Mola doesn't have, such as `.Evnt`, or with a step that the flow doesn't have. It doesn't find every one: not inside `with`, `range` or `define`, not by way of a variable, and not in the `command` of a harness
 - A `max_steps` that is too low for the retries of the hooks, even on the shortest way through the flow
-- A script that a `script` trigger runs and that doesn't exist
+- A script that a `script` trigger runs and that doesn't exist, if the command shows clearly which file it is
 - [Pool settings](pools.md#settings) that have no effect or keep the pool from learning
 
 These mistakes show only in a run:

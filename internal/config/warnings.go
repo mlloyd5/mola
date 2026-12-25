@@ -169,7 +169,7 @@ func (p *Project) PoolWarnings() []string {
 				warn("epsilon has no effect with strategy %s; set strategy: epsilon, or remove it", a.PoolStrategy())
 			}
 		} else if written, _ := p.written.Agents[name].(map[string]any); written["epsilon"] == nil {
-			warn("strategy epsilon without epsilon never tries the other members again after min_pulls; set epsilon, such as 0.1")
+			warn("strategy epsilon without epsilon only picks the member with the best mean after min_pulls and never explores; set epsilon, such as 0.1")
 		}
 		if a.RewardObjective != "" {
 			if flows := p.flowsWithPool(name); len(flows) > 0 && !slices.ContainsFunc(flows, func(fl *Flow) bool {
@@ -210,7 +210,9 @@ func (p *Project) flowsWithPool(name string) []*Flow {
 }
 
 // TriggerWarnings lists scripts that a trigger's command runs and that aren't
-// there.
+// there. It says nothing where that would be a guess: after a cd to a directory
+// that isn't in the project, for a name from a variable, and for a script that
+// the command mentions more than once, since it may test for it or write it.
 func (p *Project) TriggerWarnings() []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(p.Flows)) {
@@ -219,7 +221,14 @@ func (p *Project) TriggerWarnings() []string {
 			continue
 		}
 		for _, w := range p.follow(t.Command) {
-			if !w.runs || !fileLike(w.text) || !relative(w.text) || strings.ContainsAny(w.text, "$`*?[]{}~") {
+			if w.dir && !number.MatchString(w.text) && !isDir(p.locate(w.text)) {
+				break
+			}
+			if !w.runs || w.led || !fileLike(w.text) || !relative(w.text) || strings.ContainsAny(w.text, "$`*?[]{}~") {
+				continue
+			}
+			dir := filepath.Dir(w.text)
+			if strings.Count(t.Command, w.text) > 1 || dir != "." && slices.Contains(strings.Fields(t.Command), dir) {
 				continue
 			}
 			if _, err := os.Stat(filepath.Join(p.Dir, w.text)); err != nil {
