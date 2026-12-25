@@ -79,7 +79,7 @@ func cmdAdvance(ctx context.Context, o operator, args []string) error {
 	}
 	if a.run.Status != store.StatusSucceeded {
 		q := fmt.Sprintf("Run %s ended as %s: %s. Accept its work anyway?", a.run.ID, a.run.Status, displayName(truncate(a.run.Error, 200)))
-		if err := o.confirm(*yes, q, "accepting a run that didn't succeed", "changed"); err != nil {
+		if err := o.confirm(ctx, *yes, q, "accepting a run that didn't succeed", "changed"); err != nil {
 			return err
 		}
 	}

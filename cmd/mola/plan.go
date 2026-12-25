@@ -243,7 +243,7 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 		if changed > 0 {
 			parts = append(parts, "change "+countTickets(changed))
 		}
-		if err := o.confirm(*yes, "\n"+capitalize(strings.Join(parts, " and "))+"?", "applying the plan", "changed"); err != nil {
+		if err := o.confirm(ctx, *yes, "\n"+capitalize(strings.Join(parts, " and "))+"?", "applying the plan", "changed"); err != nil {
 			return err
 		}
 	}

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -308,6 +310,30 @@ func TestPlanApplyAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	contains(t, out, "no ticket has to change")
+}
+
+// Ctrl-C ends the command's context while the question waits for an answer.
+func TestCtrlCAnswersNo(t *testing.T) {
+	in, typing := io.Pipe()
+	defer typing.Close()
+	ctx, interrupt := context.WithCancel(t.Context())
+	defer interrupt()
+	asked := make(chan error, 1)
+	go func() {
+		asked <- operator{in: in, errOut: io.Discard, tty: true}.confirm(ctx, false, "Start?", "starting", "started")
+	}()
+	if _, err := typing.Write([]byte("y")); err != nil { // no Enter
+		t.Fatal(err)
+	}
+	interrupt()
+	select {
+	case err := <-asked:
+		if err == nil || err.Error() != "nothing started" {
+			t.Error(err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("it still waits for an answer")
+	}
 }
 
 func TestPlanStart(t *testing.T) {

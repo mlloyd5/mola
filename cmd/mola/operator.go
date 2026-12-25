@@ -38,25 +38,35 @@ func operatorOnly(command string) error {
 func (o operator) printf(format string, args ...any) { fmt.Fprintf(o.out, format, args...) }
 
 // confirm asks unless yes was passed, and returns an error unless the answer
-// is yes. doing and done complete "not ... without a terminal" and
+// is yes. Ctrl-C, which ends ctx, is a no. doing and done complete "not ... without a terminal" and
 // "nothing ...".
-func (o operator) confirm(yes bool, question, doing, done string) error {
+func (o operator) confirm(ctx context.Context, yes bool, question, doing, done string) error {
 	if yes {
 		return nil
 	}
-	return ask(o.in, o.errOut, o.tty, question, doing, done)
+	return ask(ctx, o.in, o.errOut, o.tty, question, doing, done)
 }
 
-func ask(in io.Reader, out io.Writer, tty bool, question, doing, done string) error {
+func ask(ctx context.Context, in io.Reader, out io.Writer, tty bool, question, doing, done string) error {
 	if !tty {
 		return fmt.Errorf("not %s without a terminal to ask on; pass -yes", doing)
 	}
 	fmt.Fprintf(out, "%s [y/N] ", question)
-	answer, _ := bufio.NewReader(in).ReadString('\n')
-	if a := strings.TrimSpace(strings.ToLower(answer)); a != "y" && a != "yes" {
-		return errors.New("nothing " + done)
+	// Nothing can interrupt the read, so it is left behind. The command ends.
+	answers := make(chan string, 1)
+	go func() {
+		answer, _ := bufio.NewReader(in).ReadString('\n')
+		answers <- strings.TrimSpace(strings.ToLower(answer))
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(out)
+	case a := <-answers:
+		if (a == "y" || a == "yes") && ctx.Err() == nil {
+			return nil
+		}
 	}
-	return nil
+	return errors.New("nothing " + done)
 }
 
 // worked is a plan.Worked that reads mola.db, if there is one.

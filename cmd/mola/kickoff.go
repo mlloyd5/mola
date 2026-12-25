@@ -325,7 +325,7 @@ func (o operator) launchShown(ctx context.Context, now, later []routeRow, dry, y
 		o.printf("dry run: nothing approved or started\n")
 		return nil
 	}
-	if err := o.confirm(yes, o.startQuestion(now, later), "starting", "started"); err != nil {
+	if err := o.confirm(ctx, yes, o.startQuestion(now, later), "starting", "started"); err != nil {
 		return err
 	}
 	return o.kickoff(ctx, now, later)

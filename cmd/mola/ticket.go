@@ -1088,7 +1088,7 @@ func (c *ticketCmd) closeFiledBy(ctx context.Context, run, note string, yes bool
 		return err
 	}
 	if !yes {
-		if err := c.confirm(fmt.Sprintf("Close these %d tickets?", len(filed))); err != nil {
+		if err := c.confirm(ctx, fmt.Sprintf("Close these %d tickets?", len(filed))); err != nil {
 			return err
 		}
 	}
@@ -1106,8 +1106,8 @@ func (c *ticketCmd) closeFiledBy(ctx context.Context, run, note string, yes bool
 }
 
 // confirm asks on the terminal and returns an error unless the answer is yes.
-func (c *ticketCmd) confirm(question string) error {
-	return ask(c.in, c.errOut, c.tty, question, "closing", "closed")
+func (c *ticketCmd) confirm(ctx context.Context, question string) error {
+	return ask(ctx, c.in, c.errOut, c.tty, question, "closing", "closed")
 }
 
 // filedSince says how many tickets the run filed after the list was shown;
