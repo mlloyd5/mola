@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -270,6 +272,9 @@ func (c *checkout) blobIDs(ctx context.Context, names []string, staged map[strin
 		case missing(err):
 			ids[name] = ""
 			continue
+		case errors.Is(err, fs.ErrPermission):
+			ids[name] = unreadable
+			continue
 		case err != nil:
 			return nil, err
 		case info.IsDir():
@@ -292,14 +297,17 @@ func (c *checkout) blobIDs(ctx context.Context, names []string, staged map[strin
 			continue
 		case !info.Mode().IsRegular():
 			continue // Git can't store it
-		case info.Size() <= maxHashed:
-			data, err := os.ReadFile(file)
-			if err != nil {
-				return nil, err
-			}
-			if ids[name] = c.blobID(data); ids[name] == staged[name] {
-				continue
-			}
+		}
+		id, err := c.hashFile(file, info.Size())
+		if errors.Is(err, fs.ErrPermission) {
+			ids[name] = unreadable
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ids[name] = id; id != "" && id == staged[name] {
+			continue
 		}
 		ask = append(ask, name)
 	}
@@ -322,6 +330,24 @@ func (c *checkout) blobIDs(ctx context.Context, names []string, staged map[strin
 		ids[name] = answers[i]
 	}
 	return ids, nil
+}
+
+// unreadable stands for the ID of a file that Mola may not read. It is unlike
+// any other, so committing such a file counts as a change.
+const unreadable = "unreadable"
+
+// hashFile returns the ID for a file as it is on disk, or none if it is large.
+func (c *checkout) hashFile(path string, size int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if size > maxHashed {
+		return "", nil
+	}
+	data, err := io.ReadAll(f)
+	return c.blobID(data), err
 }
 
 func (c *checkout) blobID(data []byte) string {

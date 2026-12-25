@@ -124,21 +124,21 @@ func (t *tree) onlyThrough(links map[string]bool, path string) bool {
 }
 
 // eachFile calls do for path, or for every file in it if it is a directory.
-// It leaves out what is missing.
+// It leaves out what is missing and directories that Mola may not read.
 func eachFile(path string, do func(file string) error) error {
 	info, err := os.Lstat(path)
 	if missing(err) {
 		return nil
 	}
+	if err == nil && !info.IsDir() || errors.Is(err, fs.ErrPermission) {
+		return do(path)
+	}
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
-		return do(path)
-	}
 	return filepath.WalkDir(path, func(file string, d fs.DirEntry, err error) error {
-		if missing(err) {
-			return nil // removed while we looked
+		if missing(err) || errors.Is(err, fs.ErrPermission) {
+			return nil // removed while we looked, or closed to us
 		}
 		if err != nil {
 			return err
@@ -160,6 +160,8 @@ func fingerprint(path string) (string, error) {
 	switch {
 	case missing(err):
 		return "", nil
+	case errors.Is(err, fs.ErrPermission):
+		return "locked:", nil // in a directory that Mola may not enter
 	case err != nil:
 		return "", err
 	case info.IsDir():
@@ -176,6 +178,9 @@ func fingerprint(path string) (string, error) {
 	switch {
 	case missing(err):
 		return "", nil
+	case errors.Is(err, fs.ErrPermission):
+		// Someone else's file, such as one that a container made as root.
+		return fmt.Sprintf("locked:%s %d %d", info.Mode(), info.Size(), info.ModTime().UnixNano()), nil
 	case err != nil:
 		return "", err
 	}

@@ -33,11 +33,22 @@ type gap struct {
 	want          string
 }
 
+// unlock lets the test's directory be removed.
+func unlock(dir string) {
+	filepath.WalkDir(dir, func(path string, d os.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			return os.Chmod(path, 0o700)
+		}
+		return nil
+	})
+}
+
 func testGaps(t *testing.T, rules func(dir string) Rules, cases []gap) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			dir := guarded(t)
+			t.Cleanup(func() { unlock(dir) })
 			if c.before != nil {
 				c.before(dir)
 			}
@@ -231,6 +242,47 @@ func TestLinksMadeOrRemovedByTheCall(t *testing.T) {
 		}, "protected l_test.go"},
 		{"new link in control files", func(dir string) { write(t, dir, "skills/a.md", "1") },
 			func(dir string) { link(t, "../skills", dir, ".claude/skills") }, "control .claude/skills"},
+	})
+}
+
+// A container can leave files behind that only root can read.
+func TestUnreadableFiles(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	lock := func(dir, name string, mode os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	locked := func(name string) func(dir string) {
+		return func(dir string) { write(t, dir, name, "1"); lock(dir, name, 0) }
+	}
+	rewrite := func(name string) func(dir string) {
+		return func(dir string) { lock(dir, name, 0o600); write(t, dir, name, "longer"); lock(dir, name, 0) }
+	}
+	testGaps(t, frozenRules, []gap{
+		{"untracked", locked("root.log"), func(string) {}, ""},
+		{"untracked, changed", locked("root.log"), rewrite("root.log"), "frozen root.log"},
+		{"untracked, other file changed", locked("root.log"), func(dir string) { write(t, dir, "main.go", "x") }, "frozen main.go"},
+		{"tracked", func(dir string) { lock(dir, "main.go", 0) }, func(string) {}, ""},
+		{"tracked and changed", locked("main.go"), func(string) {}, ""},
+		{"directory", func(dir string) { write(t, dir, "data/x", "1"); lock(dir, "data", 0) }, func(string) {}, ""},
+		{"tracked directory", func(dir string) { lock(dir, "deep", 0) }, func(string) {}, ""},
+		{"control file", locked(".mcp.json"), func(string) {}, ""},
+		{"control directory", func(dir string) { write(t, dir, ".claude/x/y", "1"); lock(dir, ".claude/x", 0) }, func(string) {}, ""},
+	})
+	testGaps(t, func(dir string) Rules { return protectRules(dir, "**/*_test.go", ".env") }, []gap{
+		{"protected", locked("root_test.go"), func(string) {}, ""},
+		{"protected, changed", locked("root_test.go"), rewrite("root_test.go"), "protected root_test.go"},
+		{"protected, in a locked directory", func(dir string) { lock(dir, "deep", 0) }, func(string) {}, ""},
+		{"protected, tracked", locked("main_test.go"), func(string) {}, ""},
+		{"protected, made readable and committed", locked("root_test.go"), func(dir string) {
+			lock(dir, "root_test.go", 0o600)
+			run(t, dir, "add", "root_test.go")
+			run(t, dir, "commit", "-qm", "x")
+		}, "protected root_test.go"},
 	})
 }
 
