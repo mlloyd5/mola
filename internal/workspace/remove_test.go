@@ -822,3 +822,48 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(b)
 }
+
+// A patch needs no files outside the sparse checkout, so none may be fetched.
+func TestAppliedPatchInASparsePartialClone(t *testing.T) {
+	source := guarded(t)
+	run(t, source, "config", "uploadpack.allowFilter", "true")
+	dir := filepath.Join(t.TempDir(), "clone")
+	run(t, source, "clone", "-q", "--filter=blob:none", "--sparse", "file://"+source, dir)
+	missing := func() string {
+		t.Helper()
+		out, err := command(t.Context(), dir, Git, "rev-list", "--objects", "--all", "--missing=print")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for line := range strings.Lines(out) {
+			if strings.HasPrefix(line, "?") {
+				lines = append(lines, line)
+			}
+		}
+		slices.Sort(lines)
+		return strings.Join(lines, "")
+	}
+	before := missing()
+	if before == "" {
+		t.Fatal("nothing is missing")
+	}
+	patch := []byte("diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+patched\n")
+	for i, limited := range []bool{false, true} {
+		trust := &Trust{}
+		trust.Begin(t.Context(), limited, dir)
+		w, err := (&Batch{Backend: Git, Trust: trust}).Create(t.Context(), dir, t.TempDir(), "r", fmt.Sprint(i))
+		if err != nil {
+			t.Fatal(limited, err)
+		}
+		if err := w.Apply(t.Context(), patch); err != nil {
+			t.Fatal(limited, err)
+		}
+		if got := readFile(t, filepath.Join(w.Root, "new.txt")); got != "patched\n" {
+			t.Errorf("limited %t: %q", limited, got)
+		}
+		if after := missing(); after != before {
+			t.Errorf("limited %t: fetched files; missing before:\n%safter:\n%s", limited, before, after)
+		}
+	}
+}

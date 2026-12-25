@@ -91,7 +91,8 @@ func apply(ctx context.Context, root string, patch []byte, env []string) error {
 	if _, err := git(patch, aside, "apply", "--cached", "--whitespace=nowarn", "-"); err != nil {
 		return err
 	}
-	tree, err := git(nil, aside, "write-tree")
+	// A partial clone can lack files outside a sparse checkout.
+	tree, err := git(nil, aside, "write-tree", "--missing-ok")
 	if err != nil {
 		return err
 	}
