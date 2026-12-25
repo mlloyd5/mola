@@ -117,12 +117,18 @@ func TestWorktreeAgentCannotHideAChangeInTheProject(t *testing.T) {
 	}
 }
 
+// meanwhile starts a script of which agent a waits, and the other agent does
+// the rest during that call.
+const meanwhile = `wait_for() { for i in $(seq 300); do test -e "$MOLA_RUN_DIR/$1" && break; sleep .1; done; }
+if test "$MOLA_AGENT" = a; then
+  touch "$MOLA_RUN_DIR/started"; wait_for done
+else
+  wait_for started`
+
 // Worktrees share the stash, branches and tags of their repository.
 func TestReaderIsNotBlamedForAnotherWorktree(t *testing.T) {
 	const flow = "steps:\n  x: {parallel: {prompt: hi, worktree: true, branches: [{agent: a}, {agent: free}]}}\n"
-	const work = `if test "$MOLA_AGENT" = a; then
-  for i in $(seq 100); do test -e "$MOLA_RUN_DIR/done" && break; sleep .1; done
-else
+	const work = meanwhile + `
   echo x >>main.go; git stash -q; git switch -qc feature/x; git tag v1; touch "$MOLA_RUN_DIR/done"
 fi`
 	e, fl := limitedProject(t, "access: read", work, flow)
@@ -134,6 +140,31 @@ fi`
 		t.Fatalf("%+v", calls)
 	}
 	gitT(t, e.Project.Dir, "show-ref", "--verify", "refs/tags/v1", "refs/stash")
+}
+
+// Each branch gets its own worktree of an attached repo as well.
+func TestReaderIsNotBlamedForAnotherWorktreeOfAnAttachedRepo(t *testing.T) {
+	lib := gitRepo(t, "lib.go")
+	const flow = "steps:\n  x: {parallel: {repos: [lib], prompt: hi, worktree: true, branches: [{agent: a}, {agent: free}]}}\n"
+	const work = meanwhile + `
+  git -C "$MOLA_REPO_LIB" switch -qc feature/x; touch "$MOLA_RUN_DIR/done"
+fi`
+	e, _ := limitedProject(t, "access: read", work, oneCall)
+	dir := e.Project.Dir
+	yaml, err := os.ReadFile(filepath.Join(dir, "mola.yaml"))
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte(string(yaml)+"repos:\n  lib: {path: "+lib+", write: true}\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), []byte(flow), 0o644))
+	gitT(t, dir, "commit", "-qam", "attach lib")
+	e.Project, err = config.Load(dir)
+	must(t, err)
+	r, _ := runFlow(t, e, e.Project.Flows["f"], nil)
+	calls, err := e.Store.Invocations(t.Context(), r.ID)
+	must(t, err)
+	if len(calls) != 2 || calls[0].Outcome != "ok" || calls[1].Outcome != "ok" {
+		t.Fatalf("%+v", calls)
+	}
+	gitT(t, lib, "show-ref", "--verify", "refs/heads/feature/x")
 }
 
 // Cleaning a build directory with clones in it is ordinary work.

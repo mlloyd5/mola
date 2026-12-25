@@ -292,7 +292,8 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		p.works = append(p.works, w)
 	}
 	for _, f := range r.Frozen {
-		repo, err := findCheckout(ctx, realPath(f.Dir))
+		f.Dir = realPath(f.Dir)
+		repo, err := findCheckout(ctx, f.Dir)
 		if err != nil {
 			return p, err
 		}
@@ -301,7 +302,8 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		}
 		// Refs belong to the repository. In a worktree that Mola made, other
 		// agents and the owner make branches that this one has no part in.
-		if work := p.works[0].repo; work != nil && work.common == repo.common && Within(r.State, r.Workdir) {
+		work := p.works[0].repo
+		if below(r.State, f.Dir) || work != nil && work.common == repo.common && below(r.State, r.Workdir) {
 			f.Refs = false
 		}
 		p.addControl(repo, nil)

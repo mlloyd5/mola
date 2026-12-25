@@ -110,6 +110,22 @@ func TestWorktreeOfMolaDoesNotWatchSharedRefs(t *testing.T) {
 	}
 }
 
+// The same holds for an attached repo of which each branch has a worktree.
+func TestAttachedWorktreeDoesNotWatchSharedRefs(t *testing.T) {
+	dir, lib := guarded(t), guarded(t)
+	tree := filepath.Join(dir, ".mola", "w")
+	run(t, lib, "worktree", "add", "-q", "-b", "mola/r/a", tree)
+	r := frozenRules(dir)
+	r.Frozen = append(r.Frozen, Frozen{Dir: tree, Refs: true})
+	if got := changes(t, r, func() { run(t, lib, "branch", "other") }); got != "" {
+		t.Fatal(got)
+	}
+	r.Frozen[1].Dir = lib
+	if got := changes(t, r, func() { run(t, lib, "branch", "third") }); got != "frozen refs/heads/third of "+realPath(lib) {
+		t.Fatal(got)
+	}
+}
+
 func TestProtectedFilesHideNowhere(t *testing.T) {
 	testGaps(t, func(dir string) Rules { return protectRules(dir, "**/*_test.go", ".env") }, []gap{
 		{"install", func(dir string) { write(t, dir, ".gitignore", "node_modules/\n") },
