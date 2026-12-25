@@ -18,6 +18,13 @@ var vendorKeys = map[string][]string{
 // vendors names whose credentials a built-in harness needs.
 var vendors = map[string]string{"claude-code": "anthropic", "codex": "openai"}
 
+// Vendors are the companies that an owner can allow in mola.yaml.
+var Vendors = []string{"anthropic", "openai", "google"}
+
+// Vendor returns the company a built-in harness sends code and prompts to, or
+// "" if that depends on how its CLI is set up.
+func Vendor(name string) string { return vendors[name] }
+
 // OtherKeys lists the variables in Mola's environment that hold credentials
 // of vendors the harness doesn't use, except those in pass. Cloud logins, such
 // as AWS_*, aren't in the list: Claude Code can run through them.

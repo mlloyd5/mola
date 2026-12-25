@@ -83,7 +83,7 @@ func TestAgentLimitErrors(t *testing.T) {
 		"{harness: mine, effort: high}":                                             "harness mine can't enforce effort: high",
 		"{pool: [ok], access: read}":                                                "set them on its members",
 	} {
-		_, err := project(t, "harnesses: {mine: {command: [cat]}}\nagents:\n  ok: {harness: echo}\n  a: "+agent+"\n", nil)
+		_, err := project(t, "vendors: [anthropic, openai]\nharnesses: {mine: {command: [cat]}}\nagents:\n  ok: {harness: echo}\n  a: "+agent+"\n", nil)
 		if err == nil || !strings.Contains(err.Error(), "agent a: ") && !strings.Contains(err.Error(), "mola.yaml") || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", agent, err)
 		}

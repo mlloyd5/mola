@@ -194,6 +194,7 @@ func TestCodexWritesOnlyWritableRepos(t *testing.T) {
 repos:
   lib: `+lib+`
   sdk: {path: `+sdk+`, write: true}
+vendors: [openai]
 agents: {coder: {harness: codex, repos: [lib]}}
 `, `
 steps:

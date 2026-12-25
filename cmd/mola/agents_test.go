@@ -24,6 +24,7 @@ func agentProject(t *testing.T, yaml string) *config.Project {
 
 func TestAgentsCommand(t *testing.T) {
 	p := agentProject(t, `
+vendors: [anthropic, openai]
 agents:
   reviewer: {harness: claude-code, model: m1, access: read, limits: {turns: 30, usd: 2}, timeout: 45m, effort: high, protect: ["**/*_test.go"], env_pass: [OPENAI_API_KEY]}
   owner: {harness: claude-code, access: full, args: [--permission-mode, bypassPermissions, --token=hunter2secret], env: {API_TOKEN: hunter2secret}}
@@ -45,7 +46,7 @@ agents:
 		"(set by you, not checked)\n",
 		"not enforced  Mola passes no permission flags",
 		"not enforced  --settings, --mcp-config in args can allow more than access and commands do, or run hooks\n",
-		"plain\n  runs          codex, the CLI's default model\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n",
+		"plain\n  runs          codex, the CLI's default model\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n  sends to      openai\n",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())

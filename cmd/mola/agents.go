@@ -39,6 +39,17 @@ func cmdAgents(p *config.Project, scan *secret.Scanner, names []string, out io.W
 	return nil
 }
 
+// sendsTo names the company that gets the agent's code and prompts.
+func sendsTo(p *config.Project, a config.Agent) string {
+	switch v := p.Vendor(a); {
+	case v != "":
+		return v
+	case a.Harness == "echo" && !p.Custom(a):
+		return "nobody; it calls no model"
+	}
+	return "unknown vendor; it depends on how the command is set up"
+}
+
 // agentLines describes one agent, a label and its value per line.
 func agentLines(p *config.Project, name string) []string {
 	a := p.Agents[name]
@@ -62,6 +73,7 @@ func agentLines(p *config.Project, name string) []string {
 	if a.Memory != "" {
 		lines = append(lines, label("memory", a.Memory))
 	}
+	lines = append(lines, label("sends to", sendsTo(p, a)))
 	h, err := p.Harness(a.Harness)
 	limiter, _ := h.(harness.Limiter)
 	if err == nil && limiter != nil {

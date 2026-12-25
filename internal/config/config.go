@@ -37,6 +37,7 @@ type Project struct {
 	Tickets   Tickets
 	Routes    []Route
 	Repos     map[string]Repo // absolute paths
+	Vendors   []string        // nil is the default (see vendors.go)
 
 	written written
 }
@@ -235,6 +236,7 @@ type projectFile struct {
 	Tickets   Tickets               `yaml:"tickets"`
 	Routes    []Route               `yaml:"routes"`
 	Repos     map[string]Repo       `yaml:"repos"`
+	Vendors   []string              `yaml:"vendors"`
 }
 
 // flowFile mirrors Flow but keeps steps as a node so their order survives.
@@ -300,6 +302,7 @@ func Load(dir string) (*Project, error) {
 		return nil, err
 	}
 	p.Settings, p.Tickets, p.Routes = pf.Settings, pf.Tickets, pf.Routes
+	p.Vendors = pf.Vendors
 	if err := p.loadRepos(pf.Repos); err != nil {
 		return nil, err
 	}
@@ -455,6 +458,9 @@ func (p *Project) validate() error {
 		if len(h.Command) == 0 {
 			return fmt.Errorf("harness %s: command is required", name)
 		}
+	}
+	if err := p.checkVendors(); err != nil {
+		return err
 	}
 	experiments := make(map[string]string)
 	for _, fl := range p.Flows {
