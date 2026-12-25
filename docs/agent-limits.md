@@ -66,7 +66,7 @@ A command pattern is compared with the text of the command. It isn't a boundary:
 Mola records the workspace after any [`before` hooks](hooks.md) and before the call, and compares it afterwards, also when the call failed or timed out.
 
 - **Everything** that Git doesn't ignore, for `none` and `read`, and for any agent in a [review](reviews.md) step: the commit, branch, branches and tags, index and files of the workdir's checkout and of each attached repo. In a worktree that Mola created, of the project or of an attached repo, other branches and tags are left out, since every worktree of a repository shares them.
-- **Outside the workdir**, for `edit`: the files of attached repos without `write: true`. If the agent works in a worktree that Mola created, also the commit, branch and files of the project's own checkout. An attached repo can be a directory inside the workdir's repository: the agent may then commit, but not change those files.
+- **Outside the workdir**, for `edit`: the files of attached repos without `write: true`. If the agent works in a worktree that Mola created, also the commit, branch and files of the project's own checkout. An attached repo can be a directory inside the workdir's repository: the agent may then commit, but not change those files. One that isn't in Git is compared too: see [Directories outside Git](#directories-outside-git).
 - **Control files**, for every level: `mola.yaml`, `flows/`, each `prompt_file`, the scripts that [hooks and checks](hooks.md#if-the-files-change) run, Git hooks, Git config with every file that it can include, also under a condition that isn't met, `.lfsconfig`, `.git/info/exclude` and `.git/info/attributes`, what tells Git where the repository is (the `.git` file of a worktree, `commondir`), and what agent CLIs load from a repository: `.claude/`, `.codex/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `.mcp.json`. Mola looks for the last group in the project directory and from the workdir up to the top of its checkout. Hooks and Git settings of attached read-only repos count too. If `core.hooksPath` names a directory in the repository, that is where the hooks are, and with Husky's `.husky/_` the files directly in `.husky` count as well. A branch whose config sets another `core.hooksPath` changes the hooks too, so switching to it is reported as `core.hooksPath`. See [Hooks that an install creates](#hooks-that-an-install-creates).
 - **`protect`** patterns, with or without `access`: every matching file, including new ones. A file that Git ignores, such as `.env`, counts if it was there before the call. A new one doesn't, so an agent can install dependencies that come with their own tests. What Git ignores is decided by the rules from before the call. Patterns are [Git globs](https://git-scm.com/docs/gitglossary#Documentation/gitglossary.txt-glob): `*` stays inside a directory, `**/` matches any depth. They also apply inside each repo the agent may write.
 
@@ -79,6 +79,14 @@ Mola runs Git without the agent's limits, so when it compares, it leaves out wha
 Commits and the index count. An agent that stages or commits a changed test and then restores the file has still changed it. Staging or committing a protected file as it already was is fine, unless Git ignores it, so one step can write tests and the next can commit them.
 
 If something changed that shouldn't have, the call ends as `violation`, its step fails and the error lists the paths. A parallel branch becomes a failed candidate. The cost and the answer are saved as usual. **Nothing is reverted**: look at the change, then keep or undo it yourself.
+
+### Directories outside Git
+
+An attached repo can be a plain directory. If the agent may only read it, Mola compares the type, mode, size, times and link target of everything in it, not the content. Reading or opening a file is not a change, but writing it again with the same content is. Nothing in there is ignored, except `.DS_Store`, Mola's state directory, `.claude/worktrees/` and what the agent may write. Links are not followed.
+
+Git repositories inside the directory are compared like attached ones, also other worktrees of your project's repository. Files that they ignore don't count. If you attach a directory that contains your project, your own edits in it count as well.
+
+The call doesn't start if Mola may not read all of the directory, or if it has more than 100,000 files and directories outside its repositories, or more than 50 repositories. Put it in Git, or leave it out of the agent's and the step's `repos`.
 
 ### Filters
 
@@ -144,7 +152,7 @@ Mola's state directory, `.claude/worktrees/` and other worktrees of the same rep
 - Scripts that a Git hook or a [filter](#filters) starts, apart from Husky's. List them in `protect`.
 - What a process does after the call. Mola [ends what the agent left running](calls.md#how-mola-stops-a-call) before it compares, but can't find a process that moved to its own process group, such as one started with `setsid`. It can still change a file later.
 - Mola's databases. Agents write to them legitimately, through `mola ticket`.
-- Everything but control files, if the workdir isn't in a Git repository. `mola validate` says so. `protect` needs Git, and without it the call doesn't start.
+- Everything but control files in the workdir, if it isn't in a Git repository. `mola validate` says so. The same goes for the project's directory, if an agent works in a worktree of another repository. `protect` needs Git, and without it the call doesn't start.
 
 Files over 32 MB, and files that Mola may not read, are compared by size and time, not content. A directory that Mola may not read is skipped.
 

@@ -223,6 +223,37 @@ func TestReadOnlyRepoIsChecked(t *testing.T) {
 	}
 }
 
+// A directory outside Git is compared too, or the call doesn't start.
+func TestReadOnlyDirectoryOutsideGitIsChecked(t *testing.T) {
+	const flow = "steps:\n  x: {agent: a, prompt: hi, repos: [docs]}\n"
+	for _, c := range []struct{ access, script, want string }{
+		{"edit", `echo x >>"$MOLA_REPO_DOCS/readme.md"`, "read-only for this agent: "},
+		{"read", `echo x >>"$MOLA_REPO_DOCS/readme.md"`, "although access is read: "},
+		{"read", `cat "$MOLA_REPO_DOCS/readme.md" >/dev/null`, ""},
+	} {
+		docs := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(docs, "readme.md"), []byte("r\n"), 0o644))
+		bin := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ncat >/dev/null\n"+c.script+"\necho '{\"subtype\":\"success\",\"result\":\"ok\"}'\n"), 0o700))
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		e, fl := setupProject(t, "repos: {docs: "+docs+"}\nagents:\n  a: {harness: claude-code, access: "+c.access+"}\n", flow)
+		r, _ := runFlow(t, e, fl, nil)
+		if call := onlyCall(t, e, r.ID); c.want == "" && call.Outcome != "ok" || c.want != "" && (call.Outcome != "violation" || !strings.Contains(call.Detail, c.want) || !strings.Contains(call.Detail, "/readme.md")) {
+			t.Errorf("%s, %s: %+v", c.access, c.script, call)
+		}
+		if os.Getuid() == 0 || c.want != "" {
+			continue
+		}
+		must(t, os.Mkdir(filepath.Join(docs, "closed"), 0))
+		r, _ = runFlow(t, e, fl, nil)
+		calls, err := e.Store.Invocations(t.Context(), r.ID)
+		must(t, err)
+		if len(calls) != 0 || !strings.Contains(r.Error, "did not start") || !strings.Contains(r.Error, "Put it in Git") {
+			t.Errorf("%q %+v", r.Error, calls)
+		}
+	}
+}
+
 func TestIsolatedAgentGetsCommittedGuidance(t *testing.T) {
 	for agent, want := range map[string]bool{"access: read": true, "access: read, isolate: false": false, "access: edit": false, "isolate: true": true} {
 		e, fl := limitedProject(t, agent, ":", oneCall)

@@ -76,6 +76,8 @@ type plan struct {
 	sources map[string][]string // for hooks in a checkout, where an install put them before
 	works   []workTree
 	frozen  []frozenTree
+	plain   []plainTree
+	outside bool              // the workdir or project must not change, but isn't in Git
 	trusted []*checkout       // whose filters Git may run, as they are before the call
 	bases   map[string]string // the commits of checkouts the agent may commit in
 }
@@ -98,13 +100,14 @@ type state struct {
 	installed          map[item][]string // versions of new hooks that aren't a change
 	frozen             map[item]string
 	unfiltered         map[item]string   // files there whose filter is turned off
+	plain              map[item]stamp    // files outside Git
 	scopes             []scope           // where files are protected
 	absent             map[string]string // submodules there that aren't checked out
 	listed             []listed
 }
 
 func newState() *state {
-	return &state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, unfiltered: map[item]string{}, absent: map[string]string{}}
+	return &state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, unfiltered: map[item]string{}, plain: map[item]stamp{}, absent: map[string]string{}}
 }
 
 // Take records everything that r forbids changing. In a run, ctx is the one that
@@ -197,6 +200,7 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 			was, ok := s.before.unfiltered[i]
 			return ok && after.unfiltered[i] == was
 		})
+		found[ChangeFrozen] = append(found[ChangeFrozen], plainChanges(s.before.plain, after.plain)...)
 		for _, k := range s.kept {
 			more, err := k.changed(ctx)
 			errs = append(errs, err)
@@ -221,9 +225,9 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	return out, errors.Join(errs...)
 }
 
-// Covers reports whether every directory that must not change is in Git.
-// Outside it, Changes notices only control files.
-func (s *Snapshot) Covers() bool { return len(s.plan.frozen) == len(s.plan.rules.Frozen) }
+// Covers reports whether Changes compares every directory that must not change.
+// In a workdir or project outside Git, it notices only control files.
+func (s *Snapshot) Covers() bool { return !s.plan.outside }
 
 // controlChanges lists the control files that aren't as they were in s.
 func (s *state) controlChanges(after *state) ([]item, error) {
@@ -355,20 +359,35 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		if err != nil {
 			return p, err
 		}
-		if repo == nil { // outside Git only control files are compared
-			continue
+		switch {
+		case repo != nil:
+			p.trusted = append(p.trusted, repo)
+			p.addFrozen(f, repo)
+		case f.Whole: // only control files are compared
+			p.outside = true
+		default:
+			t, repos, err := r.plain(ctx, f.Dir, p.works)
+			if err != nil {
+				return p, err
+			}
+			p.plain = append(p.plain, t)
+			for _, repo := range repos {
+				p.addFrozen(Frozen{Dir: repo.root, Refs: f.Refs}, repo)
+			}
 		}
-		// Refs belong to the repository. In a worktree that Mola made, other
-		// agents and the owner make branches that this one has no part in.
-		work := p.works[0].repo
-		if below(r.State, f.Dir) || work != nil && work.common == repo.common && below(r.State, r.Workdir) {
-			f.Refs = false
-		}
-		p.addControl(repo, nil)
-		p.trusted = append(p.trusted, repo)
-		p.frozen = append(p.frozen, r.freeze(f, repo, p.bases))
 	}
 	return p, nil
+}
+
+func (p *plan) addFrozen(f Frozen, repo *checkout) {
+	// Refs belong to the repository. In a worktree that Mola made, other
+	// agents and the owner make branches that this one has no part in.
+	r, work := p.rules, p.works[0].repo
+	if below(r.State, f.Dir) || work != nil && work.common == repo.common && below(r.State, r.Workdir) {
+		f.Refs = false
+	}
+	p.addControl(repo, nil)
+	p.frozen = append(p.frozen, r.freeze(f, repo, p.bases))
 }
 
 // otherCheckouts leaves out Claude Code's worktrees, where others work.
@@ -535,6 +554,11 @@ func (p plan) capture(ctx context.Context, s *state) error {
 			return err
 		}
 		s.listed = append(s.listed, touched...)
+	}
+	for _, t := range p.plain {
+		if err := t.add(s.plain); err != nil {
+			return err
+		}
 	}
 	return nil
 }
