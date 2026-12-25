@@ -9,13 +9,14 @@ import (
 
 // diffFiles lists the files that a diff names on either side, each with the
 // last line that the diff shows of its new version. For text that isn't a diff
-// it is empty. The checkout can lack such a file: the change under review may
+// it is empty, also if a line of it starts with --- or +++. The checkout can lack such a file: the change under review may
 // delete or rename it, or not be in this checkout at all.
 func diffFiles(text string) map[string]int {
 	files := map[string]int{}
 	bare := false          // the names have no a/ and b/
 	current := ""          // the new name of the file that the hunks are about
 	removed, added := 0, 0 // lines that the hunk still has
+	header := false        // in what Git says about a file before its hunks
 	name := func(s string, prefixed bool) string {
 		s, _, _ = strings.Cut(s, "\t") // Git ends a name that has spaces with one
 		if unquoted, err := strconv.Unquote(s); err == nil && s[0] == '"' {
@@ -32,10 +33,11 @@ func diffFiles(text string) map[string]int {
 		}
 		return s
 	}
-	for line := range strings.Lines(text) {
-		line = strings.TrimRight(line, "\r\n")
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		line = strings.TrimRight(line, "\r")
 		if rest, ok := strings.CutPrefix(line, "diff --git "); ok {
-			removed, added, current = 0, 0, ""
+			removed, added, current, header = 0, 0, "", true
 			// Only a rename has two names, and it says them again below.
 			left, right := rest[:len(rest)/2], rest[min(len(rest)/2+1, len(rest)):]
 			bare = left == right
@@ -57,14 +59,17 @@ func diffFiles(text string) map[string]int {
 			continue
 		}
 		if s, ok := strings.CutPrefix(line, "--- "); ok {
-			name(s, true)
-		} else if s, ok := strings.CutPrefix(line, "+++ "); ok {
-			current = name(s, true)
-		} else if s, ok := strings.CutPrefix(line, "rename from "); ok {
+			// Only with these two lines after it does it name a file.
+			if i+2 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ") && strings.HasPrefix(lines[i+2], "@@") {
+				name(s, true)
+				current = name(strings.TrimRight(lines[i+1][len("+++ "):], "\r"), true)
+			}
+		} else if s, ok := strings.CutPrefix(line, "rename from "); ok && header {
 			name(s, false)
-		} else if s, ok := strings.CutPrefix(line, "rename to "); ok {
+		} else if s, ok := strings.CutPrefix(line, "rename to "); ok && header {
 			name(s, false)
 		} else if s, ok := strings.CutPrefix(line, "@@ -"); ok {
+			header = false
 			var first int
 			first, removed, added = hunk(s)
 			if current != "" && added > 0 {

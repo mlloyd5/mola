@@ -44,11 +44,13 @@ diff --git "a/caf\303\251 \"x\".go" "b/caf\303\251 \"x\".go"
 		want map[string]int
 	}{
 		{text, map[string]int{"lib/gone.txt": 0, "lib/old.txt": 0, "lib/new name.txt": 23, "pkg/__init__.py": 0, `café "x".go`: 1}},
-		{"diff --git i/x.go w/x.go\n--- i/x.go\n+++ w/x.go\n@@ -1 +1,9 @@\n", map[string]int{"x.go": 9}},                               // diff.mnemonicPrefix
-		{"diff --git a/x.go a/x.go\n--- a/x.go\n+++ a/x.go\n", map[string]int{"a/x.go": 0}},                                            // diff.noprefix
-		{"--- x.go\t2026-01-01 00:00:00\n+++ x.go\t2026-01-02 00:00:00\r\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n", map[string]int{"x.go": 2}},   // diff -u
-		{"Plain text.\n@@ -1 +1 @@\n--- \ndiff --git \ndiff --git x\n@@ -x +y,-1 @@\n@@ -1\n+++ \"\\q\"\n", map[string]int{`"\q"`: 0}}, // nonsense
-		{"diff --git a/a b/a\n+++ b/a\n@@ -1,99999999999999999999 +5 @@\ndiff --git a/b b/b\n", map[string]int{"a": 5, "b": 0}},        // a hunk that is cut off
+		{"diff --git i/x.go w/x.go\n--- i/x.go\n+++ w/x.go\n@@ -1 +1,9 @@\n", map[string]int{"x.go": 9}},                             // diff.mnemonicPrefix
+		{"diff --git a/x.go a/x.go\n--- a/x.go\n+++ a/x.go\n", map[string]int{"a/x.go": 0}},                                          // diff.noprefix
+		{"--- x.go\t2026-01-01 00:00:00\n+++ x.go\t2026-01-02 00:00:00\r\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n", map[string]int{"x.go": 2}}, // diff -u
+		{"Plain text.\n@@ -1 +1 @@\n--- \ndiff --git \ndiff --git x\n@@ -x +y,-1 @@\n@@ -1\n+++ \"\\q\"\n", map[string]int{}},        // nonsense
+		{"# Notes\n--- notes\n+++ more\n--- a\n+++ b\n\nrename from x\n", map[string]int{}},                                          // Markdown
+		{"--- \"\\q\"\n+++ b\n@@ -1 +1 @@\n-x\n+y\n--- notes\n", map[string]int{`"\q"`: 0, "b": 1}},
+		{"diff --git a/a b/a\n+++ b/a\n@@ -1,99999999999999999999 +5 @@\ndiff --git a/b b/b\n", map[string]int{"a": 5, "b": 0}}, // a hunk that is cut off
 	} {
 		if got := diffFiles(c.text); !maps.Equal(got, c.want) {
 			t.Errorf("%.40q: got %v, want %v", c.text, got, c.want)
