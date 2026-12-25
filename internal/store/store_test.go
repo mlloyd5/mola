@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,7 +45,9 @@ func TestOpenNewDatabaseConcurrently(t *testing.T) {
 				<-start
 				s, err := Open(path)
 				if err == nil {
-					err = s.Close()
+					// The council's table is the last one created.
+					_, _, err = s.Council(context.Background(), "t-1@x")
+					err = errors.Join(err, s.Close())
 				}
 				errs <- err
 			}()
