@@ -731,6 +731,27 @@ func TestReasonsNameKeys(t *testing.T) {
 	contains(t, c.m.message, "Released "+tk.ID, "n on Work approves it for fix and starts it")
 }
 
+// Screens with nothing on them say what would put something there.
+func TestEmptyProjectsSayWhatToDo(t *testing.T) {
+	c := newConsole(t)
+	c.write("web/mola.yaml", "agents: {}")
+	c.check(os.Remove(filepath.Join(c.root, "web/flows/fix.yaml")))
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("api")
+	contains(t, c.text(), "0 tickets", `mola ticket new "TITLE"`)
+	c.choose("web")
+	contains(t, c.text(), "no routes in mola.yaml", "Add one, such as routes:")
+
+	c.write("api/plans/csv.md", threeTasks)
+	c.m.tab = tabAttention
+	contains(t, c.refresh(), "Nothing needs you. The plan csv isn't applied yet: 3 opens Plans")
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("api")
+	contains(t, c.text(), "3 Plans makes tickets of csv")
+}
+
 // A ticket whose run was asked to stop says so, and s has nothing more to do.
 func TestStoppingOnWork(t *testing.T) {
 	c := newConsole(t)

@@ -703,7 +703,7 @@ func (m dashboard) body(page int) []string {
 	case m.screen.err != nil:
 		return []string{" " + m.colors().bad.Render(displayName(m.eng.Store.Secrets.Redact(m.screen.err.Error())))}
 	case len(rows) == 0:
-		return strings.Split(ansi.Wrap(m.nothing(), max(20, m.width-2), ""), "\n")
+		return strings.Split(" "+strings.ReplaceAll(ansi.Wrap(strings.TrimSpace(m.nothing()), max(20, m.width-2), ""), "\n", "\n "), "\n")
 	default:
 		start := max(0, min(m.pos-page/2, len(rows)-page))
 		shown := rows[start:min(len(rows), start+page)]
@@ -750,7 +750,7 @@ func (m dashboard) nothing() string {
 	}
 	switch m.tab {
 	case tabAttention:
-		return " Nothing needs you."
+		return " Nothing needs you." + m.firstStep()
 	case tabLive:
 		return " Nothing is running. n starts a ticket on Work or Plans, and a flow on Flows."
 	case tabRuns:
@@ -763,6 +763,22 @@ func (m dashboard) nothing() string {
 		return " No agent pools in mola.yaml."
 	}
 	return " No entries."
+}
+
+// firstStep points an operator with nothing to decide to the plans that have no
+// tickets yet: only an applied plan has anything on Attention.
+func (m dashboard) firstStep() string {
+	var names []string
+	for _, s := range m.sites {
+		names = append(names, m.board.sites[s].unapplied()...)
+	}
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return " The plan " + displayName(names[0]) + " isn't applied yet: 3 opens Plans, where a makes it tickets."
+	}
+	return fmt.Sprintf(" %d plans aren't applied yet: 3 opens Plans, where a makes one tickets.", len(names))
 }
 
 // expandTabs keeps indentation that displayName would turn into question marks.

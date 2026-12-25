@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -475,8 +476,14 @@ func (s *snapshot) work() {
 			head = "reading tickets…"
 		case w.noRoutes:
 			head = "no routes in mola.yaml"
+			detail = "Add one, such as routes: [{match: {type: task}, flow: NAME}], to " + filepath.Join(p.dir, "mola.yaml") + " and start mola ui again"
 		case w.err != nil:
 			head, detail = "could not read tickets", eng.Store.Secrets.Redact(w.err.Error())
+		case len(w.rows) == 0:
+			detail = `mola ticket new "TITLE" files one, and a plan makes several (3 Plans) · ` + p.dir
+			if names := w.unapplied(); len(names) > 0 {
+				detail = "3 Plans makes tickets of " + some(names) + `, and mola ticket new "TITLE" files one · ` + p.dir
+			}
 		}
 		s.rows = append(s.rows, entry{eng: eng, key: p.dir, names: p.name, label: p.name + "   ·   " + head, detail: detail, members: []string{}})
 		heading := len(s.rows) - 1
@@ -489,6 +496,17 @@ func (s *snapshot) work() {
 			s.ticket(&s.rows[len(s.rows)-1], p, eng, r)
 		}
 	}
+}
+
+// unapplied are the plans that have no tickets yet.
+func (w siteWork) unapplied() []string {
+	var out []string
+	for _, pd := range w.plans {
+		if pd.err == nil && pd.tickets.Epic == nil {
+			out = append(out, pd.name)
+		}
+	}
+	return out
 }
 
 // ticketKey names a ticket the same on every screen.
