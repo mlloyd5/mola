@@ -3,6 +3,7 @@ package ticketdb
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 
 	"github.com/mlloyd5/mola/internal/ticket"
@@ -66,9 +67,13 @@ func (src source) Close() error { return src.s.Close() }
 
 // Common is t as routing and the trigger see it, with its revision.
 func (t Ticket) Common() ticket.Ticket {
+	epic := ""
+	if i := slices.IndexFunc(t.Links, func(l Link) bool { return l.Kind == Parent }); i >= 0 {
+		epic = t.Links[i].Other
+	}
 	return ticket.Ticket{ID: t.ID, Title: t.Title, Description: t.Description, Acceptance: t.Acceptance,
 		Type: t.Type, Priority: t.Priority, Labels: t.Labels, Status: t.Status, Assignee: t.Assignee,
-		Revision: strconv.FormatInt(t.Revision, 10), ApprovedFlow: t.ApprovedFlow}
+		Revision: strconv.FormatInt(t.Revision, 10), ApprovedFlow: t.ApprovedFlow, Epic: epic}
 }
 
 func common(ts []Ticket) []ticket.Ticket {
