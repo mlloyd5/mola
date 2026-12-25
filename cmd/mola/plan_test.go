@@ -366,6 +366,19 @@ func TestPlanStart(t *testing.T) {
 	if got := show(t, b.dir, id["a"]); got.Revision != "1" {
 		t.Fatal("a dry run changed a ticket", got)
 	}
+	// The answer covers the ones that start later, so their flow is shown too.
+	b.write("flows/last.yaml", claimFlow)
+	b.write("mola.yaml", strings.Replace(stagedYAML, "routes:\n", "routes:\n  - {match: {labels: [last]}, flow: last}\n", 1))
+	ok(t, b.dir, "", "label", id["c"], "last")
+	if out := b.ok("plan", "start", "x", "-dry-run"); strings.Contains(out, "last: 1 step") {
+		t.Error("a flow that isn't started or approved is shown:", out)
+	}
+	contains(t, b.ok("plan", "start", "x", "-all", "-dry-run"), "build: 1 step", "fix: 1 step", "last: 1 step")
+	ok(t, b.dir, "", "label", id["c"], "last", "-remove")
+	b.write("mola.yaml", stagedYAML)
+	if err := os.Remove(filepath.Join(b.dir, "flows/last.yaml")); err != nil {
+		t.Fatal(err)
+	}
 	b.fails(`no ticket for a task "nope" (it has a, b, c)`, "plan", "start", "x", "nope", "-yes")
 
 	b.write("plans/x.md", threeTasks+"\nMore.\n")
@@ -463,6 +476,39 @@ func TestPollTicketSaysWhyNot(t *testing.T) {
 	b.fails("it goes to build, not fix", "poll", "fix", "-ticket", one)
 	b.write("flows/hand.yaml", "steps:\n  s: {shell: 'true'}\n")
 	b.fails("has no ticket trigger", "poll", "hand", "-ticket", one)
+}
+
+func TestStartQuestion(t *testing.T) {
+	p := &config.Project{Tickets: config.Tickets{ApproveLabel: "approved"}}
+	row := routeRow{t: ticket.Ticket{Status: "open"}, Decision: ticket.Decision{State: ticket.Unapproved, Flow: "f"}}
+	approved := row
+	approved.t.Labels, approved.t.ApprovedFlow = []string{"approved"}, "f"
+	for want, tt := range map[string]struct{ now, later []routeRow }{
+		"Start 1 ticket now?":                      {now: []routeRow{approved}},
+		"Approve 1 ticket and start 1 ticket now?": {now: []routeRow{row}},
+		"Approve 1 ticket and let mola serve start 1 ticket once nothing blocks it?":                          {later: []routeRow{row}},
+		"Approve 3 tickets, start 1 ticket now, and let mola serve start 2 tickets once nothing blocks them?": {now: []routeRow{row}, later: []routeRow{row, row}},
+	} {
+		if got := (operator{p: p}).startQuestion(tt.now, tt.later); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+}
+
+// mola serve can run a ticket between its approval and the worker that start
+// launched, which is no failure of that worker.
+func TestPollTicketThatRanAlready(t *testing.T) {
+	b := newPlans(t)
+	b.write("flows/build.yaml", strings.Replace(claimFlow, `'"$MOLA_BIN" ticket claim'`, "'true'", 1))
+	b.write("flows/fix.yaml", strings.Replace(claimFlow, "ticket claim", "ticket claim && exit 3", 1))
+	claims, plain := ok(t, b.dir, "", "new", "Claims", "-label", "stage:review"), ok(t, b.dir, "", "new", "Plain")
+	for id, flow := range map[string]string{claims: "review", plain: "build"} {
+		contains(t, b.ok("ticket", "start", id, "-yes"), "1 run succeeded")
+		contains(t, b.ok("poll", flow, "-ticket", id), id+" ran already: run ")
+	}
+	bad := ok(t, b.dir, "", "new", "Bad", "-type", "bug")
+	b.ok("ticket", "start", bad, "-yes")
+	b.fails("it is failed", "poll", "fix", "-ticket", bad)
 }
 
 // loseWorker makes the last run of flow one whose worker was killed after it

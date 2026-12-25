@@ -92,7 +92,7 @@ The tickets have the labels `plan:<name>`, `task:<key>` and `check:<name>`. Only
 
 ## Starting
 
-`mola plan start <name>` lists every task that isn't closed: the flow it goes to, or why it can't start. For each of those flows it shows the limits, the steps, and which agent, harness and model runs them. If you agree, it approves the tickets and starts one background worker for each flow, which runs only those tickets, one after another. The worker keeps going when you close the terminal; its log is in `.mola/logs`, and `mola status -watch` or `mola ui` shows it.
+`mola plan start <name>` lists every task that isn't closed: the flow it goes to, or why it can't start. For each of those flows, with `-all` also those of the tasks that start later, it shows the limits, the steps, and which agent, harness and model runs them. If you agree, it approves the tickets and starts one background worker for each flow, which runs only those tickets, one after another. The worker keeps going when you close the terminal; its log is in `.mola/logs`, and `mola status -watch` or `mola ui` shows it.
 
 - `mola plan start <name> <task>...` starts only the tasks you name.
 - `-all` also approves the tasks that wait for others. A running `mola serve` starts each once nothing blocks it. Without it, run `mola plan start` again when a task is done.

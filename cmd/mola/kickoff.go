@@ -305,7 +305,18 @@ func (o operator) startQuestion(now, later []routeRow) string {
 	if len(now) > 0 {
 		parts = append(parts, "start "+countTickets(len(now))+" now")
 	}
-	return capitalize(strings.Join(parts, " and ")) + "?"
+	if len(later) > 0 {
+		it := "it"
+		if len(later) > 1 {
+			it = "them"
+		}
+		parts = append(parts, fmt.Sprintf("let mola serve start %s once nothing blocks %s", countTickets(len(later)), it))
+	}
+	last := len(parts) - 1
+	if last < 2 {
+		return capitalize(strings.Join(parts, " and ")) + "?"
+	}
+	return capitalize(strings.Join(parts[:last], ", ")) + ", and " + parts[last] + "?"
 }
 
 // start approves one ticket if it needs that, and runs it.
@@ -356,9 +367,10 @@ func (c *ticketCmd) start(ctx context.Context, args []string) error {
 	return o.launchShown(ctx, one, nil, *dry, *yes || !r.approvable(c.p.Tickets.ApproveLabel))
 }
 
-// launchShown shows what now would run, asks, and starts it.
+// launchShown shows what would run, asks, and starts now. The answer covers
+// later too, so its flows are shown as well.
 func (o operator) launchShown(ctx context.Context, now, later []routeRow, dry, yes bool) error {
-	for _, flow := range flowsOf(now) {
+	for _, flow := range flowsOf(slices.Concat(now, later)) {
 		o.printf("\n%s\n", strings.Join(preview(o.p, flow), "\n"))
 	}
 	o.printf("\n")
@@ -432,8 +444,8 @@ func cmdPoll(ctx context.Context, srv *server.Server, args []string) error {
 }
 
 // notRun says what became of each ticket that poll -ticket gave no run. One
-// that waits behind the flow's current run is no error; one that a worker
-// would not take is.
+// that waits behind the flow's current run is no error, and neither is one that
+// mola serve ran first; one that a worker would not take is.
 func notRun(ctx context.Context, st *store.Store, poller *trigger.Tickets, ids []string, runs []*store.Run) error {
 	ran := map[string]bool{}
 	for _, r := range runs {
@@ -465,6 +477,8 @@ func notRun(ctx context.Context, st *store.Store, poller *trigger.Tickets, ids [
 			fmt.Printf("%s is queued behind %s; mola serve runs it after that, and so does mola ticket start %s\n", id, atWork(working), id)
 		case r.giveUp != "":
 			errs = append(errs, fmt.Errorf("%s didn't run: %s", id, o.held(r, "")))
+		case r.state() == workReview && r.run.Flow == poller.Flow:
+			fmt.Printf("%s ran already: run %s finished; check it with mola show %s\n", id, r.run.ID, r.run.ID)
 		case r.state() == workRunning:
 			fmt.Printf("%s is already running as run %s\n", id, r.run.ID)
 		case r.Decision.Flow != "" && r.Decision.Flow != poller.Flow:
