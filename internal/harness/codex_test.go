@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -44,6 +46,8 @@ const (
 `
 	codexRetry = `{"type":"error","message":"Reconnecting... 1/5 (unexpected status 429 Too Many Requests)"}
 `
+	codexTimeout = `{"type":"item.completed","item":{"id":"item_9","type":"error","message":"Timed out waiting for the next goal turn to start.","severity":"warning"}}
+`
 )
 
 func TestCodexOutcomes(t *testing.T) {
@@ -66,15 +70,24 @@ func TestCodexOutcomes(t *testing.T) {
 		{"signed out", "", "", "echo 'Not logged in. Run `codex login` or set CODEX_API_KEY.' >&2; exit 1", Auth, "exited 1: Not logged in"},
 		{"bad argument", "", "", "echo \"error: unexpected argument '--x' found\" >&2; exit 2", Failed, "exited 2: error: unexpected argument"},
 		{"unretried error", "", `{"type":"error","message":"no such model"}` + "\n", "exit 1", Failed, "exited 1: no such model"},
-		// Codex can exit 0 after an interrupted turn, with no event for it.
-		{"interrupted", "", codexStart + codexWork, "", Incomplete, "ended before its turn did"},
-		{"cut off", "", codexStart + codexRetry, "exit 1", Incomplete, "Reconnecting"},
+		// An interrupted turn has no event of its own.
+		{"interrupted", "", codexStart + codexWork, "exit 1", Incomplete, "it ended before its turn did (exit 1)"},
+		{"turn without an end", "", codexStart, "", Incomplete, "ended before its turn did"},
+		{"cut off", "", codexStart + codexRetry, "exit 1", Incomplete, "(exit 1): Reconnecting"},
+		{"lost its server", "", codexStart + codexRetry, "echo 'Error: app-server disconnected: broken pipe' >&2; exit 1", Incomplete,
+			"it ended before its turn did (exit 1): Error: app-server disconnected: broken pipe"},
+		{"killed", "", codexStart, "kill -9 $$", Incomplete, "it ended before its turn did (exit -1)"},
 		{"second turn cut off", "done", codexStart + codexDone + `{"type":"turn.started"}`, "", Incomplete, "ended before its turn did"},
 		{"no events", "done", "", "", Incomplete, "ended before its turn did"},
 		{"no answer", "", codexStart + codexDone, "", Incomplete, "no final message"},
 		{"blank answer", " \n", codexStart + codexDone, "", Incomplete, "no final message"},
 		{"exit after completing", "done", codexStart + codexDone, "exit 1", Failed, "exited 1"},
-		{"not JSON", "done", codexStart + "Segmentation fault\n", "exit 1", Failed, "could not be read"},
+		// The 429 was over when the turn completed.
+		{"exit after a retry", "done", codexStart + codexRetry + codexDone, "exit 1", Failed, "exited 1"},
+		{"no next turn", "done", codexStart + codexRetry + codexDone + codexTimeout, "exit 1", Failed, "exited 1: Timed out waiting"},
+		{"not JSON", "done", codexStart + "Segmentation fault\n", "exit 1", Failed, "exited 1, and its JSON output could not be read"},
+		{"not JSON, but fine", "done", codexStart + "hello\n", "", Failed, "its JSON output could not be read"},
+		{"not JSON, signed out", "", "Warning: x\n", "echo 'Not logged in' >&2; exit 1", Auth, "exited 1: Not logged in"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fakeCodex(t, c.answer, c.events, c.script)
@@ -125,9 +138,21 @@ func TestCodexUsageAndCost(t *testing.T) {
 }
 
 func TestCodexKeepsUsageOfAStoppedCall(t *testing.T) {
-	fakeCodex(t, "", codexStart+codexDone+`{"type":"turn.started"}`+"\n", "exec sleep 30")
-	r, err := (Codex{}).Run(t.Context(), Request{Workdir: t.TempDir(), Timeout: 300 * time.Millisecond})
-	if err == nil || !strings.Contains(err.Error(), "codex: timed out") || r.SessionID != "0199-t1" || r.OutputTokens != 50 {
+	printed := filepath.Join(t.TempDir(), "printed")
+	fakeCodex(t, "", codexStart+codexDone+`{"type":"turn.started"}`+"\n", "touch '"+printed+"'; exec sleep 60")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	go func() {
+		// However long the stand-in takes to start, stop it only afterwards.
+		for ctx.Err() == nil {
+			if _, err := os.Stat(printed); err == nil {
+				cancel(errors.New("stopped by the test"))
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	r, err := (Codex{}).Run(ctx, Request{Workdir: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "codex: stopped by the test") || r.SessionID != "0199-t1" || r.OutputTokens != 50 {
 		t.Fatalf("%+v: %v", r, err)
 	}
 }

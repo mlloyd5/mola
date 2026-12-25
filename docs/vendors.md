@@ -53,7 +53,7 @@ A call without a known cost counts as **$0** towards `max_cost_usd`, so that lim
 
 > **Not tested with the real CLI.** The adapter follows Codex's documentation and the source of version 0.180, and its tests use a stand-in that prints the same events. Run `mola doctor -live` before you rely on it.
 
-Mola runs `codex exec --json` with the prompt on stdin. A call is `ok` only if Codex exits with 0, says that its turn completed, and leaves a final message. Anything less is `incomplete` or an error, including an interrupted turn, for which Codex can still exit with 0.
+Mola runs `codex exec --json` with the prompt on stdin. A call is `ok` only if Codex exits with 0, says that its turn completed, and leaves a final message. Anything less is `incomplete` or an error. An interrupted turn has no event of its own, so Mola requires the completed turn as well as the exit code. If Codex stops in the middle of a turn, the error has its exit code and what it printed.
 
 | Field | Codex gets |
 |---|---|

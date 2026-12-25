@@ -112,7 +112,8 @@ type codexEvents struct {
 	running   bool   // a turn has started and not ended
 	completed bool   // the last turn that ended was completed
 	failure   string // why the last turn that ended failed
-	lastError string // may have been retried, so it only explains a failure
+	lastError string // since the last completed turn; may have been retried, so it only explains a failure
+	warning   string // the same for a message that Codex sends as an item
 	usage     codexUsage
 	unknown   bool // a turn didn't say what it used
 	declined  []string
@@ -132,7 +133,7 @@ type codexEvent struct {
 	Usage    optional[*codexUsage]
 	Message  optional[string]
 	Error    optional[struct{ Message string }]
-	Item     optional[struct{ Type, Status, Command string }]
+	Item     optional[struct{ Type, Status, Command, Message string }]
 }
 
 func (c *codexEvents) read(dec *json.Decoder) error {
@@ -155,6 +156,7 @@ func (c *codexEvents) add(ev codexEvent) {
 		c.running = true
 	case "turn.completed":
 		c.running, c.completed, c.failure = false, true, ""
+		c.lastError, c.warning = "", "" // whatever it was, the turn got past it
 		if u := ev.Usage.v; u != nil {
 			c.usage.Input += u.Input
 			c.usage.CacheRead += u.CacheRead
@@ -171,8 +173,11 @@ func (c *codexEvents) add(ev codexEvent) {
 	case "error":
 		c.lastError = ev.Message.v
 	case "item.completed":
-		if i := ev.Item.v; i.Status == "declined" {
+		switch i := ev.Item.v; {
+		case i.Status == "declined":
 			c.declined = append(c.declined, i.Command)
+		case i.Type == "error":
+			c.warning = i.Message
 		}
 	}
 }
@@ -191,25 +196,37 @@ func (c *codexEvents) result(req Request) Result {
 	return res
 }
 
-// outcome doesn't trust exit code 0: Codex can also return it for a turn that
-// was interrupted.
+// outcome wants a completed turn as well as exit code 0, because an interrupted
+// turn has no event of its own. Some failures are only on stderr.
 func (c *codexEvents) outcome(exit int, stderr string, parseErr error) (Outcome, string) {
+	why := stderr
+	if why == "" {
+		why = c.lastError
+	}
 	switch {
 	case c.failure != "" && !c.running:
 		return codexFailure(c.failure), c.failure
-	case parseErr != nil:
+	case parseErr != nil && exit == 0:
 		return Failed, "its JSON output could not be read: " + parseErr.Error()
+	case parseErr != nil && stderr == "":
+		return Failed, fmt.Sprintf("exited %d, and its JSON output could not be read: %v", exit, parseErr)
+	case parseErr != nil: // stderr says more than the first line that isn't JSON
+	case c.running && exit != 0:
+		return Incomplete, because(fmt.Sprintf("it ended before its turn did (exit %d)", exit), why)
 	case c.running || (exit == 0 && !c.completed):
-		return Incomplete, strings.TrimSuffix("it ended before its turn did: "+c.lastError, ": ")
-	case exit != 0:
-		why := stderr
-		if why == "" {
-			why = c.lastError
-		}
-		return codexFailure(why), strings.TrimSuffix(fmt.Sprintf("exited %d: %s", exit, why), ": ")
+		return Incomplete, because("it ended before its turn did", why)
 	}
-	return OK, ""
+	if exit == 0 {
+		return OK, ""
+	}
+	kind := codexFailure(why)
+	if why == "" {
+		why = c.warning
+	}
+	return kind, because(fmt.Sprintf("exited %d", exit), why)
 }
+
+func because(what, why string) string { return strings.TrimSuffix(what+": "+why, ": ") }
 
 var httpStatus = regexp.MustCompile(`\bstatus:? (\d{3})\b`)
 
