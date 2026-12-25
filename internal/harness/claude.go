@@ -187,23 +187,26 @@ func (c claudeResult) outcome(exit int) (Outcome, string) {
 	if detail == "" {
 		detail = strings.TrimSpace(c.Result)
 	}
+	failed := c.IsError || (c.Subtype != "" && c.Subtype != "success")
 	switch {
 	case c.Subtype == "error_max_turns":
 		return LimitTurns, detail
 	case c.Subtype == "error_max_budget_usd":
 		return LimitCost, detail
-	case c.APIStatus.v == 429:
+	case (failed || exit != 0) && c.APIStatus.v == 429:
 		return RateLimited, detail
-	case c.APIStatus.v == 401 || c.APIStatus.v == 403:
+	case (failed || exit != 0) && (c.APIStatus.v == 401 || c.APIStatus.v == 403):
 		return Auth, detail
 	case c.Subtype == "error_max_structured_output_retries":
 		return Incomplete, detail
 	case c.StopReason.v == "max_tokens":
 		return Incomplete, "cut off at the output token limit"
+	case c.StopReason.v == "model_context_window_exceeded":
+		return Incomplete, "cut off because the context window was full"
 	case c.StopReason.v == "refusal":
 		// The subtype alone may still say success.
 		return Failed, strings.TrimSuffix("the model refused to answer: "+detail, ": ")
-	case c.IsError || (c.Subtype != "" && c.Subtype != "success"):
+	case failed:
 		if detail == "" {
 			detail = c.cause()
 		}

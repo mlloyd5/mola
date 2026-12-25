@@ -19,7 +19,7 @@ mola purge -prompts                 # delete saved prompts
 | `limit_turns`, `limit_cost` | It reached the CLI's turn or spending limit, such as `--max-turns` or `--max-budget-usd`. |
 | `rate_limited` | The provider refused the request because of too much use. Wait before trying again. |
 | `auth` | The provider refused the login or API key. |
-| `incomplete` | The answer was cut off at the output token limit, or never matched the requested JSON schema. For Codex and Antigravity also: the CLI ended early or gave no answer. `detail` says which. Also a [review](reviews.md) that doesn't count. |
+| `incomplete` | The answer was cut off at the output token limit or because the context window was full, or never matched the requested JSON schema. For Codex and Antigravity also: the CLI ended early or gave no answer. `detail` says which. Also a [review](reviews.md) that doesn't count. |
 | `denied` | The CLI ended the call because it refused a tool. Only Antigravity's calls end this way. |
 | `violation` | Something changed that [the agent's limits](agent-limits.md#what-mola-compares) don't allow. `detail` lists what, and how the call itself ended if that wasn't `ok`. |
 | `timeout` | Mola stopped it at the step's or agent's `timeout`. |

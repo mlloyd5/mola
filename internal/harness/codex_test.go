@@ -136,6 +136,10 @@ func TestCodexUsageAndCost(t *testing.T) {
 	if r.CostKnown || !r.CostEstimated || !near(r.CostUSD, once) {
 		t.Errorf("%+v", r)
 	}
+	// Nor is it if Mola couldn't read what came after a turn.
+	if r = run(codexStart+codexDone+"oops\n"+codexDone, price); r.CostKnown || !r.CostEstimated || !near(r.CostUSD, once) {
+		t.Errorf("%+v", r)
+	}
 	if r = run(codexStart+`{"type":"turn.completed"}`, price); r.CostKnown || r.CostEstimated {
 		t.Errorf("%+v", r)
 	}
