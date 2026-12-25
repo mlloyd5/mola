@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // issueOf reads the ticket from a saved event in SQL. The event can be a
@@ -13,11 +14,12 @@ func issueOf(column string) string {
 }
 
 // Working returns the delivery that keeps flow from claiming another, or nil.
-// It has no run yet while it is only claimed.
+// It has no run yet while it is only claimed. One whose worker stopped renewing
+// its claim holds nothing up: the next Claim moves it aside.
 func (s *Store) Working(ctx context.Context, flow string) (*Delivery, error) {
 	var d Delivery
 	err := s.db.QueryRowContext(ctx, `SELECT id,flow,event_id,state,attempts,run_id FROM inbox
- WHERE flow=? AND state IN ('claimed','running') ORDER BY id LIMIT 1`, flow).
+ WHERE flow=? AND state IN ('claimed','running') AND deadline>? ORDER BY id LIMIT 1`, flow, time.Now().Unix()).
 		Scan(&d.ID, &d.Flow, &d.EventID, &d.State, &d.Attempts, &d.RunID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

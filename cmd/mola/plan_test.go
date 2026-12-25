@@ -359,6 +359,12 @@ func TestTicketStart(t *testing.T) {
 	bug := ok(t, b.dir, "", "new", "Bug", "-type", "bug", "-label", "approved")
 	contains(t, b.ok("ticket", "start", bug), "→ fix", "1 run succeeded")
 
+	// Text that an agent wrote is worth reading before approving it.
+	t.Setenv("MOLA_RUN_ID", "r1")
+	filed := ok(t, b.dir, "", "new", "Filed")
+	t.Setenv("MOLA_RUN_ID", "")
+	contains(t, b.ok("ticket", "start", filed, "-dry-run"), "filed by mola:r1; read it with mola ticket show "+filed)
+
 	bad := ok(t, b.dir, "", "new", "Bad", "-type", "feature")
 	contains(t, b.ok("ticket", "start", bad, "-yes"), "1 run failed")
 	b.fails("mola ticket release "+bad+" lets it start again", "ticket", "start", bad)
