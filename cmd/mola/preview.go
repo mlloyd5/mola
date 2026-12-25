@@ -131,5 +131,8 @@ func agentText(p *config.Project, st *config.Step, name, before string) []string
 	if c := a.Limits.USD; c != nil {
 		parts = append(parts, fmt.Sprintf("$%g a call", *c))
 	}
+	if may != "" && p.Unpriced(a) {
+		parts = append(parts, "cost not known")
+	}
 	return []string{fmt.Sprintf("%sagent %s: %s (%s)", before, name, strings.Join(parts, ", "), shortDuration(engine.StepTimeout(st, a)))}
 }
