@@ -130,7 +130,8 @@ agents:
   reviewer:
     harness: claude-code          # claude-code | codex | pi | opencode | echo | <custom>
     model: claude-opus-5-5
-    args: [--permission-mode, plan]
+    access: read                  # none | read | edit | full; Mola checks it after every call
+    limits: {turns: 30, usd: 2}   # per call
     workdir: ~/src/{{ base .Event.repo }}   # template; a step can override it
     timeout: 30m
     env: {FOO: bar}
@@ -142,7 +143,7 @@ harnesses:                        # any CLI that reads the prompt on stdin
 
 `claude-code` runs `claude -p --output-format json` and records `total_cost_usd`, so cost limits work. `codex` runs `codex exec` (it has not been tested yet). Custom harnesses don't report cost.
 
-Claude Code's `--permission-mode plan` is not read-only: file edits are blocked, but a shell command it runs can still change files.
+[`access` and `limits`](docs/agent-limits.md) say what an agent may do. Mola passes them to the CLI, compares the workspace after the call, and fails the step if something changed that shouldn't have. `mola agents` prints what is enforced for each agent and what isn't. Only Claude Code takes them so far; an agent without `access` works as before, unchecked. Claude Code's own `--permission-mode plan` is not read-only: file edits are blocked, but a shell command it runs can still change files.
 
 Each call is recorded with how it ended, its prompt and, where the CLI reports them, turns, refused tools and session ID. On a timeout, Mola asks the CLI to exit and kills its process group 5 seconds later. Claude Code's command hooks run in their own process group, so neither signal reaches them. See [What Mola records about agent calls](docs/calls.md).
 
@@ -182,7 +183,7 @@ steps:
 - In a parallel step with `worktree: true`, each branch gets its own worktree of every **writable** repo in `parallel.repos`, created from one commit pinned per repo and named `<branch worktree>.<repo>` with branch `mola/<run>/<step>-<i>.<repo>`. In that branch `.Repos.<name>` and `MOLA_REPO_<NAME>` point at the branch's copy. A repo inside the same Git repository as the main workdir uses the branch's main worktree instead. That includes a path in another worktree of the repository, as long as the main workdir's commit contains that worktree's commit; otherwise the branch fails. Mola checks the listed repos before it creates any worktree.
 - **Later steps get the original repo, not the winner's copy.** After a parallel step, `.Repos.<name>`, `MOLA_REPO_<NAME>` and the directories passed to agents point at the path in `mola.yaml` again, even when a step sets `workdir` to `.WinnerWorkdir`, and a later parallel step starts from the original's commit (unless the repo is in the main workdir's Git repository, as above). An agent that edits a writable repo there changes your checkout. The winner's paths are only available as text, in `.Steps.<id>.WinnerRepos.<name>` and each branch's `.Repos`: put them in the prompt or script, or set `workdir` to one.
 - `mola experiments` and run candidates list these worktrees under `repos`. Losing branches are retired, and `mola cleanup` removes them, only when the main worktree and every repo worktree are clean, unchanged and removable by Git. Otherwise all of them are kept together. If a removal still fails partway, Mola stops there and keeps the rest.
-- If an agent can write a repo in a `worktree: true` step, that repo must be in `parallel.repos`, so branches never share a writable checkout. Read-only repos stay shared, so in these steps one can't overlap a writable repo's directory. `write: false` stops Mola from isolating a repo, but it **does not stop an agent from editing it**: use the CLI's own permissions for that. For example, Claude Code with `--permission-mode acceptEdits` may edit any attached repo unless a deny rule covers it.
+- If an agent can write a repo in a `worktree: true` step, that repo must be in `parallel.repos`, so branches never share a writable checkout. Read-only repos stay shared, so in these steps one can't overlap a writable repo's directory. `write: false` stops Mola from isolating a repo, but it **does not stop an agent from editing it**. For example, Claude Code with `--permission-mode acceptEdits` may edit any attached repo unless a deny rule covers it. Give the agent `access`, and the step fails if a read-only repo changed.
 - `checkpoint: tracked` and named experiments save one patch for the main workdir, so they don't accept writable repos yet.
 
 ### Switching between Pi and OpenCode
@@ -337,9 +338,9 @@ Rules can also match a verdict from several agents, so tickets are routed on thi
 ```yaml
 agents:
   # No tools: these agents read tickets nobody has approved.
-  sizer-haiku:  {harness: claude-code, model: claude-haiku-5-5, args: [--tools, "", --disallowedTools, "mcp__*"]}
-  sizer-sonnet: {harness: claude-code, model: claude-sonnet-5-5, args: [--tools, "", --disallowedTools, "mcp__*"]}
-  sizer-opus:   {harness: claude-code, model: claude-opus-5-5, args: [--tools, "", --disallowedTools, "mcp__*"]}
+  sizer-haiku:  {harness: claude-code, model: claude-haiku-5-5, access: none}
+  sizer-sonnet: {harness: claude-code, model: claude-sonnet-5-5, access: none}
+  sizer-opus:   {harness: claude-code, model: claude-opus-5-5, access: none}
 tickets:
   council:
     flow: triage               # a flow with trigger type council
@@ -380,7 +381,7 @@ steps:
 A field's verdict counts when the `quorum` agreed on one of the listed values, compared trimmed and in lower case; `true` and `1` match JSON's `true` and `1`. Otherwise the council split on that field, and rules that need it don't match. Each field stands alone: a split on `effort` still leaves a verdict on `scope`. The quorum must be a majority, so a tie never picks a route.
 
 - **The council runs before approval**, so the route you approve already reflects its verdict. `serve` looks every `poll_interval` for open tickets that a rule is waiting on and judges them one at a time. `mola triage` does the same now, `mola triage <ticket>` judges one ticket, and `-force` judges it again. On the dashboard, `n` on the council's flow in **Flows** runs `mola triage` in the background.
-- **Give its agents no tools.** They read tickets nobody has approved, and `mola validate` doesn't check this. For Claude Code that is `args: [--tools, "", --disallowedTools, "mcp__*"]`: `--tools ""` removes the built-in tools but not those of MCP servers, which the second flag denies. `--permission-mode plan` is not enough, since a planning agent can still read files and call some tools. As a second line, `mola ticket` refuses to file or claim tickets for a council run, since each filed ticket would be judged and paid for in turn. Like every rule for runs, this prevents accidents and is not access control.
+- **Give its agents no tools.** They read tickets nobody has approved, and `mola validate` doesn't check this. For Claude Code that is [`access: none`](docs/agent-limits.md): no built-in or MCP tools, no settings from the project, and a check after each call that nothing changed. `--permission-mode plan` is not enough, since a planning agent can still read files and call some tools. As a second line, `mola ticket` refuses to file or claim tickets for a council run, since each filed ticket would be judged and paid for in turn. Like every rule for runs, this prevents accidents and is not access control.
 - **A verdict is for what was judged**: the ticket's title, description, acceptance, type and priority, and the council itself (`tickets.council`, the flow file except its `limits` and `description`, its prompt files and the agents and custom harnesses it uses). Approving, labelling, claiming or noting a ticket doesn't pay for another run; editing its text does. Changing the council judges every open ticket that needs it again, and pays for that. The flow's event holds only these ticket fields and `.issue`, not labels.
 - A rule that needs a verdict the ticket doesn't have yet holds the ticket as `triaging`. Later rules can't take it in the meantime, so a catch-all never runs work the council hasn't seen. Other conditions are checked first, so a `type: bug` rule doesn't wait for the council on a task.
 - **An outage is not a split.** If too few agents gave a usable answer to settle a field, there is no verdict and the ticket stays `triaging`. `serve` tries again after 5 minutes and then after an hour; after the third failure it stops, and the ticket is listed on the Attention screen. `mola triage` tries them all right away. If no agent answers at all on two tickets in a row, the sweep ends there and says how many tickets are left, rather than using up a try on each. One such ticket doesn't end it, since its own text may be why, and tickets with the fewest failures go first. `mola route <ticket>` shows the reason. A failed `-force` leaves the earlier verdict in place.
