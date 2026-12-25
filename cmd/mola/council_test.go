@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -326,5 +327,53 @@ func TestMarksOnTriagingTickets(t *testing.T) {
 	}
 	if out, err := mola(t, "", "-C", dir, "triage"); err != nil || out != "judged 0 tickets\n" {
 		t.Fatal(out, err)
+	}
+}
+
+// The council's flow is never polled, so n runs mola triage.
+func TestFlowsRunsTheCouncil(t *testing.T) {
+	t.Setenv("MOLA_TEST_MAIN", "1")
+	dir, answer := councilDir(t)
+	old := launchWait
+	launchWait = 20 * time.Second // it returns as soon as the worker does
+	t.Cleanup(func() { launchWait = old })
+	id := ok(t, dir, "", "new", "Judge me")
+	c := nativeConsole(t, dir)
+	c.m.tab = tabFlows
+	c.refresh()
+	c.choose("triage   ·   council")
+	if got := c.text(); !strings.Contains(got, "n triage now") {
+		t.Fatal(got)
+	}
+	c.press("n")
+	if got := c.m.confirm.ask; !strings.HasPrefix(got, "Run the council in ") || !strings.Contains(got, "judges every ticket waiting for it, one at a time, also those Mola stopped trying") {
+		t.Fatal(got)
+	}
+	c.update(c.press("y")())
+	if got := c.m.message; !strings.HasPrefix(got, "Triage in ") || !strings.Contains(got, " finished: judged 1 ticket · log ") {
+		t.Fatal(got)
+	}
+	ok(t, dir, "", "label", id, "approved")
+
+	// Among several, its result is shown like a poll's.
+	answer("down")
+	down := ok(t, dir, "", "new", "Judge me too")
+	c.press("*")
+	c.press("n")
+	got := strings.Join(strings.Fields(c.text()), " ")
+	if !strings.Contains(got, "triage triage in ") || !strings.Contains(got, ", which judges every ticket waiting for the council") ||
+		!strings.Contains(got, "Run now 2 and triage now 1 marked, as listed above? Starts 3 workers") {
+		t.Fatal(got)
+	}
+	c.update(c.press("y")())
+	if got := c.m.message; !strings.HasPrefix(got, "1 failed. First: triage in ") || !strings.Contains(got, "no verdict on "+down) {
+		t.Fatal(got)
+	}
+	answer("easy")
+	c.press("esc")
+	c.press("*")
+	c.update(c.decideBatch("n")())
+	if got := c.m.message; !strings.Contains(got, " (judged 1 ticket)") {
+		t.Fatal(got)
 	}
 }

@@ -255,7 +255,8 @@ func tally(runs []*store.Run) string {
 }
 
 var (
-	tallied = regexp.MustCompile(`^\d+ runs?\b`)
+	// How mola poll and mola triage say how much they did.
+	tallied = regexp.MustCompile(`^(\d+ runs?|judged \d+ tickets?)\b`)
 	// Attention lists runs that hit a limit as failed too.
 	badTally = regexp.MustCompile(`^\d+ runs?\b.*(failed|hit a limit)`)
 )
@@ -368,11 +369,24 @@ func parseSets(text string) ([]string, error) {
 	return out, nil
 }
 
-// flowAction is what n does on a flow's row: poll it, or run it by hand.
+// triageNow runs the council in the background, like mola triage. Its flow has
+// nothing to poll.
+func triageNow(e *engine.Engine, project, flow string) action {
+	p, to := e.Project, "triage in "+project
+	return action{key: "n", verb: "triage now", worker: p.Dir + "\x00" + flow, to: to,
+		does:  to + ", which judges every ticket waiting for the council",
+		ask:   "Run the council in " + project + " now? It judges every ticket waiting for it, one at a time, also those Mola stopped trying, and keeps going if you quit.",
+		start: func(string) (*worker, error) { return launch(p, "triage") }}
+}
+
+// flowAction is what n does on a flow's row: poll it, run it by hand, or
+// have the council judge tickets.
 func flowAction(e *engine.Engine, project, name string) []action {
-	fl := e.Project.Flows[name]
-	if fl.Trigger.Type == "manual" {
+	switch e.Project.Flows[name].Trigger.Type {
+	case "manual":
 		return []action{runNow(e, project, name)}
+	case config.TriggerCouncil:
+		return []action{triageNow(e, project, name)}
 	}
 	return []action{pollNow(e, project, name)}
 }

@@ -159,6 +159,7 @@ For example, after a planning run whose tickets you don't want, mark the project
 ```
 
 - **Poll now** on a flow with another trigger also runs `mola poll FLOW` once. There may be nothing to run: a `cron` flow runs only if a scheduled time has passed since its last poll, and its first poll only starts counting.
+- **Triage now** on the flow that `tickets.council` names runs `mola triage`: the [council](../README.md#routing-by-council) judges every `triaging` ticket in the project, one at a time, also those Mola stopped trying. Tickets aren't approved by it, and `triaging` tickets on Work don't offer `n`. To judge a single one, use `mola triage TICKET`.
 - **Run** on a manual flow asks for inputs as `key=value` pairs, as `mola run FLOW -set key=value` would take them. A word without `=` continues the previous value, so `question=why is it slow n=2` gives two inputs. Put a value in double quotes to keep it as typed; inside them, write `\"` for a quote and `\\` for a backslash. Several marked manual flows all get the same inputs. The line above the text names the fields it gives:
 
 ```text
@@ -174,9 +175,9 @@ The worker runs in its own session, so it keeps going if you quit the dashboard,
  Started run ask in web · pid 55677 · log .mola/logs/20261224-163906.683-run-ask.log
 ```
 
-If the worker stops within a second, the message says `finished` or `failed` instead, with the last line of its log, for example `no new events` or an error in `mola.yaml`. `mola poll` succeeds even if the runs it started failed, so its last line counts them, as in `3 runs, 2 succeeded, 1 failed`; [Attention](#1-attention) has the failed ones. A worker that fails later without starting a run shows only in its log.
+If the worker stops within a second, the message says `finished` or `failed` instead, with the last line of its log, for example `no new events`, `judged 2 tickets` or an error in `mola.yaml`. `mola poll` succeeds even if the runs it started failed, so its last line counts them, as in `3 runs, 2 succeeded, 1 failed`; [Attention](#1-attention) has the failed ones. A worker that fails later without starting a run shows only in its log.
 
-**To stop a worker,** run `kill PID` in a terminal. The run it was working on ends as `failed`, and if a trigger started it, it waits in Attention as `interrupted`.
+**To stop a worker,** run `kill PID` in a terminal. The run it was working on ends as `failed`, and if a trigger started it, it waits in Attention as `interrupted`. A ticket that the council was judging stays `triaging`.
 
 ## 1 Attention
 
@@ -215,7 +216,7 @@ What needs you, across the current project and every project in `mola projects`.
 | `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
 | `review` | A run finished a ticket and its result needs checking | `c` complete, `r` release, `f` close filed, `x` close |
 | `unrouted` | An approved ticket that no route matches | `h` hold, `x` close |
-| `council` | A ticket whose [council](../README.md#routing-by-council) gave no verdict, and that Mola stopped trying. The detail line says why and what to do: `mola triage` tries again, unless the ticket is at the council's run limit. | `h` hold if approved, `x` close |
+| `council` | A ticket whose [council](../README.md#routing-by-council) gave no verdict, and that Mola stopped trying. The detail line says why and what to do: `mola triage`, or `n` on the council's flow in [Flows](#4-flows), tries again, unless the ticket is at the council's run limit. | `h` hold if approved, `x` close |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |
 
 Rows appear in that order, with `interrupted` and `quarantined` together, and `unrouted` and `council` too. A ticket whose run failed appears once, as `failed`, with the decisions for a `review` ticket. Tickets that still have the approval label also offer `h` hold.
@@ -362,7 +363,7 @@ While a run is in progress, `●` replaces `├` on its current step:
  space/* mark   ↑↓ select   ←→ tabs   q quit   o next project
 ```
 
-**Flow row:** name, trigger type (`manual`, `cron`, `github_pr`, `ticket` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step. `done` and `fail` end the run.
+**Flow row:** name, trigger type (`manual`, `cron`, `github_pr`, `ticket`, `council` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step. `done` and `fail` end the run.
 
 **Detail line:** the description for a flow row; the flow name and agent for a step row. The agent is blank for steps without one and for parallel steps.
 
@@ -876,7 +877,7 @@ Run timelines lose durations, costs and scores at this width. Full Runs rows nee
 | `f` | Attention, Work | Close the tickets a run filed |
 | `h` | Attention, Work | Hold a ticket |
 | `m` | Attention | Mark a stale manual run failed |
-| `n` | Work, Flows | Start a worker for the flow now |
+| `n` | Work, Flows | Start a worker for the flow now, or have the council judge tickets |
 | `p` | Attention, Experiments | Promote a winner |
 | `r` | Attention, Work | Release a ticket, or retry a delivery |
 | `x` | Attention | Dismiss a failed run or winner |
