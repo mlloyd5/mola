@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
 const councilYAML = `agents: {a: {harness: vote}}
@@ -208,5 +211,120 @@ func TestDashboardShowsTheCouncil(t *testing.T) {
 	c.decide("a")
 	if got := c.refresh(); !strings.Contains(got, "routed      → plan") {
 		t.Fatal(got)
+	}
+}
+
+// approvedFor is the flow a labelled ticket was approved for.
+func approvedFor(t *testing.T, dir, id string) string {
+	t.Helper()
+	p, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ticketdb.OpenExisting(ticketdb.Path(p), ticketdb.OptionsFor(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tk, err := s.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(tk.Labels, "approved") {
+		return "not approved"
+	}
+	return tk.ApprovedFlow
+}
+
+// Each approval in a batch is for the flow its line in the question names, and
+// one that the council sends elsewhere while the question is open is refused.
+func TestBatchApprovesTheFlowsInTheQuestion(t *testing.T) {
+	dir, answer := councilDir(t)
+	triage := func(args ...string) {
+		t.Helper()
+		if _, err := mola(t, "", append([]string{"-C", dir, "triage"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved, easy, late := ok(t, dir, "", "new", "Moved"), ok(t, dir, "", "new", "Easy"), ok(t, dir, "", "new", "Late")
+	triage()
+	ok(t, dir, "", "label", moved, "approved")
+	answer("hard")
+	triage("-force", moved)
+	fresh := ok(t, dir, "", "new", "Not judged")
+
+	c := nativeConsole(t, dir)
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose(moved)
+	c.press("a")
+	if got := c.m.confirm.ask; got != "Approve "+moved+" to run plan instead of fix?" {
+		t.Fatal(got)
+	}
+	c.press("esc")
+	c.press("*")
+	c.press("a")
+	got := strings.Join(strings.Fields(c.text()), " ")
+	for _, want := range []string{
+		"2 to run fix in ", "1 to run plan in ",
+		moved + " approve again, to run plan in ", ", instead of fix · Moved",
+		easy + " approve to run fix in ", late + " approve to run fix in ",
+		"Approve 3 marked, as listed above? 1 other marked can't and is left alone; 1 waits for the council.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in %s", want, got)
+		}
+	}
+	if strings.Contains(got, fresh) {
+		t.Error("listed a ticket it can't approve:", got)
+	}
+	triage("-force", late)
+	c.update(c.press("y")())
+	if want := "Approve: 2 done, 1 failed. First: " + late + " now goes to plan; check it again"; c.m.message != want {
+		t.Fatal(c.m.message)
+	}
+	for id, want := range map[string]string{moved: "plan", easy: "fix", late: "not approved", fresh: "not approved"} {
+		if got := approvedFor(t, dir, id); got != want {
+			t.Errorf("%s approved for %q, want %q", id, got, want)
+		}
+	}
+	// The new flow isn't the one that was marked.
+	if got := c.refresh(); !strings.Contains(got, "Changed, so unmarked: "+late) {
+		t.Fatal(got)
+	}
+	c.marks(0)
+}
+
+// A verdict changes what a decision would do to the ticket, so it drops the
+// mark, and a ticket that is still waiting for one can be closed.
+func TestMarksOnTriagingTickets(t *testing.T) {
+	dir, _ := councilDir(t)
+	first, second := ok(t, dir, "", "new", "First"), ok(t, dir, "", "new", "Second")
+	c := nativeConsole(t, dir)
+	c.m.tab = tabWork
+	c.refresh()
+	c.mark(first, second)
+	c.press("a")
+	if c.m.confirm != nil {
+		t.Fatal(c.text())
+	}
+	if _, err := mola(t, "", "-C", dir, "triage", first); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.refresh(); !strings.Contains(got, "Changed, so unmarked: "+first) {
+		t.Fatal(got)
+	}
+	c.marks(1)
+	// Another ticket can be approved now, so there is something to explain.
+	if c.press("a"); c.m.message != "None of the 1 marked can approve; 1 waits for the council" {
+		t.Fatal(c.m.message)
+	}
+	c.press("x")
+	c.update(c.press("enter")())
+	if got := show(t, dir, second); got.Status != "closed" {
+		t.Fatal(got.Status, c.m.message)
+	}
+	if out, err := mola(t, "", "-C", dir, "triage"); err != nil || out != "judged 0 tickets\n" {
+		t.Fatal(out, err)
 	}
 }
