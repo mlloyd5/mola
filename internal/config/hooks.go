@@ -252,6 +252,12 @@ func (p *Project) Changed(fl *Flow) []string {
 	if !slices.ContainsFunc(p.HookPlans(fl), func(h HookPlan) bool { return len(h.Hooks) > 0 }) {
 		return nil
 	}
+	return p.Stale(fl)
+}
+
+// Stale is Changed for any flow: what p says about fl, such as its limits, may
+// not be what a Mola started now would do.
+func (p *Project) Stale(fl *Flow) []string {
 	files := []string{filepath.Join(p.Dir, "mola.yaml"), fl.Path}
 	for _, path := range p.scripts {
 		files = append(files, filepath.Join(p.Dir, path))

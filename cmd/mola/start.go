@@ -74,6 +74,11 @@ func prepareStart(ctx context.Context, items []item) (*prompt, error) {
 		}
 		aside = append(aside, it.list...)
 	}
+	for _, k := range kicks {
+		if err := fresh(k.p, k.from(), flowsOf(k.rows)...); err != nil {
+			return nil, err
+		}
+	}
 	approve, start, workers := 0, 0, 0
 	for _, k := range kicks {
 		if len(kicks) > 1 {

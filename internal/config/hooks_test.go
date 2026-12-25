@@ -193,6 +193,9 @@ func TestChangedFilesBehindHooks(t *testing.T) {
 	// Another flow's file doesn't matter, and a flow without hooks runs as before.
 	changed("hooked", "flows/hooked.yaml", "gone.sh", "mola.yaml", "scripts/t.sh")
 	changed("plain")
+	if got := p.Stale(p.Flows["plain"]); !slices.Contains(got, "flows/plain.yaml") || !slices.Contains(got, "mola.yaml") {
+		t.Error(got)
+	}
 	// One built by hand in a test has nothing to compare.
 	if got := (&Project{}).Changed(&Flow{}); got != nil {
 		t.Error(got)

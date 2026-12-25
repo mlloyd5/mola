@@ -260,6 +260,9 @@ type refusal struct {
 // later too and starts nothing for them. It asks nothing, and doesn't wait for
 // the workers.
 func (o operator) begin(ctx context.Context, now, later []routeRow) (jobs []*job, refused []refusal, err error) {
+	if err := fresh(o.p, o.from(), flowsOf(slices.Concat(now, later))...); err != nil {
+		return nil, nil, err
+	}
 	src, err := ticketdb.SourceFor(o.p)
 	if err != nil {
 		return nil, nil, err

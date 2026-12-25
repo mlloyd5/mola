@@ -626,7 +626,7 @@ While a run is in progress, `●` replaces `├` on its current step:
 
 **Detail line:** the description for a flow row; the flow name and agent for a step row. The agent is blank for steps without one and for parallel steps.
 
-**Keys:** `Enter` on a flow reads what a run of it does: its steps, agents, access, limits and hooks. `n` on a flow [starts it now](#starting-work), and `o` shows the next project. The flow files are read once at startup, so restart the dashboard to see edits.
+**Keys:** `Enter` on a flow reads what a run of it does: its steps, agents, access, limits and hooks. `n` on a flow [starts it now](#starting-work), and `o` shows the next project. The flow files are read once at startup, so restart the dashboard to see edits. Until then `n` refuses to start a flow whose file, `mola.yaml` or hook scripts changed, here and on every other screen, because a worker reads them again and would not do what the question said.
 
 ## 6 Runs
 

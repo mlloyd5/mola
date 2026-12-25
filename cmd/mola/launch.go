@@ -71,6 +71,35 @@ func startDetached(p *config.Project, from string, args ...string) (*worker, err
 	return w, nil
 }
 
+// fresh refuses to start flows whose files changed since p was read, by the
+// dashboard or the command that from names. A worker reads them again, so it
+// would do something else than the operator was shown.
+func fresh(p *config.Project, from string, flows ...string) error {
+	for _, name := range flows {
+		fl := p.Flows[name]
+		if fl == nil {
+			continue
+		}
+		if changed := p.Stale(fl); len(changed) > 0 {
+			again := "run the command again"
+			if from == onDashboard {
+				again = "quit and start mola ui again"
+			}
+			return fmt.Errorf("%s changed since it was read here; %s to see what would run now", strings.Join(changed, ", "), again)
+		}
+	}
+	return nil
+}
+
+// launchFlow is launch from the dashboard for one flow, if what the question
+// said about it still holds.
+func launchFlow(p *config.Project, flow string, args ...string) (*worker, error) {
+	if err := fresh(p, onDashboard, flow); err != nil {
+		return nil, err
+	}
+	return launch(p, onDashboard, args...)
+}
+
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 // shownLog names the log relative to the project, if it is inside it.
@@ -307,7 +336,7 @@ func pollNow(e *engine.Engine, project, flow string, rows []routeRow) action {
 	}
 	return action{key: "n", verb: verb, about: "start a worker for this flow", worker: p.Dir + "\x00" + flow, does: does, also: also, to: to, list: willRun(p, flow, rows),
 		ask:   fmt.Sprintf("Start a worker for %s in %s now? %s", flow, project, runs),
-		start: func(string) (*worker, error) { return launch(p, onDashboard, "poll", flow) }}
+		start: func(string) (*worker, error) { return launchFlow(p, flow, "poll", flow) }}
 }
 
 // runNow asks for a manual flow's inputs, then runs it in the background.
@@ -337,7 +366,7 @@ func runNow(e *engine.Engine, project, flow string) action {
 			for _, s := range sets {
 				args = append(args, "-set", s)
 			}
-			return launch(p, onDashboard, args...)
+			return launchFlow(p, flow, args...)
 		}}
 }
 
@@ -392,7 +421,7 @@ func triageNow(e *engine.Engine, project, flow string) action {
 	return action{key: "n", verb: "triage now", about: "let the council judge the tickets that need it", worker: p.Dir + "\x00" + flow, to: to, list: willRun(p, flow, nil),
 		does:  to + ", which judges every ticket waiting for the council",
 		ask:   "Run the council in " + project + " now? It judges every ticket waiting for it, one at a time, also those Mola stopped trying, and keeps going if you quit.",
-		start: func(string) (*worker, error) { return launch(p, onDashboard, "triage") }}
+		start: func(string) (*worker, error) { return launchFlow(p, flow, "triage") }}
 }
 
 // flowAction is what n does on a flow's row: poll it, run it by hand, or
