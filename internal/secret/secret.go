@@ -40,6 +40,17 @@ var (
 	secretName  = regexp.MustCompile(`(?i)SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|PRIVATE|API_?KEY|ACCESS_?KEY|_KEY$|_PAT$`)
 )
 
+// Names lists the variables in env that hold a credential, going by their names.
+func Names(env []string) []string {
+	var out []string
+	for _, entry := range env {
+		if name, _, _ := strings.Cut(entry, "="); secretName.MatchString(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // New builds a scanner from KEY=value entries. Text listed in allow is known to
 // be harmless, such as a fixture key, and is never reported.
 func New(env, allow []string) *Scanner {

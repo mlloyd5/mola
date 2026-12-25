@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/mlloyd5/mola/internal/proc"
+	"github.com/mlloyd5/mola/internal/secret"
 )
 
 // Rules say what one agent call may not change. Directories are absolute.
@@ -51,9 +52,10 @@ type Change struct{ Kind, Path string }
 // Snapshot holds what Rules forbid changing, as it was when it was taken. It
 // can't tell who made a change, only that there is one.
 type Snapshot struct {
-	plan   plan
-	before state
-	kept   []kept
+	plan    plan
+	trusted filters
+	before  state
+	kept    []kept
 }
 
 // agentConfig names what the agent CLIs load from a directory: settings,
@@ -74,6 +76,7 @@ type plan struct {
 	sources map[string][]string // for hooks in a checkout, where an install put them before
 	works   []workTree
 	frozen  []frozenTree
+	trusted []*checkout       // whose filters Git may run, as they are before the call
 	bases   map[string]string // the commits of checkouts the agent may commit in
 }
 
@@ -104,7 +107,10 @@ func Take(ctx context.Context, r Rules) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Snapshot{plan: p}
+	if ctx, err = trusting(ctx, p.trusted...); err != nil {
+		return nil, err
+	}
+	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(filters)}
 	if s.before, err = p.capture(ctx); err != nil {
 		return nil, err
 	}
@@ -152,6 +158,7 @@ func (s *Snapshot) keep(ctx context.Context) error {
 // Changes compares the workspace with the snapshot. Each path is listed once.
 // With an error there can be more changes than it returns.
 func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
+	ctx = context.WithValue(ctx, trustedKey{}, s.trusted)
 	after, err := s.plan.capture(ctx)
 	if err != nil {
 		return nil, err
@@ -292,6 +299,7 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		if repo != nil && dir == r.Workdir {
 			p.home = repo.root
 		}
+		p.trusted = append(p.trusted, repo)
 		w := workTree{dir: dir, repo: repo}
 		if repo != nil && slices.Contains(r.Write, dir) {
 			if p.bases[repo.root], err = headCommit(ctx, repo.root); err != nil {
@@ -325,6 +333,7 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 			f.Refs = false
 		}
 		p.addControl(repo, nil)
+		p.trusted = append(p.trusted, repo)
 		p.frozen = append(p.frozen, r.freeze(f, repo, p.bases))
 	}
 	return p, nil
@@ -572,9 +581,15 @@ func tryGit(ctx context.Context, dir string, args ...string) (out, message strin
 // runGit is tryGit with something to read on stdin. The agent may have changed
 // the repository, so Git is told not to start a file monitor from its config,
 // not to show one commit in place of another, and to leave the index alone.
+// It also needs none of the credentials that Mola was started with. A command
+// that reads files on disk can run filters: see filtered.
 func runGit(ctx context.Context, dir, stdin string, args ...string) (out, message string, err error) {
+	return runGitWith(ctx, dir, stdin, nil, args...)
+}
+
+func runGitWith(ctx context.Context, dir, stdin string, env []string, args ...string) (out, message string, err error) {
 	args = append([]string{"--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false"}, args...)
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Args: args, Dir: dir, Env: []string{"LC_ALL=C"}, Stdin: strings.NewReader(stdin), Timeout: 2 * time.Minute})
+	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Args: args, Dir: dir, Env: append(env, "LC_ALL=C"), Unset: secret.Names(os.Environ()), Stdin: strings.NewReader(stdin), Timeout: 2 * time.Minute})
 	if err != nil {
 		return "", "", fmt.Errorf("git in %s: %w", dir, err)
 	}
@@ -589,6 +604,11 @@ func runGit(ctx context.Context, dir, stdin string, args ...string) (out, messag
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	out, message, err := tryGit(ctx, dir, args...)
+	return finished(dir, args, out, message, err)
+}
+
+// finished makes an error of Git's message.
+func finished(dir string, args []string, out, message string, err error) (string, error) {
 	if err == nil && message != "" {
 		err = fmt.Errorf("git %s in %s: %s", args[0], dir, message)
 	}

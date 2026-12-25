@@ -122,7 +122,9 @@ func (t frozenTree) addSettings(ctx context.Context, out map[item]string) error 
 func (t frozenTree) addStatus(ctx context.Context, entries []entry, out map[item]string) error {
 	root := t.repo.root
 	// The listing has the untracked files, so status needn't look for them.
-	status, err := git(ctx, root, append([]string{"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none", "--"}, t.specs()...)...)
+	// Nor in submodules, which add visits, with only the filters they may run.
+	args := append([]string{"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=dirty", "--"}, t.specs()...)
+	status, err := gitFiltered(ctx, root, args...)
 	if err != nil {
 		return err
 	}

@@ -23,9 +23,41 @@ func Revision(ctx context.Context, dir, state string) (head string, dirty bool, 
 	if head, err = headCommit(ctx, repo.root); err != nil {
 		return "", false, err
 	}
-	args := append([]string{"status", "--porcelain", "--untracked-files=normal", "--", ":(top)", otherCheckouts}, exclude(repo, realPath(state))...)
-	status, err := git(ctx, repo.root, args...)
-	return head, status != "", err
+	if ctx, err = trusting(ctx, repo); err != nil {
+		return "", false, err
+	}
+	dirty, err = repo.dirty(ctx, exclude(repo, realPath(state)))
+	return head, dirty, err
+}
+
+// dirty reports changes that aren't committed, also in submodules. Git would
+// look into those itself, but run whatever filters their config names.
+func (c *checkout) dirty(ctx context.Context, leaveOut []string) (bool, error) {
+	args := append([]string{"status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty", "--", ":(top)", otherCheckouts}, leaveOut...)
+	status, err := gitFiltered(ctx, c.root, args...)
+	if err != nil || status != "" {
+		return status != "", err
+	}
+	entries, err := lsFiles(ctx, c.root, nil, nil)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if e.mode != submoduleMode {
+			continue
+		}
+		sub, err := checkoutAt(ctx, filepath.Join(c.root, e.name))
+		if err != nil {
+			return false, err
+		}
+		if sub == nil {
+			continue
+		}
+		if yes, err := sub.dirty(ctx, nil); err != nil || yes {
+			return yes, err
+		}
+	}
+	return false, nil
 }
 
 // ErrNoFile is what CountLines returns for a name that isn't a file's.
