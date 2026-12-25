@@ -55,18 +55,24 @@ Mola never passes a flag that turns off permission checks. An agent with `full` 
 
 `args` can't contradict these fields. For example, `--permission-mode` is an error on an agent with `access: edit`, and so is `--max-turns` with `limits.turns`.
 
+Mola passes `--settings`, `--mcp-config`, `--plugin-dir` and `--agents` on without reading what they load, since you may need them, for example to turn on the CLI's sandbox. They can widen access: `--settings` with an allow rule for `Bash(*)` undoes `commands`, and settings and plugins can bring hooks. `mola agents` lists them under "not enforced".
+
 A command pattern is compared with the text of the command. It isn't a boundary: `go test *` can run any program that a test starts.
 
 ## What Mola compares
 
 Mola records the workspace before the call and compares it afterwards, also when the call failed or timed out.
 
-- **Everything**, for `none` and `read`: the commit, branch, branches and tags, and changed files of the workdir's checkout and of each attached repo.
-- **Outside the workdir**, for `edit`: the files of attached repos without `write: true`. If the agent works in a worktree that Mola created, also the commit, branch and files of the project's own checkout.
-- **Control files**, for every level: `mola.yaml`, `flows/`, each `prompt_file`, Git hooks and Git config, and what agent CLIs load from a repository: `.claude/`, `.codex/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `.mcp.json`. Mola looks for the last group in the project directory and from the workdir up to the top of its checkout.
-- **`protect`** patterns, with or without `access`: every matching file, including new ones and ones that Git ignores. Patterns are [Git globs](https://git-scm.com/docs/gitglossary#Documentation/gitglossary.txt-glob): `*` stays inside a directory, `**/` matches any depth. They also apply inside each repo the agent may write.
+- **Everything** that Git doesn't ignore, for `none` and `read`: the commit, branch, branches and tags, index and files of the workdir's checkout and of each attached repo. In a worktree that Mola created, other branches and tags are left out, since every worktree of a repository shares them.
+- **Outside the workdir**, for `edit`: the files of attached repos without `write: true`. If the agent works in a worktree that Mola created, also the commit, branch and files of the project's own checkout. An attached repo can be a directory inside the workdir's repository: the agent may then commit, but not change those files.
+- **Control files**, for every level: `mola.yaml`, `flows/`, each `prompt_file`, Git hooks, Git config, `.git/info/exclude` and `.git/info/attributes`, and what agent CLIs load from a repository: `.claude/`, `.codex/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `.mcp.json`. Mola looks for the last group in the project directory and from the workdir up to the top of its checkout. Hooks and Git settings of attached read-only repos count too.
+- **`protect`** patterns, with or without `access`: every matching file, including new ones. A file that Git ignores, such as `.env`, counts if it was there before the call. A new one doesn't, so an agent can install dependencies that come with their own tests. What Git ignores is decided by the rules from before the call. Patterns are [Git globs](https://git-scm.com/docs/gitglossary#Documentation/gitglossary.txt-glob): `*` stays inside a directory, `**/` matches any depth. They also apply inside each repo the agent may write.
 
-Commits count. An agent that commits a changed test and then restores the file has still changed it. Committing a protected file as it already was is fine, so one step can write tests and the next can commit them.
+For control files and `protect`, a symlink counts together with what it leads to: a script that a Git hook links to, or a linked skills directory. A link to a directory that contains the link itself isn't followed.
+
+Submodules, and other repositories inside a checkout, are compared like the rest of it. Checking out a submodule at its recorded commit doesn't break `protect`. The first `git submodule init` in a repository writes to Git config, though, so with `access` run it yourself first.
+
+Commits and the index count. An agent that stages or commits a changed test and then restores the file has still changed it. Staging or committing a protected file as it already was is fine, unless Git ignores it, so one step can write tests and the next can commit them.
 
 If something changed that shouldn't have, the call ends as `violation`, its step fails and the error lists the paths. A parallel branch becomes a failed candidate. The cost and the answer are saved as usual. **Nothing is reverted**: look at the change, then keep or undo it yourself.
 
@@ -75,17 +81,19 @@ If something changed that shouldn't have, the call ends as `violation`, its step
 Mola can't see who changed a file, which is why the message says "by the agent or by something else". These also end a call as `violation`:
 
 - You edit or commit in the same checkout while the agent works there. With `edit` in a worktree, that includes the project's own checkout.
-- With `none` or `read`, someone makes a branch or tag anywhere in the repository, including in another worktree.
-- Another flow changes the same directory. `mola validate` warns about flows with a trigger where that can happen.
+- With `none` or `read` outside a worktree that Mola created, someone makes a branch or tag anywhere in the repository, including in another worktree.
+- Another flow changes the same checkout. `mola validate` warns about flows with a trigger where that can happen.
+- With `protect`, an install replaces ignored files that match and were already there.
 
-Run agents that write in worktrees (`parallel` with `worktree: true`), and give a long call a checkout that nobody else is using. In a parallel step without worktrees, `validate` refuses to combine a checked agent with another one that can write in the same workdir.
+Run agents that write in worktrees (`parallel` with `worktree: true`), and give a long call a checkout that nobody else is using. In a parallel step without worktrees, `validate` refuses to combine a checked agent with another one that can write in the same place: anywhere in the checkout for `none` and `read`, otherwise in the same workdir or one inside the other.
 
-Mola's state directory, `.claude/worktrees/`, branches named `mola/…` and remote-tracking branches are left out, since Mola, other sessions and background fetches change those.
+Mola's state directory, `.claude/worktrees/` and other worktrees of the same repository, the stash, branches named `mola/…` and remote-tracking branches are left out, since Mola, other sessions and background fetches change those.
 
 ### What isn't compared
 
-- Files that Git ignores, unless they are control files or match `protect`, and files added to a directory that is itself untracked.
-- Anything outside the directories above, and commits an `edit` agent makes on a branch that isn't checked out when the call ends.
+- Files that Git ignores, unless they are control files, or match `protect` and were there before the call.
+- The files of a submodule that isn't checked out. A new commit recorded for it counts only if a pattern matches the submodule's own path.
+- Anything outside the directories above, branches and tags that an agent makes from a worktree that Mola created, and commits an `edit` agent makes on a branch that isn't checked out when the call ends.
 - Mola's databases. Agents write to them legitimately, through `mola ticket`.
 - Everything but control files, if the workdir isn't in a Git repository. `mola validate` says so. `protect` needs Git, and without it the call doesn't start.
 
