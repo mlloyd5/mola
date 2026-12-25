@@ -77,7 +77,9 @@ command needs the project's `approve_label`, `prefix` and secret settings.
 So the engine sets `MOLA_PROJECT=<absolute project directory>` for every
 script and agent, next to `MOLA_RUN_ID` in `engine.env`. `mola ticket` uses
 `-C` if given, then `MOLA_PROJECT`, then `MOLA_DIR` or the current directory,
-and loads that project's `mola.yaml`. No other command reads `MOLA_PROJECT`.
+and loads that project's `mola.yaml`. `mola plan`, `advance`, `memory`,
+`findings` and `finding` find the project the same way. No other command reads
+`MOLA_PROJECT`.
 A directory with no `mola.yaml` is refused, naming the directory and `-C`:
 `config.Load` would take it as an empty project, so from `<project>/src` a
 read would find no tickets and `new` would start a second store. (Not to be
@@ -937,8 +939,9 @@ Agreed with the owner on 2026-12-18:
 - Agents only add notes to the ticket they claimed; they don't edit its
   description or acceptance. After a release the approval would otherwise
   cover text the operator never read.
-- Workers find the project through a new `MOLA_PROJECT`, read only by
-  `mola ticket`, not through `MOLA_DIR` or a database path.
+- Workers find the project through a new `MOLA_PROJECT`, not through
+  `MOLA_DIR` or a database path. (Amended later: other commands that an agent
+  uses read it too; see Where tickets live.)
 - A label change, including holding then re-approving, counts as new work.
   It follows from "every change increases the revision"; a second counter for
   text only would bring the label race back.
@@ -982,12 +985,15 @@ Decided by the owner on 2026-12-19 (phase 7):
   refused where tickets are read rather than shown as empty
   (`ticketdb.CheckMoved`; see Go interface).
 
+Settled on 2026-12-24, with [plans](plans.md):
+
+- `epic` stays. An applied plan is an epic with a ticket for each task, and an
+  epic never starts a flow (see What starts a run).
+
 ## Open questions
 
 - Does any project need tickets shared across machines? If so, JSONL export
   in Git is the first answer, before Dolt or SQLite changesets.
-- Is `epic` worth keeping, or are `parent` links enough? A ticket with open
-  children is still ready and can be routed like any other.
 
 ## History
 
