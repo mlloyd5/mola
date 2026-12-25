@@ -415,8 +415,9 @@ func (m dashboard) update(msg tea.Msg) (dashboard, tea.Cmd) {
 		}
 	case *board:
 		m.reading = max(0, m.reading-1)
+		first := m.board == nil
 		m.board = m.board.merge(v)
-		if m.follow() {
+		if m.follow() || first { // the rows so far know nothing of tickets
 			cmd = m.load()
 		}
 	case snapshot:
@@ -428,7 +429,9 @@ func (m dashboard) update(msg tea.Msg) (dashboard, tea.Cmd) {
 		m.screen = v
 		m.reselect()
 		m.unmarkChanged()
-		cmd = tickUI(v.at)
+		if cmd = tickUI(v.at); v.board == nil && m.board != nil {
+			cmd = m.load() // the first board came while this was read
+		}
 	case found:
 		m.keep(v)
 	case asked:

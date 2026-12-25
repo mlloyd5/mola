@@ -900,3 +900,36 @@ func TestDetailUsesFreeLines(t *testing.T) {
 	c.choose("broken")
 	contains(t, strings.Join(strings.Fields(c.text()), " "), "add this line to mola.yaml: vendors: [anthropic, openai]")
 }
+
+// Until the tickets are read, a failed ticket is a bare run with other keys. The
+// first reading must not wait for the next second to put that right.
+func TestFirstBoardRebuildsTheRows(t *testing.T) {
+	for _, order := range []string{"rows first", "board first"} {
+		c := newConsole(t)
+		tk := c.create("web", ticketdb.New{Title: "Broke", Type: "task"})
+		for _, s := range c.m.sites {
+			s.refresh()
+		}
+		c.ended("web", tk.ID, "run-1", store.StatusFailed, "error")
+		rows := c.m.load()()
+		if order == "rows first" {
+			c.update(rows)
+			c.m.loading = false
+		}
+		cmd := c.update(loadBoard(t.Context(), c.m.sites))
+		if order == "board first" {
+			cmd = c.update(rows)
+		}
+		if cmd == nil {
+			t.Fatal(order, "reads nothing")
+		}
+		s, ok := cmd().(snapshot)
+		if !ok {
+			t.Fatalf("%s: waits for the next tick", order)
+		}
+		c.update(s)
+		c.choose(tk.ID)
+		c.ask("r")
+		contains(t, c.text(), "Release "+tk.ID+"?")
+	}
+}
