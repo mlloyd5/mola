@@ -220,6 +220,7 @@ func (s scope) recordedCommits(ctx context.Context) ([]string, error) {
 // aren't checked out, with the commit recorded for each.
 func (r Rules) protected(ctx context.Context, s scope, patterns []string) (scopes []scope, absent map[string]string, err error) {
 	s.kind = ChangeProtected
+	patterns = withContents(patterns)
 	for _, p := range patterns {
 		s.specs = append(s.specs, ":(glob)"+p)
 	}
@@ -276,6 +277,20 @@ func (c *checkout) ignoredInner(ctx context.Context, inners []inner) (map[string
 		out[paths[name]] = true
 	}
 	return out, err
+}
+
+// withContents adds what is in the directories that a pattern matches. Git does
+// that itself only for a pattern without wildcards. A "*" at the end stays in
+// its directory.
+func withContents(patterns []string) []string {
+	out := slices.Clone(patterns)
+	for _, p := range patterns {
+		dir := strings.TrimSuffix(p, "/")
+		if last := path.Base(dir); dir != p || last != "*" && last != "**" {
+			out = append(out, dir+"/**")
+		}
+	}
+	return unique(out)
 }
 
 // patternsBelow turns Git glob patterns into ones that match the same files

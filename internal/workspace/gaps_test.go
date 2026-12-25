@@ -680,6 +680,36 @@ func TestPatternsThatShareADirectory(t *testing.T) {
 	}
 }
 
+func TestPatternsThatNameADirectory(t *testing.T) {
+	for _, c := range []struct {
+		pattern string
+		inside  bool // what is in the directory counts
+	}{
+		{"tests/fixtures", true}, {"tests/fixtures/", true}, {"**/fixtures", true}, {"**/fixtures/", true},
+		{"tests/fix*", true}, {"tests/*/", true}, {"tests/**/", true}, {"tests/**", true}, {"*/fixtures", true},
+		{"tests/*", false}, {"*", false}, {"tests/*.json", false}, {"other", false},
+	} {
+		t.Run(c.pattern, func(t *testing.T) {
+			t.Parallel()
+			dir := guarded(t)
+			write(t, dir, "tests/fixtures/deep/data.json", "old\n")
+			run(t, dir, "add", ".")
+			run(t, dir, "commit", "-qm", "x")
+			r := Rules{Project: dir, Workdir: dir, State: filepath.Join(dir, ".mola"), Write: []string{dir}, Protect: []string{c.pattern}}
+			want := ""
+			if c.inside {
+				want = "protected tests/fixtures/deep/data.json, protected tests/fixtures/new"
+			}
+			if got := changes(t, r, func() {
+				write(t, dir, "tests/fixtures/deep/data.json", "new\n")
+				write(t, dir, "tests/fixtures/new", "x")
+			}); got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // The same for a read-only directory, which is one pathspec, and for a project
 // that is a directory of its checkout. A tracked file that Git was told to take
 // as unchanged and a submodule show only in the listing.
