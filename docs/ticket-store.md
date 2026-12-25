@@ -328,7 +328,10 @@ Status only changes through these commands:
 
 A claim never expires. A worker that crashes keeps its ticket until the
 operator releases or completes it: from the failed run's row on the dashboard,
-or with `mola ticket release`. This matched the Beads adapter ("a failed
+or with `mola ticket release`, which refuses while the run's worker still
+renews its lease unless `-force` is given. As on the dashboard, an operator's
+release or close, and `mola advance`, also take the ticket's ended runs off
+Attention and out of the inbox. The claim rule matched the Beads adapter ("a failed
 worker retains ownership") and follows `PLAN.md`: an old heartbeat can't tell a crash
 from sleep.
 
@@ -578,7 +581,7 @@ and changes nothing another writer read, so it takes no guard.
 | `note <id> [--] <text>` | claim owner, operator | Append to memory. The words after the ID are the text; words starting with `-` go after `--`. |
 | `link <id> -blocked-by\|-blocks\|-related\|-from\|-parent <other>` | operator; a run from its own tickets, never `-parent` | One kind per call. `-parent` makes `<id>` part of `<other>`. |
 | `unlink` (same flags), `edit <id> [-title -d -acceptance -type -p]`, `label <id> <label> [-remove]`, `defer <id> [-until time]`, `reopen <id>` | operator | `edit` changes only the flags given. |
-| `release <id>` | operator; claim owner | |
+| `release <id> [-force]` | operator; claim owner | The operator needs `-force` while the run that holds it is at work. |
 | `start <id> [-dry-run] [-yes]` | operator | Shows the flow the ticket goes to, asks if it needs approval, and runs only that ticket in the background. See [plans.md](plans.md#starting). |
 | `close <id> [-force] [-note text]` | operator | |
 | `close -filed-by <run-id> [-note text] [-yes]` | operator | Lists every open or deferred ticket that run created and that no one has claimed, asks unless `-yes`, then closes exactly the tickets listed (`ticketdb.CloseFiled`): each close is guarded by the revision shown and an empty assignee. Tickets claimed or edited since the list, or with open children, are skipped and listed with the reason; skips don't fail the command. Tickets the run filed after the list stay open, and the command says how many. The question goes to stderr; without a terminal on stdin (`/dev/null` counts as none) it refuses and says to pass `-yes`. A run is refused before anything is listed. The run ID may be given as `mola:<run-id>`, as `show` prints it; an empty one is refused, since it would mean the operator. |

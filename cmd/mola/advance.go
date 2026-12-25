@@ -144,11 +144,8 @@ func (a advance) do(ctx context.Context, s *ticketdb.Store, st *store.Store, app
 	if _, err := s.Advance(ctx, ticketdb.Operator, a.ticket.ID, guard, a.from, a.to, flow); err != nil {
 		return err
 	}
-	if a.run.Status == store.StatusSucceeded {
-		return nil
-	}
-	// Its work was accepted, so nobody has to look at the failure any more.
-	return st.Dismiss(ctx, store.DismissRun, a.run.ID)
+	// Its work was accepted, so nobody has to look at a failure any more.
+	return st.Settle(ctx, a.ticket.ID, a.run.ID)
 }
 
 // advanced says where the ticket is now, and the command that comes next.

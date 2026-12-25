@@ -143,7 +143,13 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 		return err
 	}
 	for _, i := range items {
-		if !shown[i.RunID] || i.RunID == "" {
+		if i.RunID != "" && shown[i.RunID] {
+			continue
+		}
+		// The ticket's later run says how it stands, and has a row if needed.
+		if old, err := db.Superseded(ctx, i.RunID); err != nil {
+			return err
+		} else if !old {
 			deliveryWaiting(ctx, p, db, i, w)
 		}
 	}
@@ -550,10 +556,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	settle := func(ctx context.Context, msg string, err error) (string, error) {
 		// The operator has dealt with this run, whatever its outcome.
 		if err == nil {
-			err = eng.Store.Dismiss(ctx, store.DismissRun, r.run.ID)
-		}
-		if err == nil && r.lost != 0 && r.giveUp == "" {
-			err = eng.Store.Resolve(ctx, r.lost, "ack")
+			err = eng.Store.Settle(ctx, t.ID, r.run.ID)
 		}
 		return msg, err
 	}

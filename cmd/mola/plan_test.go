@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/plan"
 	"github.com/mlloyd5/mola/internal/store"
@@ -105,9 +106,11 @@ func setUp(t *testing.T) {
 	t.Cleanup(func() { launchWait = old })
 }
 
-const claimFlow = `trigger: {type: ticket}
+const ticketFlow = `trigger: {type: ticket}
 limits: {objective_fields: [issue], max_objective_runs: 5}
-steps:
+`
+
+const claimFlow = ticketFlow + `steps:
   claim: {shell: '"$MOLA_BIN" ticket claim'}
 `
 
@@ -761,4 +764,95 @@ func TestKickoffReportsEachFailure(t *testing.T) {
 		t.Error(err)
 	}
 	contains(t, out.String(), "Approve 1 ticket and start 2 tickets now? [y/N]")
+}
+
+// attention lists the kinds of row that the project has on Attention.
+func (b *bench) attention() []string {
+	b.t.Helper()
+	p, err := config.Load(b.dir)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	st, err := openExisting(p)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer st.Close()
+	sites := []*site{{name: "x", dir: b.dir, eng: &engine.Engine{Project: p, Store: st}}}
+	s := snapshot{at: time.Now(), sites: sites, board: loadBoard(b.t.Context(), sites)}
+	s.attention(b.t.Context())
+	var out []string
+	for _, r := range s.rows {
+		out = append(out, r.word)
+	}
+	return out
+}
+
+// Whoever releases, closes or advances a ticket on the command line has dealt
+// with its run, also with one that Mola stopped and whose delivery waits.
+func TestDecidingOnATicketSettlesItsRuns(t *testing.T) {
+	for _, tt := range []struct{ name, step string }{
+		{"failed", `{shell: '"$MOLA_BIN" ticket claim && exit 3'}`},
+		{"timed out", `{shell: '"$MOLA_BIN" ticket claim && sleep 20', timeout: 1s}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newPlans(t)
+			b.write("flows/build.yaml", ticketFlow+"steps:\n  s: "+tt.step+"\n")
+			for _, do := range [][]string{{"ticket", "release"}, {"ticket", "close"}, {"advance", "-yes"}} {
+				id := ok(t, b.dir, "", "new", "One", "-label", "stage:build")
+				b.ok("ticket", "start", id, "-yes")
+				if got := b.attention(); !slices.Equal(got, []string{workFailed}) {
+					t.Fatalf("before %v: %v", do, got)
+				}
+				b.ok(append(do, id)...)
+				if got := b.attention(); slices.Contains(got, workFailed) || slices.Contains(got, workCut) {
+					t.Errorf("after %v: %v", do, got)
+				}
+				if got := b.ok("inbox"); strings.TrimSpace(got) != "[]" {
+					t.Errorf("after %v: %s", do, got)
+				}
+				if do[1] == "release" {
+					b.ok("ticket", "close", id)
+				}
+			}
+		})
+	}
+}
+
+// A ticket whose flow never claims it can fail again and again. Only the last
+// run says how it stands.
+func TestATicketAppearsOnceOnAttention(t *testing.T) {
+	b := newPlans(t)
+	b.write("flows/build.yaml", ticketFlow+"steps:\n  s: {shell: 'sleep 20', timeout: 1s}\n")
+	id := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", id, "-yes")
+	b.ok("ticket", "note", id, "try harder")
+	b.write("flows/build.yaml", ticketFlow+"steps:\n  s: {shell: 'exit 3'}\n")
+	b.ok("ticket", "start", id, "-yes")
+	b.ok("ticket", "note", id, "even harder")
+	b.ok("ticket", "start", id, "-yes")
+	if got := b.attention(); !slices.Equal(got, []string{workFailed}) {
+		t.Error(got)
+	}
+}
+
+// Releasing a ticket under a run would let another do the same work.
+func TestReleaseWhileARunWorks(t *testing.T) {
+	b := newPlans(t)
+	id := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", id, "-yes")
+	b.loseWorker()
+	db, err := sql.Open("sqlite", filepath.Join(b.dir, ".mola/mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE inbox SET deadline=?", time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	b.fails("is still working on "+id, "ticket", "release", id)
+	if got := show(t, b.dir, id); got.Status != "in_progress" {
+		t.Error(got.Status)
+	}
+	b.ok("ticket", "release", id, "-force")
 }
