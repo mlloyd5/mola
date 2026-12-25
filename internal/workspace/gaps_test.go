@@ -361,6 +361,37 @@ func TestInstallOfHooksInAWorktree(t *testing.T) {
 	}
 }
 
+// Husky's own hooks only start those one directory up, which are in Git.
+func TestHooksThatHuskyStarts(t *testing.T) {
+	start := func(dir string) {
+		husky(t, dir, "h")
+		write(t, dir, ".husky/pre-commit", "x\n")
+		run(t, dir, "add", ".husky")
+		run(t, dir, "commit", "-qm", "hooks")
+	}
+	testGaps(t, func(dir string) Rules { return protectRules(dir) }, []gap{
+		{"new", start, func(dir string) { write(t, dir, ".husky/post-checkout", "x\n") }, "control .husky/post-checkout"},
+		{"changed", start, func(dir string) { write(t, dir, ".husky/pre-commit", "y\n") }, "control .husky/pre-commit"},
+		{"committed", start, func(dir string) {
+			write(t, dir, ".husky/post-checkout", "x\n")
+			run(t, dir, "add", ".husky")
+			run(t, dir, "commit", "-qm", "x")
+			remove(t, dir, ".husky/post-checkout")
+		}, "control .husky/post-checkout"},
+		{"further down", start, func(dir string) { write(t, dir, ".husky/docs/readme", "x\n") }, ""},
+		{"hooks at the top", func(dir string) { run(t, dir, "config", "core.hooksPath", "_") }, func(dir string) { write(t, dir, "main.go", "x\n") }, ""},
+	})
+	project := guarded(t)
+	start(project)
+	tree := filepath.Join(project, ".mola", "w")
+	run(t, project, "worktree", "add", "-q", "-b", "mola/r/a", tree)
+	r := protectRules(project)
+	r.Workdir, r.Write = tree, []string{tree}
+	if got := changes(t, r, func() { write(t, project, ".husky/post-checkout", "x\n") }); !strings.HasPrefix(got, "control ") || !strings.HasSuffix(got, "/.husky/post-checkout") {
+		t.Error(got)
+	}
+}
+
 // A container can leave files behind that only root can read.
 func TestUnreadableFiles(t *testing.T) {
 	if os.Getuid() == 0 {

@@ -340,6 +340,9 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 				p.sources[repo.hooks] = repo.hookSources(project)
 			}
 			w.control = literal(repo, paths)
+			if repo != nil && repo.launched() != "" {
+				w.control = append(w.control, strings.Replace(literal(repo, []string{repo.launched()})[0], "literal", "glob", 1)+"/*")
+			}
 		}
 		p.works = append(p.works, w)
 	}
@@ -443,6 +446,15 @@ func (p plan) captureControl(ctx context.Context, s *state) error {
 		}
 	}
 	for _, repo := range p.repos {
+		launched, _ := os.ReadDir(repo.launched()) // nothing if there is no such directory
+		for _, e := range launched {
+			if e.IsDir() {
+				continue
+			}
+			if err := s.control.add(filepath.Join(repo.launched(), e.Name())); err != nil {
+				return err
+			}
+		}
 		if err := s.addRepository(ctx, repo); err != nil {
 			return err
 		}
@@ -584,6 +596,16 @@ func (c *checkout) info() []string {
 
 // hooksPath is what a report calls the directory of the hooks.
 const hooksPath = "core.hooksPath"
+
+// launched is the directory of the hooks that those in c.hooks only start, or "".
+// That is how Husky does it: .husky/_/pre-commit runs .husky/pre-commit.
+func (c *checkout) launched() string {
+	dir := filepath.Dir(c.hooks)
+	if filepath.Base(c.hooks) != "_" || dir == c.root || !below(c.root, dir) {
+		return ""
+	}
+	return dir
+}
 
 // lfsConfig is a tracked file that can tell Git LFS which server to ask.
 func (c *checkout) lfsConfig() string { return filepath.Join(c.root, ".lfsconfig") }
