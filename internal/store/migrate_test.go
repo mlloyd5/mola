@@ -66,6 +66,40 @@ func TestMigrateOldDatabaseFromManyProcesses(t *testing.T) {
 	}
 }
 
+// Candidates from before say nothing about filters, which isn't the same as that
+// there were none.
+func TestCandidatesOfAnOlderMola(t *testing.T) {
+	for version := range len(migrations) {
+		path := oldDatabase(t)
+		db, err := sql.Open("sqlite", "file:"+path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := migrate(db, migrations[:version]); err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range []string{
+			"INSERT INTO steps(run_id,seq,step,kind,status,next,output,error,cost_usd,started_at,finished_at) VALUES('old',1,'s','parallel','ok','','','',0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+			"INSERT INTO candidates(run_id,seq,branch_index,selection,winner,agent,harness,model,output,error,cost_usd,workdir,backend,repo,worktree,branch,base_commit,head_commit,checkout_state) VALUES('old',1,0,'all',0,'a','echo','','','',0,'','git','','','','','','clean')",
+			"INSERT INTO candidate_repos(run_id,seq,branch_index,name,backend,repo,worktree,branch,base_commit,head_commit,checkout_state) VALUES('old',1,0,'lib','git','','','','','','clean')",
+		} {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		db.Close()
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs, err := s.RunCandidates(t.Context(), "old")
+		if err != nil || len(cs) != 1 || len(cs[0].Repos) != 1 || cs[0].Filters != nil || cs[0].Repos[0].Filters != nil {
+			t.Errorf("version %d: %+v %v", version, cs, err)
+		}
+		s.Close()
+	}
+}
+
 func TestFailedMigrationChangesNothing(t *testing.T) {
 	path := oldDatabase(t)
 	db, err := sql.Open("sqlite", "file:"+path)

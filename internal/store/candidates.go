@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 )
 
@@ -43,19 +44,23 @@ type Candidate struct {
 	// Repos are the branch's worktrees of writable project repos (repos:)
 	// outside its main checkout.
 	Repos []RepoCheckout `json:"repos,omitempty"`
+	// Filters is workspace.Checkout.Filters, nil if an older Mola saved the
+	// candidate.
+	Filters map[string]string `json:"-"`
 }
 
 // RepoCheckout is one extra worktree of a candidate, named after the repo
 // declared in mola.yaml.
 type RepoCheckout struct {
-	Name     string `json:"name"`
-	Backend  string `json:"backend"`
-	Repo     string `json:"repo"`
-	Worktree string `json:"worktree"`
-	Branch   string `json:"branch"`
-	Base     string `json:"base_commit"`
-	Head     string `json:"head_commit,omitempty"`
-	State    string `json:"checkout_state,omitempty"`
+	Name     string            `json:"name"`
+	Backend  string            `json:"backend"`
+	Repo     string            `json:"repo"`
+	Worktree string            `json:"worktree"`
+	Branch   string            `json:"branch"`
+	Base     string            `json:"base_commit"`
+	Head     string            `json:"head_commit,omitempty"`
+	State    string            `json:"checkout_state,omitempty"`
+	Filters  map[string]string `json:"-"` // as in Candidate
 }
 
 // Clean reports whether the main checkout and every repo checkout were
@@ -98,21 +103,43 @@ CREATE TABLE IF NOT EXISTS candidate_patches (
 );
 `
 
+// candidateFilterMigration adds the Git filters that Mola may run in a worktree,
+// as JSON. It is empty for candidates from before.
+const candidateFilterMigration = `
+ALTER TABLE candidates ADD COLUMN filters TEXT NOT NULL DEFAULT '';
+ALTER TABLE candidate_repos ADD COLUMN filters TEXT NOT NULL DEFAULT '';
+`
+
+func filtersJSON(filters map[string]string) string {
+	if filters == nil {
+		return ""
+	}
+	b, _ := json.Marshal(filters)
+	return string(b)
+}
+
+func parseFilters(s string) (filters map[string]string, err error) {
+	if s != "" {
+		err = json.Unmarshal([]byte(s), &filters)
+	}
+	return filters, err
+}
+
 func (s *Store) insertCandidates(ctx context.Context, tx *sql.Tx, st *StepRecord, candidates []Candidate) error {
 	for _, c := range candidates {
 		_, err := tx.ExecContext(ctx, `INSERT INTO candidates (
 			run_id,seq,branch_index,selection,winner,agent,harness,model,output,error,score,cost_usd,
-			workdir,backend,repo,worktree,branch,base_commit,head_commit,checkout_state)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			workdir,backend,repo,worktree,branch,base_commit,head_commit,checkout_state,filters)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			st.RunID, st.Seq, c.Index, c.Selection, c.Winner, c.Agent, c.Harness, c.Model, s.Secrets.RedactJSON(c.Output), s.Secrets.Redact(c.Error), c.Score, c.CostUSD,
-			c.Workdir, c.Backend, c.Repo, c.Worktree, c.Branch, c.Base, c.Head, c.State)
+			c.Workdir, c.Backend, c.Repo, c.Worktree, c.Branch, c.Base, c.Head, c.State, filtersJSON(c.Filters))
 		if err != nil {
 			return err
 		}
 		for _, r := range c.Repos {
 			_, err = tx.ExecContext(ctx, `INSERT INTO candidate_repos
-				(run_id,seq,branch_index,name,backend,repo,worktree,branch,base_commit,head_commit,checkout_state)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, st.RunID, st.Seq, c.Index, r.Name, r.Backend, r.Repo, r.Worktree, r.Branch, r.Base, r.Head, r.State)
+				(run_id,seq,branch_index,name,backend,repo,worktree,branch,base_commit,head_commit,checkout_state,filters)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, st.RunID, st.Seq, c.Index, r.Name, r.Backend, r.Repo, r.Worktree, r.Branch, r.Base, r.Head, r.State, filtersJSON(r.Filters))
 			if err != nil {
 				return err
 			}
@@ -154,7 +181,7 @@ func (s *Store) RecentCandidates(ctx context.Context, name string, limit int) ([
 func (s *Store) candidates(ctx context.Context, filter string, values ...any) ([]Candidate, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT c.run_id,c.seq,s.step,c.branch_index,c.selection,c.winner,
 		c.agent,c.harness,c.model,c.output,c.error,c.score,c.cost_usd,c.workdir,c.backend,c.repo,c.worktree,
-		c.branch,c.base_commit,c.head_commit,c.checkout_state,coalesce(p.path,''),coalesce(p.sha256,''),
+		c.branch,c.base_commit,c.head_commit,c.checkout_state,c.filters,coalesce(p.path,''),coalesce(p.sha256,''),
 		coalesce(a.experiment,''),coalesce(a.id,''),coalesce(a.parent,''),coalesce(a.prompt_sha256,''),coalesce(a.agent_sha256,''),coalesce(a.promoted_at,''),coalesce(g.generation,0),m.score
 		FROM candidates c JOIN steps s USING(run_id,seq)
 		LEFT JOIN candidate_patches p USING(run_id,seq,branch_index)
@@ -168,9 +195,13 @@ func (s *Store) candidates(ctx context.Context, filter string, values ...any) ([
 	out := []Candidate{}
 	for rows.Next() {
 		var c Candidate
+		var filters string
 		if err := rows.Scan(&c.RunID, &c.Seq, &c.Step, &c.Index, &c.Selection, &c.Winner, &c.Agent, &c.Harness, &c.Model,
-			&c.Output, &c.Error, &c.Score, &c.CostUSD, &c.Workdir, &c.Backend, &c.Repo, &c.Worktree, &c.Branch, &c.Base, &c.Head, &c.State, &c.Patch, &c.PatchSHA256,
+			&c.Output, &c.Error, &c.Score, &c.CostUSD, &c.Workdir, &c.Backend, &c.Repo, &c.Worktree, &c.Branch, &c.Base, &c.Head, &c.State, &filters, &c.Patch, &c.PatchSHA256,
 			&c.Experiment, &c.Attempt, &c.Parent, &c.PromptSHA256, &c.AgentSHA256, &c.PromotedAt, &c.Generation, &c.VerifiedScore); err != nil {
+			return nil, err
+		}
+		if c.Filters, err = parseFilters(filters); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -195,7 +226,7 @@ func (s *Store) attachRepos(ctx context.Context, cs []Candidate) error {
 		runs[c.RunID] = true
 	}
 	for run := range runs {
-		rows, err := s.db.QueryContext(ctx, `SELECT seq,branch_index,name,backend,repo,worktree,branch,base_commit,head_commit,checkout_state
+		rows, err := s.db.QueryContext(ctx, `SELECT seq,branch_index,name,backend,repo,worktree,branch,base_commit,head_commit,checkout_state,filters
 			FROM candidate_repos WHERE run_id=? ORDER BY seq,branch_index,name`, run)
 		if err != nil {
 			return err
@@ -203,7 +234,12 @@ func (s *Store) attachRepos(ctx context.Context, cs []Candidate) error {
 		for rows.Next() {
 			var seq, index int
 			var r RepoCheckout
-			if err := rows.Scan(&seq, &index, &r.Name, &r.Backend, &r.Repo, &r.Worktree, &r.Branch, &r.Base, &r.Head, &r.State); err != nil {
+			var filters string
+			err := rows.Scan(&seq, &index, &r.Name, &r.Backend, &r.Repo, &r.Worktree, &r.Branch, &r.Base, &r.Head, &r.State, &filters)
+			if err == nil {
+				r.Filters, err = parseFilters(filters)
+			}
+			if err != nil {
 				rows.Close()
 				return err
 			}

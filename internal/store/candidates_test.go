@@ -21,7 +21,8 @@ func TestCandidateAtomicityAndReopen(t *testing.T) {
 	}
 	step := &StepRecord{RunID: run.ID, Seq: 1, Step: "answers", Kind: "parallel"}
 	c := Candidate{Index: 0, Output: "ok", CostUSD: 0.25, Model: "test", Winner: true,
-		Repos: []RepoCheckout{{Name: "lib", Backend: "git", Repo: "/src/lib", Worktree: "/w/a-0.lib", Branch: "mola/run1/a-0.lib", Base: "abc", Head: "abc", State: "clean"}}}
+		Repos:   []RepoCheckout{{Name: "lib", Backend: "git", Repo: "/src/lib", Worktree: "/w/a-0.lib", Branch: "mola/run1/a-0.lib", Base: "abc", Head: "abc", State: "clean", Filters: map[string]string{}}},
+		Filters: map[string]string{"filter.x.clean": "abc"}}
 	if err := db.AddStep(ctx, step, c, c); err == nil {
 		t.Fatal("duplicate branch index accepted")
 	}
