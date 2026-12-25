@@ -77,16 +77,23 @@ func TestAgentLimitErrors(t *testing.T) {
 		"{harness: claude-code, memory: false}":                                     "on or off",
 		"{harness: claude-code, access: read, args: [--permission-mode, plan]}":     "--permission-mode in args",
 		"{harness: claude-code, effort: low, env: {CLAUDE_CODE_EFFORT_LEVEL: max}}": "CLAUDE_CODE_EFFORT_LEVEL",
-		"{harness: codex, access: read}":                                            "harness codex can't enforce access: read",
+		"{harness: codex, access: none}":                                            "harness codex can't enforce access: none: Codex always has a shell; use access: read",
+		"{harness: codex, access: edit, commands: [ls]}":                            "harness codex can't enforce commands: ls",
+		"{harness: codex, limits: {turns: 3}}":                                      "harness codex can't enforce limits.turns: 3: Codex has no such limit; use timeout",
+		"{harness: codex, limits: {usd: 3}}":                                        "harness codex can't enforce limits.usd: 3",
+		"{harness: codex, access: read, args: [--yolo]}":                            "--dangerously-bypass-approvals-and-sandbox in args contradicts",
 		"{harness: pi, limits: {turns: 3}}":                                         "harness pi can't enforce limits.turns: 3",
 		"{harness: opencode, isolate: false}":                                       "harness opencode can't enforce isolate: false",
 		"{harness: mine, effort: high}":                                             "harness mine can't enforce effort: high",
 		"{pool: [ok], access: read}":                                                "set them on its members",
 	} {
-		_, err := project(t, "harnesses: {mine: {command: [cat]}}\nagents:\n  ok: {harness: echo}\n  a: "+agent+"\n", nil)
+		_, err := project(t, "vendors: [anthropic, openai]\nharnesses: {mine: {command: [cat]}}\nagents:\n  ok: {harness: echo}\n  a: "+agent+"\n", nil)
 		if err == nil || !strings.Contains(err.Error(), "agent a: ") && !strings.Contains(err.Error(), "mola.yaml") || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", agent, err)
 		}
+	}
+	if p, err := project(t, "vendors: [openai]\nagents:\n  a: {harness: codex, access: read, effort: high}\n", nil); err != nil || !p.Agents["a"].Isolated() {
+		t.Error(err)
 	}
 	// Mola checks these itself, so any harness can have them.
 	if _, err := project(t, "agents:\n  a: {harness: pi, protect: ['*_test.go'], memory: off}\n", nil); err != nil {

@@ -188,12 +188,13 @@ func TestMissingRepoPathIsNotEmpty(t *testing.T) {
 // Codex's --add-dir grants write access, so read-only repos must not get it.
 func TestCodexWritesOnlyWritableRepos(t *testing.T) {
 	bin, lib, sdk := t.TempDir(), t.TempDir(), t.TempDir()
-	must(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho \"$MOLA_REPO_LIB $*\" > \"$3\"\n"), 0o755))
+	must(t, os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\necho \"$MOLA_REPO_LIB $*\" > \"$3\"\necho '{\"type\":\"turn.completed\"}'\n"), 0o755))
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e, fl := setupProject(t, `
 repos:
   lib: `+lib+`
   sdk: {path: `+sdk+`, write: true}
+vendors: [openai]
 agents: {coder: {harness: codex, repos: [lib]}}
 `, `
 steps:

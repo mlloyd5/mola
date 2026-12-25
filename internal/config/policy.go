@@ -307,6 +307,18 @@ func (p *Project) Uses() []Use {
 	return out
 }
 
+// CallDirs returns where a call by the agent runs and the repos it gets, if the
+// step adds nothing. workdir is empty if it depends on the run.
+func (p *Project) CallDirs(a Agent) (workdir string, dirs, write []string) {
+	for _, name := range a.Repos {
+		dirs = append(dirs, p.Repos[name].Path)
+		if p.Repos[name].Write && !a.ReadOnly() {
+			write = append(write, p.Repos[name].Path)
+		}
+	}
+	return p.literalDir(a.Workdir), dirs, write
+}
+
 // literalDir resolves a workdir that isn't a template.
 func (p *Project) literalDir(wd string) string {
 	if wd = strings.TrimSpace(wd); strings.Contains(wd, "{{") {

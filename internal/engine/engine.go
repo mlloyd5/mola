@@ -513,8 +513,8 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		return harness.Result{}, agentName, err
 	}
 	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, WriteDirs: writeDirs, Env: env, Unset: unset, Timeout: timeout,
-		Policy: agent.ForHarness(), Redact: e.Store.Secrets.Redact})
-	call.Cost, call.Known, call.Input, call.Output, call.CacheRead = r.CostUSD, r.CostKnown, r.InputTokens, r.OutputTokens, r.CacheReadTokens
+		Policy: agent.ForHarness(), Price: e.Project.Price(agent), Redact: e.Store.Secrets.Redact})
+	call.Cost, call.Known, call.Estimated, call.Input, call.Output, call.CacheRead = r.CostUSD, r.CostKnown, r.CostEstimated, r.InputTokens, r.OutputTokens, r.CacheReadTokens
 	call.SessionID, call.Turns, call.Denials = r.SessionID, r.Turns, r.Denials
 	r.Outcome, r.Detail = callOutcome(ctx, r, err, timeout)
 	if r.Outcome == harness.Timeout {

@@ -32,7 +32,9 @@ func cmdPurge(ctx context.Context, st *store.Store, args []string, in io.Reader,
 	}
 	if n > 0 && !*yes {
 		fmt.Fprintf(out, "Delete the text of %s (%d KB)? This can't be undone. [y/N] ", count(n, "saved prompt"), (size+1023)/1024)
-		if !confirmed(in) {
+		if yes, err := confirm(ctx, in); err != nil {
+			return fmt.Errorf("interrupted, so nothing was deleted")
+		} else if !yes {
 			return fmt.Errorf("nothing deleted; answer y, or pass -yes in a script")
 		}
 	}
@@ -56,6 +58,19 @@ func parseDay(flag, day string) (time.Time, error) {
 		return t, fmt.Errorf("%s %q: want a date such as 2026-12-31", flag, day)
 	}
 	return t, nil
+}
+
+// confirm asks confirmed, but stops waiting when ctx is done: with Ctrl-C
+// caught by Mola, reading the terminal wouldn't end by itself.
+func confirm(ctx context.Context, in io.Reader) (bool, error) {
+	answer := make(chan bool, 1)
+	go func() { answer <- confirmed(in) }()
+	select {
+	case yes := <-answer:
+		return yes, ctx.Err()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
 }
 
 func confirmed(in io.Reader) bool {

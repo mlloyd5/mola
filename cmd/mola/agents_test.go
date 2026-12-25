@@ -24,15 +24,23 @@ func agentProject(t *testing.T, yaml string) *config.Project {
 
 func TestAgentsCommand(t *testing.T) {
 	p := agentProject(t, `
+vendors: [anthropic, openai]
+prices: {gpt-x: {in: 1, out: 2}}
+harnesses: {mine: {command: [cat]}}
 agents:
   reviewer: {harness: claude-code, model: m1, access: read, limits: {turns: 30, usd: 2}, timeout: 45m, effort: high, protect: ["**/*_test.go"], env_pass: [OPENAI_API_KEY]}
   owner: {harness: claude-code, access: full, args: [--permission-mode, bypassPermissions, --token=hunter2secret], env: {API_TOKEN: hunter2secret}}
   opened: {harness: claude-code, access: edit, commands: [go test *], args: ['--settings={}', --mcp-config, x.json, --settings, y.json]}
-  plain: {harness: codex}
+  plain: {harness: codex, model: gpt-y}
+  coder: {harness: codex, model: gpt-x, access: edit, args: [-c, mcp_servers.x.url=y]}
+  own: {harness: mine}
+  dry: {harness: echo}
+  routed: {harness: claude-code, env: {ANTHROPIC_BASE_URL: "https://example.invalid/hunter2secret"}}
+  local: {harness: codex, model: gpt-x, args: [-c, model_provider=mine]}
   both: {pool: [reviewer, plain]}
 `)
 	var out strings.Builder
-	if err := cmdAgents(p, p.Secrets(), nil, &out); err != nil {
+	if err := cmdAgents(t.Context(), p, p.Secrets(), nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
@@ -45,7 +53,16 @@ agents:
 		"(set by you, not checked)\n",
 		"not enforced  Mola passes no permission flags",
 		"not enforced  --settings, --mcp-config in args can allow more than access and commands do, or run hooks\n",
-		"plain\n  runs          codex, the CLI's default model\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n",
+		"plain\n  runs          codex, gpt-y\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n  sends to      openai\n  cost          unknown, so max_cost_usd counts it as $0\n  qualified     no: never checked live; mola doctor -live does that. This adapter follows Codex's documentation and has never run with the real CLI\n",
+		"CLI gets      --ephemeral --sandbox workspace-write -c 'approval_policy=\"never\"' -c 'web_search=\"disabled\"'\n",
+		"cost          estimated from its tokens and prices in mola.yaml\n",
+		"not enforced  -c mcp_servers.x.url in args can allow more than access does, or run hooks\n",
+		"not enforced  the sandbox keeps .git read-only, so this agent can't commit\n",
+		"sends to      unknown vendor; it depends on how the command is set up\n  cost          unknown",
+		"sends to      nobody; it calls no model\n",
+		"sends to      anthropic\n",
+		"sends to      unknown vendor; ANTHROPIC_BASE_URL in env can choose another one than anthropic\n",
+		"sends to      unknown vendor; -c model_provider in args can choose another one than openai\n",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())
@@ -55,10 +72,10 @@ agents:
 		t.Error("prints a secret")
 	}
 	out.Reset()
-	if err := cmdAgents(p, p.Secrets(), []string{"plain"}, &out); err != nil || strings.Contains(out.String(), "reviewer") {
+	if err := cmdAgents(t.Context(), p, p.Secrets(), []string{"plain"}, &out); err != nil || strings.Contains(out.String(), "reviewer") {
 		t.Fatal(err, out.String())
 	}
-	if err := cmdAgents(p, p.Secrets(), []string{"nobody"}, &out); err == nil || !strings.Contains(err.Error(), "unknown agent") {
+	if err := cmdAgents(t.Context(), p, p.Secrets(), []string{"nobody"}, &out); err == nil || !strings.Contains(err.Error(), "unknown agent") {
 		t.Fatal(err)
 	}
 }

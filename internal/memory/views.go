@@ -68,11 +68,11 @@ var views = []view{
 	{
 		name: "calls", time: "started_at",
 		about:   "one row per prompt an agent answered. branch is -1 for an ordinary prompt, -2 for a judge, else the branch of a parallel step; winner is 1 for the branch that was kept. outcome is ok or why it failed, detail its message",
-		columns: "run_id,seq,branch,flow,step,agent,harness,model,outcome,detail,output,score,winner,turns,denials,session_id,cost_usd,cost_known,input_tokens,output_tokens,cache_read_tokens,prompt_sha256,started_at,finished_at,holdout,writer",
+		columns: "run_id,seq,branch,flow,step,agent,harness,model,outcome,detail,output,score,winner,turns,denials,session_id,cost_usd,cost_known,cost_estimated,input_tokens,output_tokens,cache_read_tokens,prompt_sha256,started_at,finished_at,holdout,writer",
 		query: `SELECT i.run_id,i.seq,i.branch_index,r.flow,i.step,i.agent,i.harness,i.model,i.outcome,i.detail,
  coalesce(CASE i.branch_index WHEN -1 THEN s.output WHEN -2 THEN j.output ELSE c.output END,''),
  coalesce(c.score,CASE i.branch_index WHEN -1 THEN s.score END),c.winner,
- i.turns,i.denials,i.session_id,i.cost_usd,i.cost_known,i.input_tokens,i.output_tokens,i.cache_read,i.prompt_sha256,
+ i.turns,i.denials,i.session_id,i.cost_usd,i.cost_known,i.cost_estimated,i.input_tokens,i.output_tokens,i.cache_read,i.prompt_sha256,
  i.started_at,i.finished_at,coalesce(p.holdout,0),'run'
  FROM {runs}.invocations i JOIN {runs}.runs r ON r.id=i.run_id
  LEFT JOIN {runs}.steps s ON s.run_id=i.run_id AND s.seq=i.seq

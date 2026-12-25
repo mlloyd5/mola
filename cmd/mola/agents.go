@@ -18,7 +18,7 @@ import (
 
 // cmdAgents prints what each agent may do, and who sees to it: its CLI, Mola
 // afterwards, or nobody.
-func cmdAgents(p *config.Project, scan *secret.Scanner, names []string, out io.Writer) error {
+func cmdAgents(ctx context.Context, p *config.Project, scan *secret.Scanner, names []string, out io.Writer) error {
 	for _, name := range names {
 		if _, ok := p.Agents[name]; !ok {
 			return fmt.Errorf("unknown agent %q; mola agents lists them", name)
@@ -27,16 +27,76 @@ func cmdAgents(p *config.Project, scan *secret.Scanner, names []string, out io.W
 	if len(names) == 0 {
 		names = slices.Sorted(maps.Keys(p.Agents))
 	}
+	versions := map[string]string{}
 	for i, name := range names {
 		if i > 0 {
 			fmt.Fprintln(out)
 		}
 		fmt.Fprintln(out, displayName(name))
-		for _, line := range agentLines(p, name) {
+		lines := agentLines(p, name)
+		if q := qualifiedLine(ctx, p, name, versions); q != "" {
+			lines = append(lines, q)
+		}
+		for _, line := range lines {
 			fmt.Fprintln(out, "  "+displayName(scan.Redact(line)))
 		}
 	}
 	return nil
+}
+
+// qualifiedLine compares the version that passed mola doctor -live with the
+// installed one. It is empty for a harness without live checks, and the CLI is
+// asked for its version only if there is something to compare. versions keeps
+// the answers, because agents share CLIs and one that hangs takes a while.
+func qualifiedLine(ctx context.Context, p *config.Project, name string, versions map[string]string) string {
+	a := p.Agents[name]
+	cli, _ := harness.CLIOf(a.Harness)
+	if p.Custom(a) || !cli.Live {
+		return ""
+	}
+	q, err := readQualification(p, a.Harness)
+	if err != nil {
+		return label("qualified", "unknown: "+err.Error())
+	}
+	now := ""
+	if q != nil {
+		env, unset := agentCLIEnv(a)
+		key := fmt.Sprintf("%q", []any{a.Harness, env, unset})
+		if _, ok := versions[key]; !ok {
+			versions[key], _ = cli.Version(ctx, env, unset) // unknown says enough
+		}
+		now = versions[key]
+	}
+	text := qualified(q, now)
+	if q == nil && a.Harness == "codex" {
+		text += ". This adapter follows Codex's documentation and has never run with the real CLI"
+	}
+	return label("qualified", text)
+}
+
+// sendsTo names the company that gets the agent's code and prompts.
+func sendsTo(p *config.Project, a config.Agent) string {
+	switch v := p.Vendor(a); {
+	case v != "":
+		if by := harness.Redirect(a.Harness, a.Args, a.Env); by != "" {
+			return "unknown vendor; " + by + " can choose another one than " + v
+		}
+		return v
+	case a.Harness == "echo" && !p.Custom(a):
+		return "nobody; it calls no model"
+	}
+	return "unknown vendor; it depends on how the command is set up"
+}
+
+// costLine is empty if the CLI reports the cost itself.
+func costLine(p *config.Project, a config.Agent) string {
+	switch {
+	case p.Price(a) != nil:
+		return "estimated from its tokens and prices in mola.yaml"
+	case p.Unpriced(a):
+		return "unknown, so max_cost_usd counts it as $0"
+	}
+	return ""
 }
 
 // agentLines describes one agent, a label and its value per line.
@@ -61,6 +121,10 @@ func agentLines(p *config.Project, name string) []string {
 	lines = append(lines, label("per call", perCall(a)))
 	if a.Memory != "" {
 		lines = append(lines, label("memory", a.Memory))
+	}
+	lines = append(lines, label("sends to", sendsTo(p, a)))
+	if cost := costLine(p, a); cost != "" {
+		lines = append(lines, label("cost", cost))
 	}
 	h, err := p.Harness(a.Harness)
 	limiter, _ := h.(harness.Limiter)
@@ -151,7 +215,7 @@ func quoteArgs(args []string) string {
 // warnLimits tells mola validate's reader where a limit covers less than it
 // seems to, or can be broken by something other than the agent.
 func warnLimits(ctx context.Context, p *config.Project) error {
-	warnings := p.SharedWorkdirWarnings()
+	warnings := append(p.SharedWorkdirWarnings(), p.UnpricedWarnings()...)
 	for _, u := range p.Uses() {
 		a := p.Agents[u.Agent]
 		if !a.Checked() || u.Dir == "" || u.Worktree {

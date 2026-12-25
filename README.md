@@ -141,9 +141,9 @@ harnesses:                        # any CLI that reads the prompt on stdin
     command: [llm, -m, "{{.Model}}"]
 ```
 
-`claude-code` runs `claude -p --output-format json` and records `total_cost_usd`, so cost limits work. `codex` runs `codex exec` (it has not been tested yet). Custom harnesses don't report cost.
+`claude-code` runs `claude -p --output-format json` and records `total_cost_usd`, so cost limits work. `codex` runs `codex exec`. It has **not been tested with the real CLI**, and needs `vendors: [anthropic, openai]`: by default only Anthropic may receive code and prompts. Codex reports tokens but no cost, so Mola estimates it from `prices` in `mola.yaml`. Custom harnesses don't report cost. `mola doctor` checks that each agent's CLI is installed and signed in. See [Vendors, prices and `mola doctor`](docs/vendors.md).
 
-[`access` and `limits`](docs/agent-limits.md) say what an agent may do. Mola passes them to the CLI, compares the workspace after the call, and fails the step if something changed that shouldn't have. `mola agents` prints what is enforced for each agent and what isn't. Only Claude Code takes them so far; an agent without `access` works as before, unchecked. Claude Code's own `--permission-mode plan` is not read-only: file edits are blocked, but a shell command it runs can still change files.
+[`access` and `limits`](docs/agent-limits.md) say what an agent may do. Mola passes them to the CLI, compares the workspace after the call, and fails the step if something changed that shouldn't have. `mola agents` prints what is enforced for each agent and what isn't. Claude Code takes all of them and Codex some; an agent without `access` works as before, unchecked. Claude Code's own `--permission-mode plan` is not read-only: file edits are blocked, but a shell command it runs can still change files.
 
 Each call is recorded with how it ended, its prompt and, where the CLI reports them, turns, refused tools and session ID. On a timeout, Mola asks the CLI to exit and kills its process group 5 seconds later. Claude Code's command hooks run in their own process group, so neither signal reaches them. See [What Mola records about agent calls](docs/calls.md).
 
@@ -638,7 +638,7 @@ limits:
   max_duration: 1h
 ```
 
-A run that hits a limit ends with status `limit`, including an overrun on the final step. Per-run cost limits are **soft**: a call or parallel step may already have spent more before the cost is reported. Commands and unpriced tools can incur charges that Mola cannot see.
+A run that hits a limit ends with status `limit`, including an overrun on the final step. Per-run cost limits are **soft**: a call or parallel step may already have spent more before the cost is reported. Commands and unpriced tools can incur charges that Mola cannot see. A call whose cost isn't known counts as $0 towards `max_cost_usd`; `mola validate` warns about flows where that happens, and [`prices`](docs/vendors.md#prices) can fix it for Codex.
 
 To limit work across retries or PR updates, add these keys under `limits`:
 
