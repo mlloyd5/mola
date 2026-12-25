@@ -196,8 +196,8 @@ func TestRunsCantSeeHoldoutRuns(t *testing.T) {
 	}
 	defer st.Close()
 	fin := time.Now()
-	for _, r := range []store.Run{{ID: "worker-1", Flow: "build"}, {ID: "secret-1", Flow: "measure", Profile: store.Profile{Holdout: true}}} {
-		r.Status, r.Event, r.StartedAt = store.StatusRunning, "{}", fin
+	for i, r := range []store.Run{{ID: "worker-1", Flow: "build"}, {ID: "secret-1", Flow: "measure", Profile: store.Profile{Holdout: true}}} {
+		r.Status, r.Event, r.StartedAt = store.StatusRunning, "{}", fin.Add(time.Duration(i)*time.Second)
 		if err := st.CreateRun(t.Context(), &r); err != nil {
 			t.Fatal(err)
 		}
@@ -220,6 +220,9 @@ func TestRunsCantSeeHoldoutRuns(t *testing.T) {
 		b.ok(append(c, "worker-1")...)
 	}
 	if out := b.ok("runs", "-n", "1"); strings.Contains(out, "secret-1") || !strings.Contains(out, "worker-1") {
+		t.Error(out)
+	}
+	if out := b.ok("runs"); strings.Contains(out, "secret-1") {
 		t.Error(out)
 	}
 	b.fails("mola purge is for the operator", "purge", "-prompts", "-yes")

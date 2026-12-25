@@ -25,15 +25,22 @@ type Server struct {
 
 // PollOnce polls fl's trigger once and runs every new event, in order.
 func (s *Server) PollOnce(ctx context.Context, fl *config.Flow, p trigger.Poller) ([]*store.Run, error) {
+	return s.poll(ctx, fl, p, func() {})
+}
+
+// poll is PollOnce. It calls works each time it is clear that fl can run,
+// which can be hours before what it runs has ended.
+func (s *Server) poll(ctx context.Context, fl *config.Flow, p trigger.Poller, works func()) ([]*store.Run, error) {
 	// Drain saved work even if today's trigger is unavailable.
-	runs, err := s.drain(ctx, fl, p)
+	runs, err := s.drain(ctx, fl, p, works)
 	if err != nil {
 		return runs, err
 	}
 	if err := s.enqueue(ctx, fl, p, nil); err != nil {
 		return runs, err
 	}
-	more, err := s.drain(ctx, fl, p)
+	works()
+	more, err := s.drain(ctx, fl, p, works)
 	return append(runs, more...), err
 }
 
@@ -47,7 +54,7 @@ func (s *Server) PollTickets(ctx context.Context, fl *config.Flow, p *trigger.Ti
 	if err := s.enqueue(ctx, fl, p, ids); err != nil {
 		return nil, err
 	}
-	return s.drain(ctx, fl, p, ids...)
+	return s.drain(ctx, fl, p, func() {}, ids...)
 }
 
 // enqueue saves the trigger's new events, or only those for tickets.
@@ -71,8 +78,8 @@ func (s *Server) enqueue(ctx context.Context, fl *config.Flow, p trigger.Poller,
 }
 
 // drain runs what is queued for fl, in order, or only the deliveries for
-// tickets.
-func (s *Server) drain(ctx context.Context, fl *config.Flow, p trigger.Poller, tickets ...string) (runs []*store.Run, err error) {
+// tickets. It calls works before each run.
+func (s *Server) drain(ctx context.Context, fl *config.Flow, p trigger.Poller, works func(), tickets ...string) (runs []*store.Run, err error) {
 	st := s.Engine.Store
 	for {
 		if err := ctx.Err(); err != nil {
@@ -95,6 +102,7 @@ func (s *Server) drain(ctx context.Context, fl *config.Flow, p trigger.Poller, t
 			s.Log.Info("dropped queued event", "flow", fl.Name, "event", claim.Event.ID, "why", why)
 			continue
 		}
+		works()
 		r, err := s.Engine.RunClaim(ctx, fl, claim)
 		if err != nil {
 			return runs, err
@@ -196,7 +204,7 @@ func (s *Server) loop(ctx context.Context, fl *config.Flow, p trigger.Poller) {
 	t := time.NewTicker(p.Interval())
 	defer t.Stop()
 	for {
-		_, err := s.PollOnce(ctx, fl, p)
+		_, err := s.poll(ctx, fl, p, func() { note(nil) })
 		if ctx.Err() == nil {
 			if note(err); err != nil {
 				log.Error("poll failed", "err", err)

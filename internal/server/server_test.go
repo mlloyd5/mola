@@ -87,6 +87,56 @@ func TestServeRecordsPollErrors(t *testing.T) {
 	reaches("")
 }
 
+// once has one event.
+type once struct{ offline }
+
+func (once) Interval() time.Duration { return time.Hour }
+func (once) Poll(_ context.Context, cursor string) ([]event.Event, string, error) {
+	if cursor != "" {
+		return nil, cursor, nil
+	}
+	return []event.Event{{ID: "a"}}, "done", nil
+}
+
+// A run can take hours, and says itself that the flow works again.
+func TestPollErrorGoesWhenARunStarts(t *testing.T) {
+	root := t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(os.Mkdir(filepath.Join(root, "flows"), 0o700))
+	check(os.WriteFile(filepath.Join(root, "mola.yaml"), []byte("agents: {}"), 0o600))
+	check(os.WriteFile(filepath.Join(root, "flows/f.yaml"), []byte("steps:\n  s: {shell: 'touch started; while [ ! -e go ]; do sleep 0.05; done', timeout: 1m}"), 0o600))
+	p, err := config.Load(root)
+	check(err)
+	st, err := store.Open(filepath.Join(root, "db"))
+	check(err)
+	defer st.Close()
+	check(st.PollFailed(t.Context(), "f", "network is down", time.Hour))
+	log := slog.New(slog.DiscardHandler)
+	s := Server{Engine: &engine.Engine{Project: p, Store: st, Log: log}, Log: log}
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() { defer close(ended); s.loop(ctx, p.Flows["f"], once{}) }()
+	defer func() { cancel(); <-ended }()
+	for range 1000 {
+		if _, err = os.Stat(filepath.Join(root, "started")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	check(err)
+	got, err := st.PollErrors(t.Context())
+	check(err)
+	if len(got) > 0 {
+		t.Error("while it runs:", got)
+	}
+	check(os.WriteFile(filepath.Join(root, "go"), nil, 0o600))
+}
+
 func TestRestartDrainsBeforePolling(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
