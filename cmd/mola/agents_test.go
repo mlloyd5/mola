@@ -38,7 +38,7 @@ agents:
   both: {pool: [reviewer, plain]}
 `)
 	var out strings.Builder
-	if err := cmdAgents(p, p.Secrets(), nil, &out); err != nil {
+	if err := cmdAgents(t.Context(), p, p.Secrets(), nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
@@ -51,7 +51,7 @@ agents:
 		"(set by you, not checked)\n",
 		"not enforced  Mola passes no permission flags",
 		"not enforced  --settings, --mcp-config in args can allow more than access and commands do, or run hooks\n",
-		"plain\n  runs          codex, gpt-y\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n  sends to      openai\n  cost          unknown, so max_cost_usd counts it as $0\n",
+		"plain\n  runs          codex, gpt-y\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n  sends to      openai\n  cost          unknown, so max_cost_usd counts it as $0\n  qualified     no: never checked live; mola doctor -live does that. This adapter follows Codex's documentation and has never run with the real CLI\n",
 		"CLI gets      --ephemeral --sandbox workspace-write -c 'approval_policy=\"never\"' -c 'web_search=\"disabled\"'\n",
 		"cost          estimated from its tokens and prices in mola.yaml\n",
 		"not enforced  -c mcp_servers.x.url in args can allow more than access does, or run hooks\n",
@@ -68,10 +68,10 @@ agents:
 		t.Error("prints a secret")
 	}
 	out.Reset()
-	if err := cmdAgents(p, p.Secrets(), []string{"plain"}, &out); err != nil || strings.Contains(out.String(), "reviewer") {
+	if err := cmdAgents(t.Context(), p, p.Secrets(), []string{"plain"}, &out); err != nil || strings.Contains(out.String(), "reviewer") {
 		t.Fatal(err, out.String())
 	}
-	if err := cmdAgents(p, p.Secrets(), []string{"nobody"}, &out); err == nil || !strings.Contains(err.Error(), "unknown agent") {
+	if err := cmdAgents(t.Context(), p, p.Secrets(), []string{"nobody"}, &out); err == nil || !strings.Contains(err.Error(), "unknown agent") {
 		t.Fatal(err)
 	}
 }

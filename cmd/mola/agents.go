@@ -18,7 +18,7 @@ import (
 
 // cmdAgents prints what each agent may do, and who sees to it: its CLI, Mola
 // afterwards, or nobody.
-func cmdAgents(p *config.Project, scan *secret.Scanner, names []string, out io.Writer) error {
+func cmdAgents(ctx context.Context, p *config.Project, scan *secret.Scanner, names []string, out io.Writer) error {
 	for _, name := range names {
 		if _, ok := p.Agents[name]; !ok {
 			return fmt.Errorf("unknown agent %q; mola agents lists them", name)
@@ -32,11 +32,42 @@ func cmdAgents(p *config.Project, scan *secret.Scanner, names []string, out io.W
 			fmt.Fprintln(out)
 		}
 		fmt.Fprintln(out, displayName(name))
-		for _, line := range agentLines(p, name) {
+		lines := agentLines(p, name)
+		if q, err := qualifiedLine(ctx, p, name); err != nil {
+			return err
+		} else if q != "" {
+			lines = append(lines, q)
+		}
+		for _, line := range lines {
 			fmt.Fprintln(out, "  "+displayName(scan.Redact(line)))
 		}
 	}
 	return nil
+}
+
+// qualifiedLine compares the version that passed mola doctor -live with the
+// installed one. It is empty for a harness without live checks, and the CLI is
+// asked for its version only if there is something to compare.
+func qualifiedLine(ctx context.Context, p *config.Project, name string) (string, error) {
+	a := p.Agents[name]
+	cli, _ := harness.CLIOf(a.Harness)
+	if p.Custom(a) || !cli.Live {
+		return "", nil
+	}
+	q, err := readQualification(p, a.Harness)
+	if err != nil {
+		return "", err
+	}
+	now := ""
+	if q != nil {
+		env, unset := agentCLIEnv(a)
+		now, _ = cli.Version(ctx, env, unset) // unknown says enough
+	}
+	text := qualified(q, now)
+	if q == nil && a.Harness == "codex" {
+		text += ". This adapter follows Codex's documentation and has never run with the real CLI"
+	}
+	return label("qualified", text), nil
 }
 
 // sendsTo names the company that gets the agent's code and prompts.

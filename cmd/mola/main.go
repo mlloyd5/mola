@@ -44,6 +44,8 @@ Commands:
   scan                   fail if stdin contains a likely secret (never prints it)
   flows                  list flows and their triggers
   agents [name...]       what each agent may do, and what enforces it
+  doctor [-live] [agent...]  check the agents' CLIs: installed, version, login;
+                         -live tests their limits with real calls (asks first)
   route [-json] [-all]   dry run: where each open ticket would go, and why
   route <ticket>         show how every routing rule judged one ticket
   ticket <command>       native tickets: new, show, list, ready, search, context,
@@ -221,7 +223,12 @@ func run(args []string) (result error) {
 		return listFlows(proj)
 	}
 	if cmd == "agents" {
-		return cmdAgents(proj, scan, cargs, os.Stdout)
+		return cmdAgents(context.Background(), proj, scan, cargs, os.Stdout)
+	}
+	if cmd == "doctor" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return cmdDoctor(ctx, proj, scan, cargs, os.Stdin, os.Stdout)
 	}
 	// Before openState: tickets never open or create mola.db.
 	if cmd == "ticket" {
