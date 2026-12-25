@@ -44,30 +44,34 @@ In another terminal pointing to the same project, run:
 |---|---|
 | **1 Attention** | Interrupted or quarantined deliveries, stale and failed runs, winners ready to promote, finished tickets to review, approved tickets no rule matches, tickets the [council](#routing-by-council) gave up on, tickets to approve, and projects that don't load |
 | **2 Work** | Each project's tickets with their state, flow and priority (needs [routes](#routing-tickets)) |
-| **3 Live** | Current agent calls, including parallel branches and judges |
-| **4 Flows** | Steps, edges and active nodes |
-| **5 Runs** | The 40 most recent runs |
-| **6 Inbox**, **7 Experiments**, **8 Pools** | Deliveries, up to 20 recent candidates per experiment, and agent pool statistics |
+| **3 Plans** | Each project's [plans](docs/plans.md) and their tasks: apply a plan, start one task or all that are ready, and follow them to closed |
+| **4 Live** | Current agent calls, including parallel branches and judges |
+| **5 Flows** | Steps, edges and active nodes |
+| **6 Runs** | The 40 most recent runs |
+| **7 Inbox**, **8 Experiments**, **9 Pools** | Deliveries, up to 20 recent candidates per experiment, and agent pool statistics |
 
-Attention and Work cover all projects. The other screens show one at a time; press **o** for the next. Use **1–8** or **←/→** to change screens, **↑/↓** to select and **q** to quit. **Enter** reads a ticket or opens a run's timeline, **t** opens a ticket's timeline, **d** opens a candidate's digest-checked patch and **Esc** goes back.
+Attention, Work and Plans cover all projects. The other screens show one at a time; press **o** for the next. Use **1–9** or **←/→** to change screens, **↑/↓** to select, **/** to filter and **q** to quit. **?** lists what each key does for the selected row, and why one can't be used now. **Enter** reads a ticket or plan, or opens a run's timeline; from 110 columns that text is beside the list already. **t** opens a ticket's timeline, **d** opens a candidate's digest-checked patch and **Esc** goes back.
 
 The footer lists the decisions available for the selected row. **Each one asks first; press y to go ahead, or Enter when it asks for text.**
 
 | Key | Decision |
 |---|---|
 | `a` approve, `h` hold | Add or remove a ticket's approval label. Approving is for the flow named in the question, and fails if the ticket was edited after you read it or now goes to another flow |
+| `a` advance | Accept a finished run and move its ticket to the next of `tickets.stages`, as `mola advance` does |
+| `a` apply | List what applying a plan would change, then do it, as `mola plan apply` does |
 | `c` complete, `r` release | Close a ticket after checking its finished run, or give it back to run again |
 | `f` close filed | List the open tickets that run created, one per line with its title, and close exactly those. `y` works once the whole list has been on screen |
 | `r` retry, `a` ack | Same as `mola inbox retry` and `ack` |
-| `m` mark failed | Same as `mola reconcile`, for stale manual runs |
+| `m` mark failed | End a run that lost its worker, without running it again |
 | `p` promote | Same verification and promotion as `mola promote`. Verification runs trusted project commands |
 | `x` dismiss | Hide a failed run or a winner from Attention. Its history is kept |
 | `x` close | Close a ticket nobody should work on, with an optional reason in its notes. Fails if the ticket was edited after you read it |
-| `n` run now | Start `mola poll` for a ticket's or flow's flow, `mola run` for a manual flow with inputs you type, or `mola triage` for the council's flow. It runs in the background and keeps going if you quit. The message names its process, so you can stop it with `kill PID`, and its log in `.mola/logs/` |
+| `n` start | Show what would run (agents, access, limits, hooks), then approve and start that ticket alone, or all of a plan that is ready. On a flow, start `mola poll`, `mola run` with inputs you type, or `mola triage` for the council's. Work runs in the background and keeps going if you quit; the message names its process and its log in `.mola/logs/` |
+| `s` stop | Stop one live run within 10 seconds. Its ticket waits in Attention |
 
 **Space** marks a row and **\*** marks every row with a decision; on Work, **Space** on a project marks all its tickets. With rows marked, a decision key lists what it will do to each marked row that offers it and asks once, for example to close all the tickets from a planning run you don't want. A row that changes after you mark it is unmarked. See [deciding for several rows](docs/tui.md#deciding-for-several-rows).
 
-Local state refreshes about once a second. While Attention or Work is open, tickets are read again on each refresh; press **g** to read them now. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
+Local state refreshes about once a second. While Attention, Work or Plans is open, tickets are read again on each refresh; press **g** to read them now. Failed runs leave Attention after seven days, or once a later run for the same event, ticket or schedule starts or succeeds. Viewing a project that has never run doesn't create state in it. Restart the dashboard after editing `mola.yaml` or a flow. No TUI is required for scheduling.
 
 For scripting, `status` shows run-level progress. Each unfinished run gets its own row with flow, run ID, current step, kind, visit, elapsed times, completed step count and cost **from completed steps**. A parallel step is one row, not live branch-level progress. The view excludes event data, prompts and outputs. Use `runs`, `show` and `experiments` for history.
 
