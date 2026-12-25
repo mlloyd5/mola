@@ -484,7 +484,7 @@ func (s *snapshot) work() {
 		case w.err != nil:
 			head, detail = "could not read tickets", eng.Store.Secrets.Redact(w.err.Error())
 		}
-		s.rows = append(s.rows, entry{eng: eng, key: p.dir, label: p.name + "   ·   " + head, detail: detail, members: []string{}})
+		s.rows = append(s.rows, entry{eng: eng, key: p.dir, names: p.name, label: p.name + "   ·   " + head, detail: detail, members: []string{}})
 		heading := len(s.rows) - 1
 		for _, r := range w.rows {
 			s.rows[heading].members = append(s.rows[heading].members, p.dir+r.Ticket)

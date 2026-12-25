@@ -116,7 +116,7 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 			if x.Score != nil {
 				baseline = fmt.Sprintf("%g", *x.Score)
 			}
-			s.add(x.Name, fmt.Sprintf("%s   g%d    best %s   %s", x.Name, x.Generation, baseline, x.Accepted), x.Flow+"/"+x.Step+" · "+x.Base)
+			s.add(x.Name, fmt.Sprintf("%s   g%d    best %s   %s", x.Name, x.Generation, baseline, x.Accepted), x.Flow+"/"+x.Step+" · "+x.Base).names = x.Name
 			rows, err := db.RecentCandidates(ctx, x.Name, 20)
 			if err != nil {
 				return err

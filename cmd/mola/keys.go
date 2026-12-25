@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -35,23 +36,28 @@ func (m dashboard) rows() []entry {
 }
 
 // filtered keeps the rows that have every word of filter, with the headings
-// above them. A heading that matches keeps all that is under it.
+// above them. The name of a heading counts for the rows under it, so that a
+// project's or a plan's name shows all it has.
 func filtered(rows []entry, filter string) []entry {
 	words := strings.Fields(strings.ToLower(filter))
+	has := func(i int, above []int) bool {
+		text := rows[i].label
+		for _, a := range above {
+			text += "\n" + cmp.Or(rows[a].names, rows[a].label)
+		}
+		text = strings.ToLower(text)
+		return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) })
+	}
 	keep := make([]bool, len(rows))
 	var above []int // the headings of row i, outermost first
 	for i, r := range rows {
 		for len(above) > 0 && rows[above[len(above)-1]].level >= r.level {
 			above = above[:len(above)-1]
 		}
-		text := strings.ToLower(r.label)
-		if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+		if has(i, above) {
 			keep[i] = true
 			for _, a := range above {
 				keep[a] = true
-			}
-			for j := i + 1; j < len(rows) && rows[j].level > r.level; j++ {
-				keep[j] = true
 			}
 		}
 		above = append(above, i)

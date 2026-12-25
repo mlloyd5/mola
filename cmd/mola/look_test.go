@@ -264,3 +264,39 @@ func TestLogSaysWhoStartedIt(t *testing.T) {
 		t.Error("the dashboard says", got)
 	}
 }
+
+// What a heading counts is about the rows under it, and is no reason to show
+// them all.
+func TestFilterByState(t *testing.T) {
+	b, c := onPlans(t)
+	b.ok("plan", "apply", "x", "-yes")
+	ids := b.ids("x")
+	b.ok("ticket", "close", ids["a"])
+	c.refresh()
+	c.press("/")
+	c.typeText("ready")
+	c.press("enter")
+	got := c.text()
+	contains(t, got, "x  applied", ids["b"])
+	if strings.Contains(got, ids["a"]) || strings.Contains(got, ids["c"]) {
+		t.Errorf("closed or blocked under /ready:\n%s", got)
+	}
+	// Its name does show them all, also with a word of a row under it.
+	for filter, want := range map[string]int{"three": 3, "three blocked": 1} {
+		c.m.filter = filter
+		if rows := c.m.rows(); len(rows) != 2+want {
+			t.Errorf("/%s shows %d rows, want %d", filter, len(rows), 2+want)
+		}
+	}
+}
+
+// An ID is often pasted.
+func TestPasteIntoTheFilter(t *testing.T) {
+	c, tk := onWork(t, "Export the report", "Fix the button")
+	c.press("/")
+	c.update(tea.PasteMsg{Content: " " + tk[1].ID + "\n"})
+	contains(t, c.text(), "/"+tk[1].ID)
+	if rows := c.m.rows(); len(rows) != 2 || c.m.rows()[c.m.pos].key != c.m.selected {
+		t.Fatal(c.text())
+	}
+}

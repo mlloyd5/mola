@@ -98,7 +98,7 @@ func (s *snapshot) plans() {
 		case len(w.plans) == 0:
 			head, detail = "no plans yet", "mola plan new <name> writes one in "+filepath.Join(p.dir, plan.Dir)
 		}
-		s.rows = append(s.rows, entry{eng: eng, key: p.dir, label: p.name + "   ·   " + head, detail: detail, members: []string{}})
+		s.rows = append(s.rows, entry{eng: eng, key: p.dir, names: p.name, label: p.name + "   ·   " + head, detail: detail, members: []string{}})
 		heading := len(s.rows) - 1
 		// Closed plans are history: they go last, and have no tasks here.
 		sorted := slices.Clone(w.plans)
@@ -127,7 +127,7 @@ func boolInt(b bool) int {
 func (s *snapshot) plan(p *site, eng *engine.Engine, pd *planned, width int) []string {
 	scan := eng.Store.Secrets
 	st := pd.standing()
-	e := entry{eng: eng, key: p.dir + "\x00plan\x00" + pd.name, level: 1, word: st, title: pd.name, state: st, members: []string{},
+	e := entry{eng: eng, key: p.dir + "\x00plan\x00" + pd.name, level: 1, word: st, title: pd.name, names: pd.name + " " + scan.Redact(pd.title()), state: st, members: []string{},
 		label: fmt.Sprintf("  %-*s  %-11s  %s", width, pd.name, st, strings.Join(slices.DeleteFunc([]string{pd.counts(), scan.Redact(pd.title())}, func(s string) bool { return s == "" }), "   "))}
 	if pd.err != nil {
 		e.label, e.detail = fmt.Sprintf("  %-*s  could not be read", width, pd.name), scan.Redact(pd.err.Error())

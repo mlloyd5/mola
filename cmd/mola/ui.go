@@ -33,6 +33,8 @@ const (
 type entry struct {
 	run                string
 	key, label, detail string
+	names              string // what a heading is called, if its label says more: the filter reads it for the rows under it
+	narrow             string // the label for a narrow list, the columns worth most first
 	candidate          *store.Candidate
 	eng                *engine.Engine // the row's project, if not the dashboard's
 	tab                int            // screen that enter opens, if not 0
@@ -436,9 +438,14 @@ func (m dashboard) update(msg tea.Msg) (dashboard, tea.Cmd) {
 			cmd = m.startReading()
 		}
 	case tea.PasteMsg:
-		if m.confirm != nil && m.confirm.input != "" {
+		pasted := strings.Join(strings.Fields(v.Content), " ")
+		switch {
+		case m.typing:
+			m.filter += pasted
+			m.reselect()
+		case m.confirm != nil && m.confirm.input != "":
 			p := *m.confirm
-			p.typed(p.text + strings.Join(strings.Fields(v.Content), " "))
+			p.typed(p.text + pasted)
 			m.confirm = &p
 		}
 	case tea.KeyPressMsg:
