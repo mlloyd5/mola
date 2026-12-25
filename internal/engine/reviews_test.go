@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -271,5 +272,151 @@ printf '{"subtype":"success","result":"","structured_output":{"verdict":"approve
 	must(t, err)
 	if strings.Contains(string(prompt), "additionalProperties") {
 		t.Error("the prompt repeats the schema")
+	}
+}
+
+// located runs the review and lists its findings as "file:lines status reason".
+func located(t *testing.T, e *Engine, fl *config.Flow) (*store.Run, []string) {
+	t.Helper()
+	r, _ := runFlow(t, e, fl, nil)
+	found, err := e.Store.Findings(t.Context(), store.FindingFilter{Run: r.ID})
+	must(t, err)
+	var out []string
+	for _, f := range found {
+		out = append(out, strings.TrimSpace(f.Location()+" "+f.Status+" "+f.Reason))
+	}
+	slices.Sort(out)
+	return r, out
+}
+
+const unchecked = " candidate only the reviewed change has this file, so Mola did not check the lines"
+
+// The work on a branch is usually committed, so HEAD no longer has what it
+// removed. That can be the problem.
+func TestFindingsAboutWhatACommitRemoved(t *testing.T) {
+	e, fl := reviewFlow(t, branches(`reply "$(finding critical lib/auth.txt 1 2),$(finding high a/lib/old.txt null null),$(finding low b/lib/new.txt 3 3),$(finding low lib/auth.txt 2 1),$(finding low lib/other.txt 1 1)"`)+report)
+	dir := e.Project.Dir
+	commit := func() {
+		gitT(t, dir, "add", ".")
+		gitT(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")
+	}
+	must(t, os.Mkdir(filepath.Join(dir, "lib"), 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "lib", "auth.txt"), []byte("check\nit\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "lib", "old.txt"), []byte("1\n2\n3\n"), 0o644))
+	commit()
+	base := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD"))
+	gitT(t, dir, "rm", "-q", "lib/auth.txt")
+	gitT(t, dir, "mv", "lib/old.txt", "lib/new.txt")
+	commit()
+	must(t, os.WriteFile(filepath.Join(dir, "change.diff"), []byte(gitT(t, dir, "diff", "-M", base, "HEAD")), 0o644))
+	r, got := located(t, e, fl)
+	wantSucceeded(t, r)
+	wantLines(t, got, "lib/auth.txt:1-2"+unchecked, "lib/auth.txt:2-1 invalid these lines can't exist", "lib/new.txt:3 candidate",
+		"lib/old.txt"+unchecked, "lib/other.txt:1 invalid there is no such file")
+}
+
+// A worktree starts at HEAD and lacks an uncommitted change. The diff still
+// says which files and lines there are.
+func TestFindingsAboutAChangeThatTheWorktreeLacks(t *testing.T) {
+	e, fl := reviewFlow(t, "    parallel: {agent: a, count: 1, worktree: true, prompt: 'RUN: reply \"$(finding critical new.go 1 1),$(finding high a.go 5 5),$(finding low a.go 6 6)\"'}\n    next: report\n"+report)
+	dir := e.Project.Dir
+	must(t, os.WriteFile(filepath.Join(dir, "a.go"), []byte("1\n2\n3\n4\n5\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(dir, "new.go"), []byte("1\n"), 0o644))
+	gitT(t, dir, "add", "-N", "new.go")
+	must(t, os.WriteFile(filepath.Join(dir, "change.diff"), []byte(gitT(t, dir, "diff")), 0o644))
+	r, got := located(t, e, fl)
+	wantSucceeded(t, r)
+	wantLines(t, got, "a.go:5 candidate", "a.go:6 invalid the file has only 5 lines", "new.go:1"+unchecked)
+}
+
+// If nothing that a reviewer objects to exists, it looked at something else,
+// and no list of findings would show that it had any.
+func TestReviewWithOnlyInvalidFindings(t *testing.T) {
+	e, fl := reviewFlow(t, branches(`reply ""`, `reply "$(finding critical new.go 1 1),$(finding high a.go 30 31)"`)+report)
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	if got := strings.TrimSpace(steps[1].Output); got != "false 0 0 0 b1" {
+		t.Error("templates saw", got)
+	}
+	reports, err := e.Store.Reports(t.Context(), r.ID, "")
+	must(t, err)
+	if d := reports[1].Detail; !strings.Contains(d, "Does the workdir have the change? new.go:1 (there is no such file), a.go:30-31 (the file has only 3 lines)") {
+		t.Error(d)
+	}
+}
+
+// If Mola can't check a finding, that says nothing against it.
+func TestFindingThatMolaCannotCheck(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	e, fl := reviewFlow(t, branches(`reply "$(finding critical locked 7 7)"`)+report)
+	must(t, os.WriteFile(filepath.Join(e.Project.Dir, ".gitignore"), []byte(".mola/\nlocked\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(e.Project.Dir, "locked"), nil, 0))
+	r, got := located(t, e, fl)
+	wantSucceeded(t, r)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "locked:7 candidate Mola could not check the file: ") {
+		t.Error(got)
+	}
+}
+
+// The state directory isn't part of the workspace that Mola compares, so a
+// reviewer could change what it was given to read, or what others were.
+func TestReviewerChangesTheInput(t *testing.T) {
+	// Not forever, in case the other never gets there.
+	const await = `await() { i=0; until [ -s "$1" ] || [ $((i += 1)) -gt 300 ]; do sleep 0.1; done; }; `
+	const wait = await + `await "$MOLA_RUN_DIR/ready"; `
+	for name, c := range map[string]struct{ first, second, want string }{
+		"own":      {`echo "$marker" >"$MOLA_REVIEW_INPUT"; reply ""`, `reply ""`, "false 0 0 0 b0"},
+		"link":     {`cp "$MOLA_REVIEW_INPUT" "$MOLA_RUN_DIR/x"; ln -sf "$MOLA_RUN_DIR/x" "$MOLA_REVIEW_INPUT"; reply ""`, `reply ""`, "false 0 0 0 b0"},
+		"another":  {await + `f="$MOLA_RUN_DIR/001-look.review/b1/input.diff"; await "$f"; echo "$marker" >"$f"; echo 1 >"$MOLA_RUN_DIR/ready"; reply ""`, wait + `reply ""`, "false 0 0 0 b1"},
+		"separate": {`echo "$marker" >"$MOLA_REVIEW_INPUT"; echo 1 >"$MOLA_RUN_DIR/ready"; reply ""`, wait + `grep -q "^+3" "$MOLA_REVIEW_INPUT" && reply ""`, "false 0 0 0 b0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, fl := reviewFlow(t, branches(c.first, c.second)+report)
+			r, steps := runFlow(t, e, fl, nil)
+			wantSucceeded(t, r)
+			if got := strings.TrimSpace(steps[1].Output); got != c.want {
+				t.Error("templates saw", got)
+			}
+		})
+	}
+}
+
+// A reply can be as long as it likes, but not the error about it.
+func TestErrorAboutAReplyIsShortAndRedacted(t *testing.T) {
+	const token = "hunter2SECRETSECRETtail99"
+	e, fl := reviewFlow(t, "    agent: a\n    prompt: |\n      RUN: printf '{\"%s%s%s\":1}' \"$(printf '%0440d' 0)\" \"$MY_API_TOKEN\" \"$(printf '%0500000d' 0)\"\n")
+	t.Setenv("MY_API_TOKEN", token)
+	e.Store.Secrets = e.Project.Secrets()
+	r, _ := runFlow(t, e, fl, nil)
+	if r.Status != store.StatusFailed || len(r.Error) > 1000 || !strings.Contains(r.Error, "review schema") || strings.Contains(r.Error, "hunter2") {
+		t.Errorf("%d bytes: %.900s", len(r.Error), r.Error)
+	}
+}
+
+// Without a comparison nobody knows what a reviewer was in the middle of when
+// its time was up, so its run stops like any other.
+func TestReviewerTimeoutWithoutAComparison(t *testing.T) {
+	for name, script := range map[string]string{
+		"the repository is gone": "mv .git .gitx; exec sleep 60",
+		"outside Git":            "exec sleep 60",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, fl := reviewFlow(t, branches(`reply ""`, "")+report)
+			dir := e.Project.Dir
+			if name == "outside Git" {
+				dir = t.TempDir()
+			}
+			e.Project.Harnesses["slow"] = config.HarnessDef{Command: []string{"sh", "-c", script}}
+			e.Project.Agents["slow"] = config.Agent{Harness: "slow", Timeout: config.Duration(2 * time.Second)}
+			fl.Step("look").Parallel.Branches[0].Workdir = t.TempDir()
+			fl.Step("look").Parallel.Branches[1].Agent = "slow"
+			fl.Step("look").Parallel.Branches[1].Workdir = dir
+			r, _ := runFlow(t, e, fl, nil)
+			if r.Status != store.StatusFailed || !strings.Contains(r.Error, "timed out") {
+				t.Error(r.Status, r.Error)
+			}
+		})
 	}
 }

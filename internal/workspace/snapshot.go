@@ -191,6 +191,10 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	return out, errors.Join(errs...)
 }
 
+// Covers reports whether every directory that must not change is in Git.
+// Outside it, Changes notices only control files.
+func (s *Snapshot) Covers() bool { return len(s.plan.frozen) == len(s.plan.rules.Frozen) }
+
 // installs reports a new hook that is the same in the checkout it came from.
 // Tools such as Husky keep hooks in a directory that Git ignores, so a new
 // worktree lacks them until the agent installs the dependencies.
