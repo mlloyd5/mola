@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -196,11 +197,17 @@ func (h *callHooks) verdict(ctx context.Context, u config.HookUse, check string,
 	}
 	// Common: make and tsc exit with 2 when they find something.
 	fix := "end its command with `|| exit 1`"
-	if run := strings.TrimSpace(u.Run + h.e.Project.Checks[check].Run); !strings.Contains(run, "\n") {
+	switch run := strings.TrimSpace(u.Run + h.e.Project.Checks[check].Run); {
+	case exits.MatchString(run): // before it gets to anything behind it
+		fix = "make the command exit with 1 instead"
+	case !strings.Contains(run, "\n"):
 		fix = "write `" + run + " || exit 1`"
 	}
 	return store.HookBroken, r.ExitCode, and(fmt.Sprintf("exit %d. If %d means the check failed, %s.", r.ExitCode, r.ExitCode, fix))
 }
+
+// exits finds a command that has an exit of its own.
+var exits = regexp.MustCompile(`\bexit\b`)
 
 // maxReason is how much of a hook's output is kept. The end says the most.
 const maxReason = 4 << 10
