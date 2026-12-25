@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ type action struct {
 	ask       string // what y will do, as a question
 	does      string // the same as one line of a list, after the row's name
 	to        string // the run it leads to, counted above such a list
+	also      string // what a question about several rows must say as well, since it leaves out ask
 	stopped   bool   // safe only once the worker has stopped: ask that first
 	tickets   bool   // changes tickets, so the board must be read again
 	judges    bool   // depends on the ticket's text, so it must be the text last read
@@ -343,7 +345,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		}
 	}
 	if len(r.filed) > 0 && (state == workReview || state == workFailed) {
-		e.actions = append(e.actions, closeFiled(eng.Project, r.run.ID, r.filed))
+		e.actions = append(e.actions, closeFiled(eng.Project, p.name, r.run.ID, r.filed))
 	}
 	if state == workUnapproved {
 		to := r.Decision.Flow + " in " + p.name
@@ -384,24 +386,29 @@ func filedStayOpen(n int) string {
 
 // closeFiled closes the tickets a run filed, exactly as the operator was
 // shown them: one filed, claimed or edited since stays open. A run may file
-// any number, so they are listed as text, not in the question.
-func closeFiled(p *config.Project, run string, filed []ticketdb.Ticket) action {
+// any number, so they are listed as text, not in the question. Leaving one
+// open is an error, or a decision about several runs would count it as done.
+func closeFiled(p *config.Project, project, run string, filed []ticketdb.Ticket) action {
 	list := []string{fmt.Sprintf("Run %s filed %s that no one has claimed:", run, countTickets(len(filed))), ""}
 	for _, t := range filed {
 		list = append(list, t.ID+"  "+t.Title)
 	}
-	ask := fmt.Sprintf("Close the %s listed above? Any claimed or edited since stay open.", countTickets(len(filed)))
-	return action{key: "f", verb: "close filed", ask: ask, list: list, tickets: true, run: func(ctx context.Context) (string, error) {
+	const kept = "Any claimed or edited since stay open."
+	ask := fmt.Sprintf("Close the %s listed above? %s", countTickets(len(filed)), kept)
+	return action{key: "f", verb: "close filed", ask: ask, also: kept, does: "close what its run filed in " + project, list: list, tickets: true, run: func(ctx context.Context) (string, error) {
 		s, err := ticketdb.OpenExisting(ticketdb.Path(p), ticketdb.OptionsFor(p))
 		if err != nil {
 			return "", err
 		}
 		defer s.Close()
 		closed, skipped, err := s.CloseFiled(ctx, ticketdb.Operator, filed, "Operator closed what Mola run "+run+" filed")
-		msg := fmt.Sprintf("Closed %s run %s filed", countTickets(len(closed)), run)
+		if err != nil || len(skipped) == 0 {
+			return fmt.Sprintf("Closed %s run %s filed", countTickets(len(closed)), run), err
+		}
+		msg := fmt.Sprintf("closed %d of the %s run %s filed", len(closed), countTickets(len(filed)), run)
 		for _, sk := range skipped {
 			msg += fmt.Sprintf("; kept %s: %v", sk.ID, sk.Err)
 		}
-		return msg, err
+		return "", errors.New(msg)
 	}}
 }

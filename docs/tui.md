@@ -125,7 +125,7 @@ The question is about a list, with one line for each row: what will happen to it
  ↑↓ scroll   y yes   esc cancel
 ```
 
-Each row is then decided in turn, with the same checks as on its own. A parent ticket is closed after its children, whatever the order of the list. The message line counts how many succeeded and shows the first failure. Rows that failed stay marked, so you can try them again.
+Each row is then decided in turn, with the same checks as on its own. A parent ticket is closed after its children, whatever the order of the list. The message line counts how many succeeded and shows the first failure. A run whose filed tickets couldn't all be closed counts as failed, and the message names the ones kept. Rows that failed stay marked, so you can try them again, unless you have opened another screen or project meanwhile.
 
 **A mark holds for the row as you saw it.** If a marked ticket's text, labels, state or flow changes, or another run takes the row over, the mark is dropped and the message line says `Changed, so unmarked:` with the ticket's ID, the latest first. If that was the last mark, decision keys do nothing until you choose a row, by moving, marking or opening one, or press `Esc`; otherwise a key meant for the marked rows would act on the selected one. If you opened a ticket's text and it has changed since, approving, completing or closing the marked rows is refused until you read it again or unmark it.
 
@@ -849,6 +849,7 @@ Run timelines lose durations, costs and scores at this width. Full Runs rows nee
 | `Esc` | Lists with marks | Clear the marks |
 | `a` | Attention, Work | Approve a ticket, or acknowledge a delivery |
 | `c` | Attention, Work | Complete a ticket |
+| `f` | Attention, Work | Close the tickets a run filed |
 | `h` | Attention, Work | Hold a ticket |
 | `m` | Attention | Mark a stale manual run failed |
 | `n` | Work, Flows | Start a worker for the flow now |
