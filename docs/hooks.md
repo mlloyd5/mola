@@ -100,7 +100,7 @@ In a named experiment or with `checkpoint: tracked`, the patch is saved after th
 
 A hook runs in the directory the agent worked in: the call's workdir, or the branch's worktree. That is where the changes are, and `go test ./...` tests them.
 
-**Its script comes from the project directory.** If `run` starts with a relative path, such as `./scripts/check.sh` or `scripts/check.sh`, Mola runs the copy next to `mola.yaml`, not the one in the worktree that the agent may have edited. So a script should use the current directory or `$MOLA_WORKDIR`. One that starts with `cd "$(dirname "$0")/.."` checks the project's own checkout and passes without looking at the agent's work. `gradlew` does the same: use `./gradlew -p "$MOLA_WORKDIR" test`.
+**Its script comes from the project directory.** If `run` starts with a relative path (comments before it don't count), such as `./scripts/check.sh` or `scripts/check.sh`, Mola runs the copy next to `mola.yaml`, not the one in the worktree that the agent may have edited. So a script should use the current directory or `$MOLA_WORKDIR`. One that starts with `cd "$(dirname "$0")/.."` checks the project's own checkout and passes without looking at the agent's work. `gradlew` does the same: use `./gradlew -p "$MOLA_WORKDIR" test`.
 
 Only the first word is replaced. In `sh scripts/check.sh` or `./a.sh && ./b.sh`, `scripts/check.sh` and `./b.sh` come from the workdir; write `"$MOLA_PROJECT/scripts/check.sh"` instead. `mola validate` warns about both mistakes where it can recognize them, and about a script that doesn't exist.
 
@@ -128,9 +128,11 @@ This applies only to flows with hooks. For an agent with [`access`](agent-limits
 The scripts are those in the project directory that a `run` names in one of these ways:
 
 - a relative path as the first word: `./scripts/check.sh`
-- a path that starts with `$MOLA_PROJECT/`, `$HOME/` or `~/`, or an absolute one, if it is a command (`make && "$MOLA_PROJECT/scripts/check.sh"`), if an interpreter runs it (`sh "$MOLA_PROJECT/scripts/check.sh"`), or if the file is executable
+- a path that starts with `$MOLA_PROJECT/`, `$HOME/` or `~/`, or an absolute one, if it is a command (`make && "$MOLA_PROJECT/scripts/check.sh"`), if an interpreter runs it (`sh "$MOLA_PROJECT/scripts/check.sh"`), or if it is an executable file that the command gets as an argument (`xargs "$MOLA_PROJECT/scripts/check.sh"`)
 
-A file that the command only reads or writes, as in `grep -q done "$MOLA_PROJECT/notes.md"`, may change. A script that is named another way, such as through a variable of your own or after `cd "$MOLA_PROJECT"`, **isn't compared**, and neither is one outside the project directory.
+A file that the command only reads or writes, as in `grep -q done "$MOLA_PROJECT/notes.md"`, may change.
+
+A script that is named another way **isn't compared**, and neither is one outside the project directory. Examples are a variable of your own and `cd "$MOLA_PROJECT"` before a relative path.
 
 Mola doesn't follow what a script or command uses in turn: a `Makefile`, a config file, the tests themselves. An agent can make `make test` pass by editing the `Makefile`. List such files under [`protect`](agent-limits.md#fields).
 

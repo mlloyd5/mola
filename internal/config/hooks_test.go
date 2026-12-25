@@ -143,6 +143,8 @@ func TestHookCommands(t *testing.T) {
 		`"$MOLA_PROJECT/a b.sh"`:       `"$MOLA_PROJECT/a b.sh"`,
 		"$MOLA_PROJECT/a.sh":           "$MOLA_PROJECT/a.sh",
 		"(cd sub && ./x.sh)":           "(cd sub && ./x.sh)",
+		"#!/bin/sh\nmake x":            "#!/bin/sh\nmake x",
+		"# don't\n\n#a/b\n./a.sh # x":  "'/my projects/p/a.sh' # x",
 		"go list -f '{{.Dir}}' ./cmd/": "go list -f '{{.Dir}}' ./cmd/",
 	} {
 		if got, _, err := p.HookCommand(Hook{Run: run}, ""); err != nil || got != want {
@@ -212,9 +214,11 @@ func TestHookWarnings(t *testing.T) {
 		`sh "$MOLA_PROJECT/own.sh"`:             "own.sh finds its own directory",
 		`bash -euo pipefail data.json`:          "data.json from the agent's workdir",
 		`sh "$MOLA_PROJECT/ok.sh" $MOLA_BRANCH`: "",
+		"# don't skip\nsh ok.sh":                "ok.sh from the agent's workdir",
+		"# don't skip\n./ok.sh":                 "",
 	} {
 		p, err := project(t, "agents: {a: {harness: echo}}\n",
-			map[string]string{"f": fmt.Sprintf(flow, fmt.Sprintf("{name: h, run: '%s'}", run))},
+			map[string]string{"f": fmt.Sprintf(flow, fmt.Sprintf("{name: h, run: %q}", run))},
 			script("ok.sh", "exit 0\n"), script("own.sh", "cd \"$(dirname \"$0\")/..\"\n"), func(t *testing.T, dir string) {
 				if err := os.WriteFile(filepath.Join(dir, "data.json"), nil, 0o644); err != nil {
 					t.Fatal(err)
@@ -224,7 +228,7 @@ func TestHookWarnings(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := strings.Join(p.HookWarnings(), "\n")
-		if want == "" && got != "" || !strings.Contains(got, want) {
+		if want == "" && got != "" || !strings.Contains(got, want) || strings.Contains(got, "\n") {
 			t.Errorf("%s: %q", run, got)
 		}
 	}
@@ -248,7 +252,7 @@ func TestHookRunMayHoldAnotherToolsTemplate(t *testing.T) {
 func TestScriptsBehindHooks(t *testing.T) {
 	const flow = "steps:\n  x: {agent: a, prompt: hi}\n"
 	p, err := project(t, "agents: {a: {harness: echo}}\n", map[string]string{"f": flow},
-		script("s/t.sh", "exit 0\n"), script("s/a b.sh", "exit 0\n"), script("notes.md", "x\n"), script("s/t.py", "x\n"), script("bin/python", "x\n"))
+		script("s/t.sh", "exit 0\n"), script("s/a b.sh", "exit 0\n"), script("notes.md", "x\n"), script("s/t.py", "x\n"), script("bin/python", "x\n"), script("bin/app", "x\n"), script("s/[a].sh", "x\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,6 +293,15 @@ func TestScriptsBehindHooks(t *testing.T) {
 		`bash -ec '$MOLA_PROJECT/s/t.py --fix'`:           "s/t.py",
 		`test "$("$MOLA_PROJECT/s/t.py")" = ok`:           "s/t.py",
 		`"$MOLA_PROJECT/gone.sh"`:                         "gone.sh", // the agent could make it
+		// An apostrophe in a comment or a here-document opens no quote.
+		"# don't skip this one\n\"$MOLA_PROJECT/s/t.py\"":             "s/t.py",
+		"go vet ./... # it's fast\n\"$MOLA_PROJECT/s/t.py\"":          "s/t.py",
+		"make;# don't\n$MOLA_PROJECT/s/t.py # don't":                  "s/t.py",
+		"sh -c '# x\n$MOLA_PROJECT/s/t.py'":                           "s/t.py",
+		"# don't\n./s/t.sh":                                           "s/t.sh",
+		"# \"$MOLA_PROJECT/s/t.sh\"\nmake":                            "",
+		"cat <<E\nit's x\nE\n\"$MOLA_PROJECT/s/t.py\"":                "s/t.py",
+		"echo x#'$MOLA_PROJECT/s/t.py' \"# $($MOLA_PROJECT/s/t.py)\"": "s/t.py",
 		// What the hook reads or writes is not what it runs.
 		`grep -q done "$MOLA_PROJECT/notes.md"`:          "",
 		`python3 -c 'print(1)' "$MOLA_PROJECT/notes.md"`: "",

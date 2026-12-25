@@ -36,13 +36,15 @@ const (
 )
 
 // shellWords splits a command into words, roughly as sh does. It is there to
-// find scripts, so it leaves out what > writes to, and looks into quotes that
-// hold a command of their own.
-func shellWords(run string) []word {
+// find scripts, so it leaves out what > writes to, and looks into
+// quotes that hold a command of their own. Text in quotes can hold a # that
+// starts no comment, so the caller says whether there are any.
+func shellWords(run string, comments bool) []word {
 	var (
 		out     []word
 		text    strings.Builder
 		quote   byte
+		opened  int  // where the quote starts
 		started bool // "" is a word too
 		inShell bool // the interpreter is a shell, so its code is a command
 		target  bool // the next word is where > writes to
@@ -55,13 +57,14 @@ func shellWords(run string) []word {
 		w := word{text: text.String()}
 		text.Reset()
 		started = false
+		var inside []word
+		if code := next == wordCode && inShell; code || strings.Contains(w.text, "$(") || strings.Contains(w.text, "`") {
+			inside = shellWords(w.text, code)
+		}
 		if target {
 			target = false
+			out = append(out, inside...)
 			return
-		}
-		var inside []word
-		if next == wordCode && inShell || strings.Contains(w.text, "$(") || strings.Contains(w.text, "`") {
-			inside = shellWords(w.text)
 		}
 		switch next {
 		case wordCommand:
@@ -104,9 +107,13 @@ func shellWords(run string) []word {
 		case c == quote:
 			quote = 0
 		case quote == 0 && (c == '"' || c == '\''):
-			quote, started = c, true
+			quote, opened, started = c, i, true
 		case quote != 0:
 			text.WriteByte(c)
+		case c == '#' && comments && !started:
+			for i+1 < len(run) && run[i+1] != '\n' {
+				i++
+			}
 		case c == ' ' || c == '\t' || c == '<':
 			end()
 		case c == '>':
@@ -122,6 +129,11 @@ func shellWords(run string) []word {
 		}
 	}
 	end()
+	if quote != 0 {
+		// sh would not run this, so the quote is no quote: an apostrophe in a
+		// here-document, say. It must not hide the scripts that come after it.
+		out = append(out, shellWords(run[opened+1:], comments)...)
+	}
 	return out
 }
 
@@ -139,7 +151,7 @@ func (p *Project) scriptsIn(run string) []string {
 	if path, _, err := hookScript(run); err == nil {
 		add(path)
 	}
-	for _, w := range shellWords(run) {
+	for _, w := range shellWords(run, true) {
 		path := p.projectFile(w.text)
 		if path == "" {
 			continue

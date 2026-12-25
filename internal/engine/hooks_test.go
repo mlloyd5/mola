@@ -336,8 +336,8 @@ func TestAgentCannotReplaceANamedCheck(t *testing.T) {
 		e.Project = p
 		return p.Flows["f"]
 	}
-	for _, run := range []string{`"$MOLA_PROJECT/scripts/check.sh"`, `sh "$MOLA_PROJECT/scripts/check.sh"`, "DIR/scripts/check.sh", `true && "${MOLA_PROJECT}"/scripts/check.sh`} {
-		flow := "steps:\n  x: {agent: a, prompt: hi, after: [{name: h, run: '" + run + "'}]}\n"
+	for _, run := range []string{`"$MOLA_PROJECT/scripts/check.sh"`, `sh "$MOLA_PROJECT/scripts/check.sh"`, "DIR/scripts/check.sh", `true && "${MOLA_PROJECT}"/scripts/check.sh`, "# don't skip this one\n\"$MOLA_PROJECT/scripts/check.sh\"\n"} {
+		flow := fmt.Sprintf("steps:\n  x: {agent: a, prompt: hi, after: [{name: h, run: %q}]}\n", run)
 		here := func(e *Engine) *config.Flow {
 			path := filepath.Join(e.Project.Dir, "flows/f.yaml")
 			must(t, os.WriteFile(path, []byte(strings.ReplaceAll(flow, "DIR", e.Project.Dir)), 0o644))

@@ -160,11 +160,16 @@ func (p *Project) HookCommand(h Hook, check string) (string, time.Duration, erro
 
 var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
-// hookScript splits a command that starts with a relative path. A hook works
+// hookScript splits a command that starts with a relative path, after any
+// comments. A hook works
 // where the agent did, so without this it would run the agent's own copy of
 // the script. Other commands give an empty path.
 func hookScript(run string) (path, rest string, err error) {
 	run = strings.TrimSpace(run)
+	for strings.HasPrefix(run, "#") { // a comment, or a #!/bin/sh
+		_, run, _ = strings.Cut(run, "\n")
+		run = strings.TrimSpace(run)
+	}
 	word := run
 	if i := strings.IndexAny(run, " \t\n;|&<>()"); i >= 0 {
 		word, rest = run[:i], run[i:]
@@ -455,7 +460,7 @@ func (p *Project) HookWarnings() []string {
 // agentScripts finds words of a command that name a script of the project by a
 // path relative to the workdir. It is a guess, good enough for a warning.
 func (p *Project) agentScripts(run string) []string {
-	words := shellWords(run)
+	words := shellWords(run, true)
 	if path, _, _ := hookScript(run); path != "" {
 		words = words[1:] // Mola runs the project's copy
 	}
