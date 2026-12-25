@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -40,4 +41,46 @@ func (s *Store) PreviousRun(ctx context.Context, ticket, except string) (string,
 		return "", nil
 	}
 	return id, err
+}
+
+// Worked returns those of tickets that a run was started for, however it ended,
+// or that a worker has just taken. Runs of except, the council's flow, don't
+// count.
+func (s *Store) Worked(ctx context.Context, tickets []string, except string) ([]string, error) {
+	these, err := json.Marshal(tickets)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT value FROM json_each(?)
+ WHERE value IN (SELECT `+issueOf("event")+` FROM runs WHERE flow!=?)
+ OR value IN (SELECT `+issueOf("payload")+` FROM inbox WHERE state='claimed' AND flow!=?)`, string(these), except, except)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// Interrupted reports whether an unfinished run's worker has stopped renewing
+// its lease, so that only the operator can end the run: with Resolve on its
+// delivery, or with ReconcileManual if that is 0.
+func (s *Store) Interrupted(ctx context.Context, run string) (delivery int64, yes bool, err error) {
+	t := time.Now()
+	err = s.db.QueryRowContext(ctx, `SELECT coalesce(i.id,0), CASE
+  WHEN i.id IS NOT NULL THEN i.state='review' OR i.state='running' AND i.deadline<=?
+  ELSE unixepoch(r.started_at)<? AND NOT EXISTS(SELECT 1 FROM run_activity WHERE run_id=r.id AND heartbeat>=?) END
+ FROM runs r LEFT JOIN inbox i ON i.run_id=r.id WHERE r.id=? AND r.status='running'`,
+		t.Unix(), t.Add(-lease).Unix(), t.Add(-lease).Unix(), run).Scan(&delivery, &yes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return delivery, yes, err
 }

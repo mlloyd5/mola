@@ -220,6 +220,8 @@ func (s *Store) Inbox(ctx context.Context) ([]Delivery, error) {
 
 // Resolve is an operator assertion that the previous worker is stopped and
 // any external effect was reconciled. Fence late finalization by the old run.
+// A run whose lease has passed counts as awaiting review before the flow's next
+// Claim says so: that may never come, and would start other work.
 func (s *Store) Resolve(ctx context.Context, id int64, action string) error {
 	state := "done"
 	switch action {
@@ -235,7 +237,8 @@ func (s *Store) Resolve(ctx context.Context, id int64, action string) error {
 	}
 	defer tx.Rollback()
 	var run string
-	err = tx.QueryRowContext(ctx, `UPDATE inbox SET state=?,token='',deadline=0 WHERE id=? AND (state='review' OR (state='quarantined' AND ?='ack')) RETURNING run_id`, state, id, action).Scan(&run)
+	err = tx.QueryRowContext(ctx, `UPDATE inbox SET state=?,token='',deadline=0 WHERE id=?
+ AND (state='review' OR (state='quarantined' AND ?='ack') OR (state='running' AND deadline<=?)) RETURNING run_id`, state, id, action, time.Now().Unix()).Scan(&run)
 	if err == sql.ErrNoRows {
 		return fmt.Errorf("delivery %d is not awaiting review or cannot be retried (quarantine permits ack only)", id)
 	}
