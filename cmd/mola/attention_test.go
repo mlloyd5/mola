@@ -750,6 +750,44 @@ func TestEmptyProjectsSayWhatToDo(t *testing.T) {
 	c.refresh()
 	c.choose("api")
 	contains(t, c.text(), "3 Plans makes tickets of csv")
+
+	// a does nothing for a plan with errors, so nothing says that it does.
+	c.write("api/plans/csv.md", strings.Replace(threeTasks, "after: [a, b]", "after: [a, nowhere]", 1))
+	c.m.tab = tabAttention
+	c.refresh()
+	contains(t, c.text(), "csv can't become tickets yet: 3 Plans shows the errors")
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("api")
+	if strings.Contains(c.text(), "tickets of csv") {
+		t.Error(c.text())
+	}
+}
+
+// What reviewers found stands at the top of the run's text, not as JSON.
+func TestFindingsOnTheDashboard(t *testing.T) {
+	c := newConsole(t)
+	ctx, db := t.Context(), c.m.eng.Store
+	c.check(db.CreateRun(ctx, &store.Run{ID: "run-1", Flow: "fix", Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}))
+	_, err := db.AddReports(ctx, "run-1", 1, "look", []store.Report{
+		{Branch: 0, Agent: "ada", Complete: true, Verdict: "needs-attention", Summary: "read it", Findings: []store.Finding{
+			{Severity: "high", Title: "Loses a cent", File: "share.sh", Status: store.FindingCandidate},
+			{Severity: "low", Title: "Made up", File: "none.sh", Status: store.FindingInvalid}}},
+		{Branch: 1, Agent: "bob", Detail: "timed out"}})
+	c.check(err)
+	c.check(db.AddStep(ctx, &store.StepRecord{RunID: "run-1", Seq: 1, Step: "look", Kind: "parallel", Status: "ok", Output: `{"json":1}`, StartedAt: time.Now(), FinishedAt: time.Now()}))
+	did, err := readWork(ctx, db, "run-1")
+	c.check(err)
+	if got := readSigns(did).words; !slices.Equal(got, []string{"1 finding"}) {
+		t.Error(got)
+	}
+	lines, err := evidence(ctx, db, "run-1")
+	c.check(err)
+	top, _, _ := strings.Cut(strings.Join(lines, "\n"), "Steps")
+	contains(t, top, "Reviews", "b0 ada · needs-attention · 2 findings", "b1 bob · incomplete", "high · candidate · share.sh · Loses a cent", "mola finding show")
+	if all := strings.Join(lines, "\n"); strings.Contains(all, `{"json"`) {
+		t.Error(all)
+	}
 }
 
 // A ticket whose run was asked to stop says so, and s has nothing more to do.

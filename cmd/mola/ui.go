@@ -768,12 +768,16 @@ func (m dashboard) nothing() string {
 // firstStep points an operator with nothing to decide to the plans that have no
 // tickets yet: only an applied plan has anything on Attention.
 func (m dashboard) firstStep() string {
-	var names []string
+	var names, broken []string
 	for _, s := range m.sites {
-		names = append(names, m.board.sites[s].unapplied()...)
+		names = append(names, m.board.sites[s].unapplied(false)...)
+		broken = append(broken, m.board.sites[s].unapplied(true)...)
 	}
 	switch len(names) {
 	case 0:
+		if len(broken) > 0 {
+			return " " + displayName(some(broken)) + " can't become tickets yet: 3 Plans shows the errors in the file."
+		}
 		return ""
 	case 1:
 		return " The plan " + displayName(names[0]) + " isn't applied yet: 3 opens Plans, where a makes it tickets."

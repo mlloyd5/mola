@@ -316,6 +316,19 @@ func TestNarrowListKeepsNames(t *testing.T) {
 			t.Errorf("no run ID in %q", line)
 		}
 	}
+	// Two runs of one flow differ only in their ID.
+	for _, id := range []string{"20261225-050000-aaaaaa", "20261225-050000-bbbbbb"} {
+		c.check(eng.Store.CreateRun(t.Context(), &store.Run{ID: id, Flow: "a-flow-with-a-long-name", Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}))
+		c.check(eng.Store.StartStep(t.Context(), id, 1, "build", "shell", 1, time.Now()))
+	}
+	c.m.tab = tabLive
+	c.refresh()
+	c.m.selectRow(0)
+	list := ""
+	for _, line := range strings.Split(c.text(), "\n") {
+		list += string([]rune(line)[:min(60, len([]rune(line)))]) + "\n" // not the pane
+	}
+	contains(t, list, "050000-aaaaaa  #1 b", "050000-bbbbbb  #1 b")
 }
 
 // In a timeline, the winner and refused calls come before what only describes

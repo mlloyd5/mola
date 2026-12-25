@@ -481,7 +481,7 @@ func (s *snapshot) work() {
 			head, detail = "could not read tickets", eng.Store.Secrets.Redact(w.err.Error())
 		case len(w.rows) == 0:
 			detail = `mola ticket new "TITLE" files one, and a plan makes several (3 Plans) · ` + p.dir
-			if names := w.unapplied(); len(names) > 0 {
+			if names := w.unapplied(false); len(names) > 0 {
 				detail = "3 Plans makes tickets of " + some(names) + `, and mola ticket new "TITLE" files one · ` + p.dir
 			}
 		}
@@ -498,11 +498,12 @@ func (s *snapshot) work() {
 	}
 }
 
-// unapplied are the plans that have no tickets yet.
-func (w siteWork) unapplied() []string {
+// unapplied are the plans that have no tickets yet: those that could get them
+// now, or those whose file has errors.
+func (w siteWork) unapplied(invalid bool) []string {
 	var out []string
 	for _, pd := range w.plans {
-		if pd.err == nil && pd.tickets.Epic == nil {
+		if pd.err == nil && pd.invalid == invalid && pd.tickets.Epic == nil {
 			out = append(out, pd.name)
 		}
 	}

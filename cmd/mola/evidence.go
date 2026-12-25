@@ -73,6 +73,18 @@ func readSigns(did map[int]work) signs {
 	if denied > 0 {
 		s.words = append(s.words, count(denied, "tool call")+" refused")
 	}
+	// How many there are doesn't change later, unlike what became of them.
+	found := 0
+	for _, w := range did {
+		for _, f := range w.findings {
+			if f.Status != store.FindingInvalid {
+				found++
+			}
+		}
+	}
+	if found > 0 {
+		s.words = append(s.words, count(found, "finding"))
+	}
 	return s
 }
 
@@ -150,8 +162,9 @@ func evidence(ctx context.Context, st *store.Store, id string) ([]string, error)
 	for _, l := range readSigns(bySeq).lines {
 		out = append(out, "! "+st.Secrets.Redact(l))
 	}
+	out = append(out, reviewLines(bySeq)...)
 	const most = 12
-	if said, text := lastSaid(steps); text != "" {
+	if said, text := lastSaid(steps, bySeq); text != "" {
 		lines := strings.Split(displayText(text), "\n")
 		out = append(out, "", "Last output, of "+said)
 		out = append(out, lines[:min(most, len(lines))]...)
@@ -164,11 +177,28 @@ func evidence(ctx context.Context, st *store.Store, id string) ([]string, error)
 	return append(append(out, "", "Steps"), strings.Split(strings.Trim(b.String(), "\n"), "\n")...), nil
 }
 
-// lastSaid is the last output of an agent, or of any step if none ran.
-func lastSaid(steps []store.StepRecord) (step, text string) {
+// reviewLines lists what a run's reviewers reported, and how to settle it.
+func reviewLines(did map[int]work) []string {
+	var out []string
+	for _, seq := range slices.Sorted(maps.Keys(did)) {
+		did[seq].showReviews(func(what, _ string) { out = append(out, what) })
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	out = append([]string{"", "Reviews"}, out...)
+	if slices.ContainsFunc(out, func(l string) bool { return strings.HasPrefix(l, "finding ") }) {
+		out = append(out, "mola finding show, confirm or dismiss, with a number, settles one")
+	}
+	return out
+}
+
+// lastSaid is the last output of an agent, or of any step if none ran. A
+// review's is JSON with what reviewLines lists.
+func lastSaid(steps []store.StepRecord, did map[int]work) (step, text string) {
 	for i := len(steps) - 1; i >= 0; i-- {
 		out := strings.TrimSpace(steps[i].Output)
-		if out == "" {
+		if out == "" || len(did[steps[i].Seq].reports) > 0 {
 			continue
 		}
 		if k := steps[i].Kind; k == config.KindPrompt || k == config.KindParallel {

@@ -181,6 +181,7 @@ func (s *snapshot) live(ctx context.Context, e *engine.Engine, a store.Activity)
 		return err
 	}
 	row := s.add(a.RunID, fmt.Sprintf("%-16s %-9s %-16s %s", a.Flow, a.State, step, a.RunID), liveDetail(a, s.at))
+	row.narrow = fmt.Sprintf("%-8s %s  %s  %s", a.State, a.RunID, step, a.Flow)
 	row.run, row.word, row.more, row.fresh = a.RunID, a.State, runEvidence(e, a.RunID), s.at.Format(time.TimeOnly)
 	row.tail = spent(s.at.Sub(a.StartedAt).Round(time.Second), a.CostUSD, !slices.ContainsFunc(calls, func(i store.Invocation) bool { return !i.Known }))
 	row.offerStop(db, s.projectName(e), a)
