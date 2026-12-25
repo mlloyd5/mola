@@ -113,6 +113,11 @@ func TestUnsettledTries(t *testing.T) {
 		a.Unsettled = unsettled
 		return a
 	}
+	waiting := func(name string, pulls, won int) ArmStats {
+		a := arm(name, pulls, 0, won)
+		a.Waiting = won
+		return a
+	}
 	for _, c := range []struct {
 		strategy string
 		arms     []ArmStats
@@ -126,6 +131,9 @@ func TestUnsettledTries(t *testing.T) {
 		{Epsilon, []ArmStats{arm("a", 0, 0, 3), arm("b", 2, -1, 0)}, "b"},
 		{Epsilon, []ArmStats{arm("a", 0, 0, 2), arm("b", 0, 0, 1)}, "b"},
 		{Epsilon, []ArmStats{arm("a", 3, 3, 2), arm("b", 2, 0, 0)}, "a"},
+		{Epsilon, []ArmStats{arm("a", 2, 0, 0), waiting("b", 0, 2)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 2, 0, 0), waiting("b", 1, 2)}, "b"},
+		{Epsilon, []ArmStats{waiting("a", 0, 2), arm("b", 2, 1, 0)}, "b"},
 	} {
 		if got := Choose(c.strategy, c.arms, Options{MinPulls: 1}, rand.New(rand.NewSource(1))); got != c.want {
 			t.Errorf("%s %+v: got %s, want %s", c.strategy, c.arms, got, c.want)

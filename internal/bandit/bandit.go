@@ -3,6 +3,7 @@
 package bandit
 
 import (
+	"cmp"
 	"math"
 	"math/rand"
 	"slices"
@@ -29,6 +30,7 @@ type ArmStats struct {
 	Failures  float64 // Pulls - Successes
 	Pending   int     // in-flight pulls not yet settled (round robin / min_pulls only)
 	Unsettled int     // pulls that ended without a reward; they count as tries only
+	Waiting   int     // those of them that won, and get a reward once promoted
 }
 
 // NewArmStats fills Successes and Failures from pulls and rewardSum.
@@ -89,12 +91,14 @@ func Choose(strategy string, arms []ArmStats, opts Options, rng *rand.Rand) stri
 		if rng.Float64() < opts.Epsilon {
 			return arms[rng.Intn(len(arms))].Arm
 		}
-		// Leave out arms that were tried and have no mean yet.
-		known := slices.DeleteFunc(slices.Clone(arms), func(a ArmStats) bool { return a.Pulls == 0 && a.Unsettled > 0 })
+		// Leave out arms that were tried and have no mean yet, but not winners.
+		known := slices.DeleteFunc(slices.Clone(arms), func(a ArmStats) bool { return a.Pulls == 0 && a.Unsettled > 0 && a.Waiting == 0 })
 		if len(known) == 0 {
 			return leastTried(arms)
 		}
-		return argmax(known, ArmStats.Mean)
+		return slices.MaxFunc(known, func(a, b ArmStats) int {
+			return cmp.Or(cmp.Compare(a.Mean(), b.Mean()), cmp.Compare(a.Waiting, b.Waiting))
+		}).Arm
 	default: // Thompson
 		return argmax(arms, func(a ArmStats) float64 {
 			return Beta(rng, 1+a.Successes, 1+a.Failures)

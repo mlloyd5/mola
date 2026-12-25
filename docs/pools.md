@@ -73,7 +73,7 @@ Model, limits, `access`, `env`, `timeout` and everything else belong to the memb
 |---|---|
 | `thompson` | At random, in proportion to how likely each member is to be the best. It explores less as it gets surer. A good default |
 | `ucb` | The highest mean plus a bonus for members that were tried less often |
-| `epsilon` | The highest mean, except for a share of `epsilon` at random. With `epsilon` left out or 0 it never explores after `min_pulls`, so a member without a result by then isn't tried again while another has one. `mola validate` warns if it is left out |
+| `epsilon` | The highest mean, except for a share of `epsilon` at random. With `epsilon` left out or 0 it never explores after `min_pulls`, so a member without a result by then isn't tried again while another has one. A winner that waits for its promotion stays in, with a mean of 0 until it has a result, and goes before others with the same mean. `mola validate` warns if it is left out |
 | `round_robin` | The member that was tried least often. It learns nothing, and is good for an even comparison |
 
 A pool doesn't retry. If the member it picked fails, the step fails.

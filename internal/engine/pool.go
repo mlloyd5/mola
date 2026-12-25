@@ -195,7 +195,7 @@ func (e *Engine) PoolStatsForClass(ctx context.Context, name, class string) ([]b
 	stats := make([]bandit.ArmStats, len(sums))
 	for i, s := range sums {
 		stats[i] = bandit.NewArmStats(s.Arm, s.Pulls, s.RewardSum, s.Pending)
-		stats[i].Unsettled = s.Unsettled
+		stats[i].Unsettled, stats[i].Waiting = s.Unsettled, s.Waiting
 	}
 	return stats, sums, nil
 }

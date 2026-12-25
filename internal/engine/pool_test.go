@@ -272,3 +272,28 @@ func count(arms []string, arm string) (n int) {
 	}
 	return n
 }
+
+// A winner has no result before its promotion, but it did better than the
+// others.
+func TestEpsilonKeepsAWinnerThatWaits(t *testing.T) {
+	for _, order := range [][]string{{"good", "bad"}, {"bad", "good"}} {
+		e, fl, _ := experimentFixture(t)
+		for name, n := range map[string]string{"good": "5", "bad": "1"} {
+			e.Project.Harnesses[name] = config.HarnessDef{Command: []string{"sh", "-c", "cat >/dev/null; echo " + n + " | tee value"}}
+			e.Project.Agents[name] = config.Agent{Harness: name}
+		}
+		e.Project.Agents["p"] = config.Agent{Pool: order, Strategy: bandit.Epsilon, Reward: config.RewardPromoted}
+		fl.Step("attempt").Parallel.Agent = "p"
+		for i := range 4 {
+			r, _ := runFlow(t, e, fl, map[string]any{"delta": 1})
+			wantSucceeded(t, r)
+			var arms []string
+			for _, p := range pulls(t, e, r.ID) {
+				arms = append(arms, p.Arm)
+			}
+			if i > 0 && count(arms, "good") != 2 {
+				t.Errorf("%v: run %d picked %v", order, i, arms)
+			}
+		}
+	}
+}
