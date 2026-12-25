@@ -8,7 +8,7 @@ import (
 )
 
 // runner is a program that runs a script, or another command. Its options are
-// lists of words. Those that aren't in any stand alone, or Mola can't tell.
+// lists of words. For a long one that is in none, see settings and standsAlone.
 type runner struct {
 	names    string
 	what     int    // what it runs: wordScript, wordCommand, wordCode, or wordData for none
@@ -19,9 +19,10 @@ type runner struct {
 	xargs    bool   // it adds arguments to the command
 	shell    bool   // its code is for a shell
 	words    bool   // an option after one dash is a word, not letters
+	named    bool   // a bare word is a script of package.json: bun run test
 
 	values   string // options that take the next word
-	loads    string // that name a file which decides what runs
+	loads    string // that name code to run first
 	script   string // that name the script
 	code     string // that take code instead of a script
 	commands string // that a command or a module follows
@@ -30,8 +31,8 @@ type runner struct {
 }
 
 const (
-	nodeValues = "-C --conditions --input-type --inspect-port --title --watch-path --test-name-pattern --test-reporter-destination --test-concurrency --cpu-prof-dir --cpu-prof-name --heap-prof-dir --diagnostic-dir"
-	nodeLoads  = "-r --require --import --loader --experimental-loader --env-file --env-file-if-exists --test-reporter"
+	nodeValues = "-C --conditions --input-type --inspect-port --title --watch-path --test-name-pattern --test-reporter-destination --test-concurrency --cpu-prof-dir --cpu-prof-name --heap-prof-dir --diagnostic-dir --disable-warning --allow-fs-read --allow-fs-write --run"
+	nodeLoads  = "-r --require --import --loader --experimental-loader --test-reporter"
 	nodeCode   = "-e --eval -p --print -pe"
 	projectDir = "-C -P -n -p -e --directory --project --cwd --name --prefix --environment --manifest-path --gemfile"
 	npmValues  = "-p --package -w --workspace -F --filter -C --dir --prefix --cwd"
@@ -44,21 +45,21 @@ var runners = []*runner{
 	{names: "eval trap", what: wordCode, shell: true},
 	{names: "python pypy", what: wordScript, values: "-W -X --check-hash-based-pycs", code: "-c", commands: "-m"},
 	{names: "node", what: wordScript, values: nodeValues, loads: nodeLoads, code: nodeCode, checks: "-c --check"},
-	{names: "tsx", what: wordScript, subs: "watch", direct: true, values: nodeValues, loads: nodeLoads + " --tsconfig", code: nodeCode},
-	{names: "ts-node", what: wordScript, values: "-I --ignore -D --ignoreDiagnostics -O --compilerOptions", loads: "-r --require -P --project", code: nodeCode},
+	{names: "tsx", what: wordScript, subs: "watch", direct: true, values: nodeValues, loads: nodeLoads, code: nodeCode},
+	{names: "ts-node", what: wordScript, values: "-I --ignore -D --ignoreDiagnostics -O --compilerOptions -P --project", loads: "-r --require", code: nodeCode},
 	{names: "ruby", what: wordScript, values: "-I -C -E --encoding --external-encoding --internal-encoding", loads: "-r", code: "-e", checks: "-c", attached: "FKTWix"},
 	{names: "perl", what: wordScript, values: "-I", code: "-e -E", checks: "-c", attached: "CDFMVimx"},
-	{names: "php", what: wordScript, values: "-d --define -S --server -t --docroot", loads: "-c --php-ini -z --zend-extension", script: "-f --file -F --process-file", code: "-r --run -B -R -E", checks: "-l --syntax-check"},
+	{names: "php", what: wordScript, values: "-d --define -S --server -t --docroot -c --php-ini", loads: "-z --zend-extension", script: "-f --file -F --process-file", code: "-r --run -B -R -E", checks: "-l --syntax-check"},
 	{names: "lua luajit", what: wordScript, loads: "-l", code: "-e"},
 	{names: "Rscript", what: wordScript, code: "-e"},
 	{names: "java", what: wordScript, words: true, values: "-cp -classpath -class-path -p -module-path -add-modules", loads: "-javaagent", script: "-jar -m -module"},
-	{names: "coverage", what: wordScript, subs: "run", values: "--source --omit --include --context --concurrency --data-file", loads: "--rcfile", commands: "-m"},
-	{names: "go", what: wordScript, subs: "run", words: true, values: "-C -p -tags -ldflags -gcflags -asmflags -gccgoflags -mod -exec -toolexec -pkgdir -buildmode -compiler -covermode -coverpkg -installsuffix", loads: "-modfile -overlay -pgo"},
-	{names: "deno", what: wordScript, subs: "run", direct: true, values: "--ext -L --log-level --cert --location --seed --lock", loads: "-c --config --import-map --preload --require"},
-	{names: "bun", what: wordScript, subs: "run", direct: true, values: "--cwd -F --filter --conditions --port --shell", loads: "-r --preload --require --import -c --config --tsconfig-override --env-file", code: "-e --eval -p --print"},
+	{names: "coverage", what: wordScript, subs: "run", values: "--source --omit --include --context --concurrency --data-file --rcfile", commands: "-m"},
+	{names: "go", what: wordScript, subs: "run", words: true, values: "-C -p -tags -ldflags -gcflags -asmflags -gccgoflags -mod -exec -toolexec -pkgdir -buildmode -compiler -covermode -coverpkg -installsuffix -modfile -overlay -pgo"},
+	{names: "deno", what: wordScript, subs: "run", direct: true, values: "--ext -L --log-level --cert --location --seed --lock -c --import-map", loads: "--preload --require"},
+	{names: "bun", what: wordScript, subs: "run", direct: true, named: true, values: "--cwd -F --filter --conditions --port --shell -c -d --define", loads: "-r --preload --require --import", code: "-e --eval -p --print"},
 
 	{names: "awk gawk mawk", what: wordData, values: "-v -F --assign --field-separator", loads: "-f --file -i --include -E --exec"},
-	{names: "sed gsed", what: wordData, values: "-e --expression -l", loads: "-f --file", attached: "iE"},
+	{names: "sed gsed", what: wordData, values: "-e --expression -l", loads: "-f --file", attached: "i"},
 	{names: "jq", what: wordData, values: "-L --indent", loads: "-f --from-file"},
 	{names: "make gmake", what: wordData, values: "-C --directory -I --include-dir -o --old-file -W --what-if --eval", loads: "-f --file --makefile"},
 	{names: "find", what: wordData, words: true, commands: "-exec -execdir -ok -okdir"},
@@ -81,9 +82,9 @@ var runners = []*runner{
 	{names: "nohup setsid builtin cross-env dotenv", what: wordCommand},
 	{names: "npx bunx pnpx", what: wordCommand, shell: true, values: npmValues, code: "-c --call"},
 	{names: "npm pnpm yarn", what: wordCommand, shell: true, subs: "exec x dlx", values: npmValues, code: "-c --call"},
-	{names: "uvx", what: wordCommand, values: "--from --with --with-editable -p --python --index --index-url --directory --project", loads: "--with-requirements -c --constraints --env-file --config-file"},
+	{names: "uvx", what: wordCommand, values: "--from --with --with-editable -p --python --index --index-url --directory --project -c"},
 	{names: "uv", what: wordCommand, subs: "run tool", files: true, values: "--with --with-editable -p --python --extra --group --no-group --only-group --package --index --index-url --default-index --extra-index-url -i -f --find-links --directory --project --cache-dir --color",
-		loads: "--with-requirements --env-file --config-file", script: "-s --script --gui-script", commands: "-m --module"},
+		script: "-s --script --gui-script", commands: "-m --module"},
 	{names: "poetry pipenv pdm hatch rye pixi conda mamba micromamba", what: wordCommand, subs: "run", files: true, values: projectDir},
 	{names: "bundle", what: wordCommand, subs: "exec", values: projectDir},
 }
@@ -91,8 +92,12 @@ var runners = []*runner{
 var (
 	// binDir holds programs. Elsewhere a script can have the name of one.
 	binDir = regexp.MustCompile(`(^|/)(s?bin|\.bin|shims)/[^/]+$`)
-	// standsAlone is an option that isn't listed and takes no value.
-	standsAlone = regexp.MustCompile(`^--?(no|allow|enable|disable|experimental|trace|expose|harmony|inspect|watch|test|unstable|isolated|locked|frozen|offline|quiet|verbose|preserve|foreground|yes)(-|$)`)
+	// standsAlone is an option that isn't listed and probably takes no value.
+	// The second part is for go and java, whose words have one dash.
+	standsAlone = regexp.MustCompile(`^--?(no|allow|enable|disable|experimental|trace|expose|harmony|inspect|watch|test|unstable|isolated|locked|frozen|offline|quiet|verbose|preserve|foreground|yes)(-|$)` +
+		`|^-(a|n|v|x|race|msan|asan|cover|json|work|trimpath|linkshared|modcacherw|buildvcs|ea|da|server|[XD].*)$`)
+	// settings is an option whose value is a file that the program only reads.
+	settings = regexp.MustCompile(`^--[a-z-]*(config|rcfile|env-file|tsconfig|requirements|constraints|overrides)(-file|-override|-if-exists)?$`)
 )
 
 // runnerFor returns what Mola knows about a program, or nil.
@@ -122,6 +127,9 @@ func (r *runner) option(name string) (next int, ok bool) {
 		if slices.Contains(strings.Fields(o.names), name) {
 			return o.next, true
 		}
+	}
+	if settings.MatchString(name) && !standsAlone.MatchString(name) {
+		return wordValue, true
 	}
 	return 0, false
 }

@@ -459,12 +459,15 @@ func (p *Project) HookWarnings() []string {
 		for _, what := range p.unsureScripts(r.run) {
 			out = append(out, fmt.Sprintf("%s: can't tell %s, so a change to it during a run won't be noticed; see \"If the files change\" in docs/hooks.md", r.where, what))
 		}
-		for _, name := range p.agentScripts(r.run) {
-			if isDir(filepath.Join(p.Dir, name)) {
-				out = append(out, fmt.Sprintf("%s runs %s from the agent's workdir, where the agent can change it; name a script or .go files in \"$MOLA_PROJECT\" instead", r.where, name))
-				continue
+		for _, w := range p.agentScripts(r.run) {
+			verb, advice := "runs", fmt.Sprintf(`start the command with ./%s, or write "$MOLA_PROJECT/%[1]s"`, w.text)
+			if w.place {
+				verb = "may run"
 			}
-			out = append(out, fmt.Sprintf("%s runs %s from the agent's workdir, where the agent can change it; start the command with ./%s, or write \"$MOLA_PROJECT/%s\"", r.where, name, name, name))
+			if isDir(filepath.Join(p.Dir, w.text)) {
+				advice = `name a script or .go files in "$MOLA_PROJECT" instead`
+			}
+			out = append(out, fmt.Sprintf("%s %s %s from the agent's workdir, where the agent can change it; %s", r.where, verb, w.text, advice))
 		}
 	}
 	return out
@@ -472,18 +475,23 @@ func (p *Project) HookWarnings() []string {
 
 // agentScripts finds words of a command that name a script of the project by a
 // path relative to the workdir. It is a guess, good enough for a warning.
-func (p *Project) agentScripts(run string) []string {
-	words := shellWords(run, true)
+func (p *Project) agentScripts(run string) []word {
+	words := p.follow(run)
 	if path, _, _ := hookScript(run); path != "" {
 		words = words[1:] // Mola runs the project's copy
 	}
-	var out []string
+	var out []word
 	for _, w := range words {
-		if !filepath.IsLocal(w.text) || assignment.MatchString(w.text) {
+		if !relative(w.text) {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(p.Dir, w.text)); err == nil && (w.runs && (info.Mode().IsRegular() || info.IsDir()) || executable(info)) {
-			out = append(out, filepath.Clean(w.text))
+		info, err := os.Stat(filepath.Join(p.Dir, w.text))
+		if err != nil || !((w.runs || w.place) && (info.Mode().IsRegular() || info.IsDir()) || executable(info)) {
+			continue
+		}
+		w = word{text: filepath.Clean(w.text), place: w.place}
+		if !slices.Contains(out, w) {
+			out = append(out, w)
 		}
 	}
 	return out

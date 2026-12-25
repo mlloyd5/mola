@@ -37,8 +37,13 @@ var (
 type word struct {
 	text   string
 	runs   bool // as a program with a path, an interpreter's script, or a file that its options load
-	maybe  bool // the command may run it: Mola doesn't know that command
+	maybe  bool // the command may run it: Mola doesn't know that command, or an option
+	place  bool // and it stands where the command or the script would
 	module bool // the name of a module, as after python -m
+	dir    bool // what follows may run there, as after cd or make -C
+
+	loop string // the variable that takes it, as in for x in a b
+	led  bool   // the text is what follow made of it
 }
 
 // What the next word of a command is.
@@ -69,6 +74,10 @@ type command struct {
 	files   bool    // go run a.go b.go
 	unsure  bool    // an unknown option, so what follows is a guess
 	value   bool    // the last word was that option
+	alone   bool    // the last word was one that probably takes no value
+	loop    string  // the variable of a for
+	filled  int     // the word that $( ) is the value of, in out from 1, and
+	from    int     // where that starts
 	xargs   bool    // its command gets more arguments
 	find    *runner // goes on after -exec x ;
 	output  bool    // the next word is where an option like -o writes to
@@ -104,12 +113,13 @@ func shellWords(run string, comments bool) []word {
 		return nil
 	}
 	start := func(w word) {
-		w.runs = strings.Contains(w.text, "/") // without one the shell looks in $PATH
+		// Without a / the shell looks in $PATH. A variable can have one.
+		w.runs = strings.Contains(w.text, "/") || strings.HasPrefix(w.text, "$")
 		if cmd.run != nil && cmd.run.files {
 			w.runs = w.runs || scriptName.MatchString(w.text)
 		}
 		if cmd.unsure && !scriptName.MatchString(w.text) {
-			w.runs, w.maybe = false, true
+			w.runs, w.maybe, w.place = false, true, w.runs
 		}
 		was := cmd
 		cmd = command{name: w.text, last: -1, xargs: was.xargs, find: was.find, unsure: was.unsure, input: was.input}
@@ -131,6 +141,9 @@ func shellWords(run string, comments bool) []word {
 		w := word{text: s}
 		switch kind {
 		case wordModule:
+			if cmd.find != nil { // -exec leaves no doubt
+				cmd.unsure = false
+			}
 			start(w)
 			if cmd.find == nil {
 				out[len(out)-1].module = true
@@ -144,6 +157,8 @@ func shellWords(run string, comments bool) []word {
 			w.runs, cmd.next = !cmd.checks, wordArg
 		case wordLoad:
 			w.runs = true
+		case wordValue:
+			w.maybe, w.dir = true, true
 		}
 		out = append(append(out, w), inner(s, false)...)
 	}
@@ -157,7 +172,8 @@ func shellWords(run string, comments bool) []word {
 		if kind, ok := r.option(name); ok || strings.HasPrefix(name, "--") || r.words {
 			switch {
 			case !ok:
-				cmd.value = !joined && !standsAlone.MatchString(name)
+				cmd.alone = !joined && standsAlone.MatchString(name)
+				cmd.value = !joined && !cmd.alone
 				cmd.unsure = cmd.unsure || cmd.value
 			case kind == wordData:
 				cmd.checks = true
@@ -187,6 +203,7 @@ func shellWords(run string, comments bool) []word {
 					cmd.pending = append(cmd.pending, kind)
 				}
 			case !ok:
+				cmd.alone = true
 			case kind == wordData:
 				cmd.checks = true
 			case rest != "":
@@ -200,15 +217,19 @@ func shellWords(run string, comments bool) []word {
 	// operand handles a word that is no option of cmd.run, and reports whether
 	// it was the command, the script or something before them.
 	operand := func(w word) bool {
-		r, value := cmd.run, cmd.value
-		cmd.value = false
+		r, value, alone := cmd.run, cmd.value, cmd.alone
+		cmd.value, cmd.alone = false, false
 		if r.subs != "" && !cmd.ended && slices.Contains(strings.Fields(r.subs), w.text) {
 			cmd.sub = true
 			out = append(out, w)
 			return true
 		}
-		if r.subs != "" && !cmd.sub && !(r.direct && (cmd.coded || fileLike(w.text))) {
-			cmd.name, cmd.run, cmd.next, cmd.unsure = filepath.Base(cmd.name)+" "+w.text, nil, wordArg, true
+		if r.subs != "" && !cmd.sub && !(r.direct && (cmd.coded || fileLike(w.text))) || r.named && cmd.sub && !cmd.coded && !fileLike(w.text) && !strings.HasPrefix(w.text, "$") && w.text != "-" {
+			name := w.text
+			if cmd.sub {
+				name = "run"
+			}
+			cmd.name, cmd.run, cmd.next, cmd.unsure = filepath.Base(cmd.name)+" "+name, nil, wordArg, true
 			out = append(out, w)
 			return true
 		}
@@ -237,19 +258,21 @@ func shellWords(run string, comments bool) []word {
 			case cmd.coded || cmd.files && !strings.HasSuffix(w.text, ".go"):
 				cmd.next = wordArg
 				return false
-			case value && !fileLike(w.text): // the option's, or else the script
-				out = append(out, w)
-				return true
 			case cmd.checks:
 				cmd.next = wordArg
 				out = append(out, inner(w.text, false)...)
 				return true
 			case w.text == "-":
 				cmd.stdin = true
-			case cmd.unsure && !(value && scriptName.MatchString(w.text)):
-				w.maybe = true
+			case value && !scriptName.MatchString(w.text): // the option's, or else the script
+				w.maybe, w.place = true, true
+				out = append(append(out, w), inner(w.text, false)...)
+				return true
+			case cmd.unsure && !value:
+				w.maybe, w.place = true, true
 			default:
 				w.runs = true
+				cmd.unsure = cmd.unsure || alone && !scriptName.MatchString(w.text)
 			}
 			cmd.next = wordArg
 			if r.words && strings.HasSuffix(w.text, ".go") {
@@ -257,6 +280,12 @@ func shellWords(run string, comments bool) []word {
 			}
 			out = append(append(out, w), inner(w.text, false)...)
 			return true
+		case wordData:
+			if value && !r.words {
+				w.maybe = true
+				out = append(append(out, w), inner(w.text, false)...)
+				return true
+			}
 		}
 		return false
 	}
@@ -303,12 +332,20 @@ func shellWords(run string, comments bool) []word {
 			}
 			return
 		}
+		if cmd.name == "cd" || cmd.name == "pushd" {
+			w.dir = true
+			out = append(append(out, w), inner(w.text, false)...)
+			return
+		}
 		if cmd.next == wordData && !assignment.MatchString(w.text) || runsNoArg.MatchString(cmd.name) {
 			out = append(out, inner(w.text, false)...)
 			return
 		}
 		cmd.output = outputOption.MatchString(w.text)
 		w.maybe = cmd.unsure
+		if w.loop = cmd.loop; cmd.name == "for" && cmd.loop == "" {
+			cmd.loop = w.text
+		}
 		cmd.last = len(out)
 		out = append(append(out, w), inner(w.text, false)...)
 	}
@@ -317,10 +354,13 @@ func shellWords(run string, comments bool) []word {
 		scripted := cmd.run != nil && cmd.run.what == wordScript && (cmd.run.subs == "" || cmd.run.direct)
 		fromInput := scripted && !cmd.checks && !cmd.coded && (cmd.stdin || cmd.next == wordScript && !cmd.files)
 		for _, i := range cmd.input {
-			if fromInput {
-				out[i].runs = true
-			} else {
+			switch {
+			case !fromInput:
 				out[i].text = "" // only read
+			case cmd.unsure:
+				out[i].maybe, out[i].place = true, true
+			default:
+				out[i].runs = true
 			}
 		}
 		if cmd.xargs && fromInput && cmd.input == nil {
@@ -377,11 +417,19 @@ func shellWords(run string, comments bool) []word {
 		case c == '(' && i > 0 && strings.IndexByte("$<>", run[i-1]) >= 0:
 			end()
 			target, input = false, false
+			cmd.filled, cmd.from = 0, i
+			if n := len(out); run[i-1] == '$' && n > 0 && assignment.FindString(out[n-1].text)+"$" == out[n-1].text {
+				cmd.filled = n
+			}
 			outer = append(outer, cmd)
 			cmd = command{last: -1}
 		case c == ')' && len(outer) > 0:
 			endCommand()
 			cmd, outer = outer[len(outer)-1], outer[:len(outer)-1]
+			if cmd.filled > 0 {
+				out[cmd.filled-1].text += run[cmd.from : i+1]
+				cmd.filled = 0
+			}
 		case strings.IndexByte(";|&()\n`", c) >= 0:
 			endCommand()
 			if c == '(' && len(outer) > 0 { // $((1<<2)), or a subshell in $( )
@@ -468,6 +516,100 @@ func executable(info os.FileInfo) bool {
 	return info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
 
+// variable is one in a word: $x, ${x} or ${x%/}.
+var variable = regexp.MustCompile(`\$(\w+)|\$\{(\w+)[^}]*\}`)
+
+// fill replaces variables by their values, one result for each value.
+func fill(text string, vars map[string][]string) []string {
+	var out []string
+	for i, more := 0, true; more && i < 16; i++ {
+		more = false
+		s := variable.ReplaceAllStringFunc(text, func(v string) string {
+			m := variable.FindStringSubmatch(v)
+			values := vars[m[1]+m[2]]
+			if len(values) == 0 {
+				return v
+			}
+			more = more || i+1 < len(values)
+			return values[min(i, len(values)-1)]
+		})
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// relative reports whether a word can be a path from the current directory.
+func relative(text string) bool {
+	return filepath.IsLocal(text) && !strings.HasPrefix(text, "$") && !strings.HasPrefix(text, "~") && !assignment.MatchString(text)
+}
+
+// follow returns the words of a command with the paths that they lead to by way
+// of a variable that the command sets, or a cd. It is good enough for a warning
+// but not to compare files: which value or directory counts is a guess.
+func (p *Project) follow(run string) []word {
+	var out []word
+	vars := map[string][]string{}
+	dirs := []string{"."} // where relative paths can start, the likeliest last
+	// find looks for a path in those.
+	find := func(text string, there func(path string) bool) (string, bool) {
+		for _, dir := range slices.Backward(dirs) {
+			path := filepath.Clean(dir + "/" + text)
+			if _, known := p.expand(dir); !known || there(p.locate(path)) {
+				return path, true
+			}
+		}
+		return text, false
+	}
+	for _, w := range shellWords(run, true) {
+		for _, text := range fill(w.text, vars) {
+			w := w
+			w.led, w.text = text != w.text, text
+			switch {
+			case w.module:
+				_, w.module = find(strings.ReplaceAll(text, ".", "/"), func(path string) bool { return isDir(path) || isFile(path+".py") })
+			case relative(text):
+				path, ok := find(text, func(path string) bool { return isDir(path) || isFile(path) })
+				if _, known := p.expand(path); ok && (known || w.runs || w.place) && !relative(path) {
+					w.led, w.text = true, path
+				} else if ok && known {
+					w.text = path
+				}
+			}
+			name, value, set := strings.Cut(text, "=")
+			if set = set && assignment.MatchString(text); w.loop != "" {
+				name, value, set = w.loop, text, true
+			}
+			if set && !p.namesScript(value) { // that has a warning of its own
+				vars[name] = append(vars[name], value)
+			}
+			if _, known := p.expand(w.text); w.dir && (isDir(p.locate(w.text)) || !known && inProject.MatchString(w.text)) {
+				dirs = append(dirs, w.text)
+			}
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// inProject is a path in the project that needn't be known.
+var inProject = regexp.MustCompile(`^(\$\{?MOLA_PROJECT\b|\$\(.*MOLA_PROJECT\b)`)
+
+// script reports whether a word names a script of the project.
+func (p *Project) script(text string) bool {
+	if _, ok := p.expand(text); !ok {
+		return strings.Contains(text, "MOLA_PROJECT") && scriptName.MatchString(text)
+	}
+	path := p.projectFile(text)
+	return path != "" && isScript(filepath.Join(p.Dir, path))
+}
+
+// namesScript also finds one among other words, as in the value of a variable.
+func (p *Project) namesScript(text string) bool {
+	return slices.ContainsFunc(append(strings.Fields(text), text), p.script)
+}
+
 // unsureScripts says what a command runs, or may run, from the project while
 // scriptsIn can't tell which file it is.
 func (p *Project) unsureScripts(run string) []string {
@@ -477,38 +619,34 @@ func (p *Project) unsureScripts(run string) []string {
 			out = append(out, s)
 		}
 	}
-	const (
-		which = "which script %s is"
-		maybe = "whether %s is a script that this runs"
-	)
 	project := strings.Contains(run, "MOLA_PROJECT")
-	// script reports whether a word names a script that isn't compared.
-	script := func(text string) bool {
-		if _, ok := p.expand(text); !ok {
-			return strings.Contains(text, "MOLA_PROJECT") && scriptName.MatchString(text)
-		}
-		path := p.projectFile(text)
-		return path != "" && isScript(filepath.Join(p.Dir, path))
-	}
-	for _, w := range shellWords(run, true) {
+	for _, w := range p.follow(run) {
 		_, known := p.expand(w.text)
+		path := p.projectFile(w.text)
+		file := filepath.Join(p.Dir, path)
 		name, value, _ := strings.Cut(w.text, "=")
 		switch {
 		case w.module:
-			path := filepath.Join(p.Dir, strings.ReplaceAll(w.text, ".", "/"))
-			if isDir(path) || isFile(path+".py") {
-				add("which files the module %s is made of", w.text)
-			}
+			add("which files the module %s is made of", w.text)
 		case w.runs && project && w.text == "{}":
 			add("%s", "which scripts this runs")
-		case w.runs && !known && strings.Contains(w.text, "MOLA_PROJECT"):
-			add(which, w.text)
-		case w.runs && known && p.projectFile(w.text) != "" && isDir(filepath.Join(p.Dir, p.projectFile(w.text))):
+		case (w.runs || w.place) && !known && (inProject.MatchString(w.text) || !w.led && strings.Contains(w.text, "MOLA_PROJECT")):
+			add("which script %s is", w.text)
+		case (w.runs || w.place) && path != "" && isDir(file):
 			add("which files in %s this runs", w.text)
-		case w.maybe && !p.compared(w.text) && script(w.text):
-			add(maybe, w.text)
-		case assignment.MatchString(w.text) && slices.ContainsFunc(append(strings.Fields(value), value), script):
-			add("whether this runs the script in $%s", name)
+		case !w.led && p.compared(w.text):
+		case w.led && path != "" && (w.runs || p.compared(w.text)),
+			w.place && path != "" && isFile(file), w.maybe && p.script(w.text):
+			add("whether %s is a script that this runs", w.text)
+		case assignment.MatchString(w.text):
+			if p.namesScript(value) {
+				add("whether this runs the script in $%s", name)
+			}
+			for _, dir := range filepath.SplitList(value) {
+				if name == "PATH" && p.projectFile(dir) != "" && isDir(p.locate(dir)) {
+					add("which programs this runs from %s", dir)
+				}
+			}
 		}
 	}
 	return out
@@ -571,7 +709,7 @@ func (p *Project) expand(word string) (path string, ok bool) {
 }
 
 // projectFile returns what an absolute path in a command names in the project
-// directory, relative to it, or "" if that isn't one file. It needn't exist.
+// directory, relative to it, or "" if that isn't one path in it. It needn't exist.
 func (p *Project) projectFile(word string) string {
 	path, ok := p.expand(word)
 	project, err := os.Stat(p.Dir)
@@ -579,12 +717,25 @@ func (p *Project) projectFile(word string) string {
 		return ""
 	}
 	// Compared as files, since a link can give the project another name.
-	for dir := path; dir != filepath.Dir(dir); {
-		dir = filepath.Dir(dir)
+	for dir := path; ; dir = filepath.Dir(dir) {
 		if info, err := os.Stat(dir); err == nil && os.SameFile(project, info) {
 			rel, _ := filepath.Rel(dir, path)
 			return rel
 		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
+// locate returns where to look for a path of a command in the project
+// directory, also for one from the workdir, or "".
+func (p *Project) locate(text string) string {
+	if path := p.projectFile(text); path != "" {
+		return filepath.Join(p.Dir, path)
+	}
+	if relative(text) {
+		return filepath.Join(p.Dir, text)
 	}
 	return ""
 }

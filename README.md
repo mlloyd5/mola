@@ -662,7 +662,7 @@ steps:
 
 A `before` hook that fails stops the call. An `after` hook accepts the result with exit 0 and refuses it with exit 1. With `retries`, the agent then runs again and is told why. **Any other exit code means that the hook itself is broken**, and the step fails at once. That is what `|| exit 1` is for with tools such as `make` and `tsc`, which exit with 2 when they find something.
 
-Hooks run in the agent's workdir or worktree, but their scripts come from the project directory, so an agent in a worktree can't replace them. If one changes in the project directory during a run, the run stops; `mola validate` warns about scripts that Mola can't compare. `mola validate -v` lists the hooks around every call, and `mola show` prints how they ended. See [Hooks and checks](docs/hooks.md), and try `mola -C examples/starter run hook-demo` offline.
+Hooks run in the agent's workdir or worktree, but their scripts come from the project directory, so an agent in a worktree can't replace them. If one that Mola can identify changes in the project directory during a run, the run stops. `mola validate` warns if a hook names something else in the project that it may run. `mola validate -v` lists the hooks around every call, and `mola show` prints how they ended. See [Hooks and checks](docs/hooks.md), and try `mola -C examples/starter run hook-demo` offline.
 
 ## Limits
 
