@@ -39,33 +39,62 @@ func (o operator) work(ctx context.Context) (map[string]routeRow, error) {
 			return nil, err
 		}
 		addRuns(ctx, st, rows)
-		for i, r := range rows {
-			if r.run == nil {
-				continue
-			}
-			if rows[i].giveUp, err = giveUp(ctx, st, r.run); err != nil {
-				return nil, err
-			}
+		if err := addLost(ctx, st, rows); err != nil {
+			return nil, err
 		}
 	}
+	return byTicket(rows), nil
+}
+
+func byTicket(rows []routeRow) map[string]routeRow {
 	out := map[string]routeRow{}
 	for _, r := range rows {
 		out[r.Ticket] = r
 	}
-	return out, nil
+	return out
 }
 
-// giveUp is the command that ends run if its worker is gone, or "". Until then
-// the run counts as working, and nothing else would ever end it.
-func giveUp(ctx context.Context, st *store.Store, run *store.Run) (string, error) {
+// addLost notes the runs that were cut short, and what the operator has to
+// resolve to be done with them.
+func addLost(ctx context.Context, st *store.Store, rows []routeRow) error {
+	if !slices.ContainsFunc(rows, func(r routeRow) bool { return r.run != nil }) {
+		return nil
+	}
+	left := map[string]int64{} // by run
+	items, err := st.Inbox(ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range items {
+		if d.State == "review" && d.RunID != "" {
+			left[d.RunID] = d.ID
+		}
+	}
+	for i, r := range rows {
+		if r.run == nil {
+			continue
+		}
+		delivery, end, err := giveUp(ctx, st, r.run)
+		if err != nil {
+			return err
+		}
+		rows[i].giveUp, rows[i].lost = end, max(delivery, left[r.run.ID])
+	}
+	return nil
+}
+
+// giveUp is the command that ends run if its worker is gone, or "", and the
+// delivery it resolves, if any. Until then the run counts as working, and
+// nothing else would ever end it.
+func giveUp(ctx context.Context, st *store.Store, run *store.Run) (delivery int64, command string, err error) {
 	delivery, gone, err := st.Interrupted(ctx, run.ID)
 	switch {
 	case err != nil || !gone:
-		return "", err
+		return 0, "", err
 	case delivery == 0:
-		return "mola reconcile " + run.ID, nil
+		return 0, "mola reconcile " + run.ID, nil
 	}
-	return fmt.Sprintf("mola inbox ack %d", delivery), nil
+	return delivery, fmt.Sprintf("mola inbox ack %d", delivery), nil
 }
 
 // blockers lists the open tickets that t waits for, by the names in keys if
@@ -202,16 +231,22 @@ func (o operator) takeBack(r routeRow) string {
 	return again
 }
 
-// kickoff approves the tickets in now that need it and starts one background
+// refusal is a ticket that could not be approved.
+type refusal struct {
+	ticket string
+	err    error
+}
+
+// begin approves the tickets in now that need it and starts one background
 // worker for each of their flows, which runs only them. It approves those in
-// later too and starts nothing for them. It asks nothing.
-func (o operator) kickoff(ctx context.Context, now, later []routeRow) error {
+// later too and starts nothing for them. It asks nothing, and doesn't wait for
+// the workers.
+func (o operator) begin(ctx context.Context, now, later []routeRow) (jobs []*job, refused []refusal, err error) {
 	src, err := ticketdb.SourceFor(o.p)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer src.Close()
-	var failed []error
 	approve := func(r routeRow) bool {
 		if !r.approvable(o.p.Tickets.ApproveLabel) {
 			return true
@@ -219,7 +254,7 @@ func (o operator) kickoff(ctx context.Context, now, later []routeRow) error {
 		// The guard is the revision and the flow that were shown.
 		err := ticket.Approve(ctx, src, o.p, councilVerdicts(o.p), r.t, r.Decision)
 		if err != nil {
-			failed = append(failed, fmt.Errorf("%s was not approved: %w", r.Ticket, err))
+			refused = append(refused, refusal{r.Ticket, fmt.Errorf("%s was not approved: %w", r.Ticket, err)})
 		}
 		return err == nil
 	}
@@ -238,10 +273,26 @@ func (o operator) kickoff(ctx context.Context, now, later []routeRow) error {
 	for _, r := range later {
 		approve(r)
 	}
-	var jobs []*job
 	for _, flow := range flows {
-		w, err := launch(o.p, append([]string{"poll", flow}, args[flow]...)...)
-		jobs = append(jobs, &job{item: item{action: action{to: "a worker for " + flow}}, worker: w, err: err})
+		to := "a worker for " + flow
+		if o.site != "" {
+			to += " in " + o.site
+		}
+		w, err := launch(o.p, o.from(), append([]string{"poll", flow}, args[flow]...)...)
+		jobs = append(jobs, &job{item: item{action: action{to: to, worker: flow}}, worker: w, err: err})
+	}
+	return jobs, refused, nil
+}
+
+// kickoff is begin on the command line: it says how each worker began.
+func (o operator) kickoff(ctx context.Context, now, later []routeRow) error {
+	jobs, refused, err := o.begin(ctx, now, later)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, r := range refused {
+		failed = append(failed, r.err)
 	}
 	await(jobs)
 	for _, j := range jobs {
@@ -292,25 +343,33 @@ func flowsOf(rows []routeRow) (flows []string) {
 
 // startQuestion says what a yes does.
 func (o operator) startQuestion(now, later []routeRow) string {
-	n := 0
-	for _, r := range slices.Concat(now, later) {
+	return startQuestion(o.unapproved(slices.Concat(now, later)), len(now), len(later))
+}
+
+// unapproved counts the rows that a start would approve.
+func (o operator) unapproved(rows []routeRow) (n int) {
+	for _, r := range rows {
 		if r.approvable(o.p.Tickets.ApproveLabel) {
 			n++
 		}
 	}
+	return n
+}
+
+func startQuestion(approve, now, later int) string {
 	var parts []string
-	if n > 0 {
-		parts = append(parts, "approve "+countTickets(n))
+	if approve > 0 {
+		parts = append(parts, "approve "+countTickets(approve))
 	}
-	if len(now) > 0 {
-		parts = append(parts, "start "+countTickets(len(now))+" now")
+	if now > 0 {
+		parts = append(parts, "start "+countTickets(now)+" now")
 	}
-	if len(later) > 0 {
+	if later > 0 {
 		it := "it"
-		if len(later) > 1 {
+		if later > 1 {
 			it = "them"
 		}
-		parts = append(parts, fmt.Sprintf("let mola serve start %s once nothing blocks %s", countTickets(len(later)), it))
+		parts = append(parts, fmt.Sprintf("let mola serve start %s once nothing blocks %s", countTickets(later), it))
 	}
 	last := len(parts) - 1
 	if last < 2 {
@@ -359,7 +418,7 @@ func (c *ticketCmd) start(ctx context.Context, args []string) error {
 	if !r.startable() {
 		return fmt.Errorf("%s can't start: %s", id, o.held(r, blocked))
 	}
-	o.printf("%s  %s  → %s\n", id, displayName(truncate(r.Title, 80)), r.Decision.Flow)
+	o.introduce(r)
 	if t.CreatedBy != ticketdb.Operator.String() {
 		o.printf("filed by %s; read it with mola ticket show %s\n", displayName(t.CreatedBy), id)
 	}
@@ -367,14 +426,25 @@ func (c *ticketCmd) start(ctx context.Context, args []string) error {
 	return o.launchShown(ctx, one, nil, *dry, *yes || !r.approvable(c.p.Tickets.ApproveLabel))
 }
 
-// launchShown shows what would run, asks, and starts now. The answer covers
-// later too, so its flows are shown as well.
-func (o operator) launchShown(ctx context.Context, now, later []routeRow, dry, yes bool) error {
+// introduce prints which ticket would start, and the flow its route picks.
+func (o operator) introduce(r routeRow) {
+	o.printf("%s  %s  → %s\n", r.Ticket, displayName(truncate(r.Title, 80)), r.Decision.Flow)
+}
+
+// show prints what would run: each flow with its limits, steps, agents and
+// hooks, and which of them are at work.
+func (o operator) show(ctx context.Context, now, later []routeRow) error {
 	for _, flow := range flowsOf(slices.Concat(now, later)) {
 		o.printf("\n%s\n", strings.Join(preview(o.p, flow), "\n"))
 	}
 	o.printf("\n")
-	if err := o.busy(ctx, now); err != nil {
+	return o.busy(ctx, now)
+}
+
+// launchShown shows what would run, asks, and starts now. The answer covers
+// later too, so its flows are shown as well.
+func (o operator) launchShown(ctx context.Context, now, later []routeRow, dry, yes bool) error {
+	if err := o.show(ctx, now, later); err != nil {
 		return err
 	}
 	if dry {

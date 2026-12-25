@@ -20,6 +20,7 @@ type operator struct {
 	out    io.Writer
 	errOut io.Writer // questions, so they show when stdout is redirected
 	tty    bool      // in is a terminal someone can answer on
+	site   string    // the project's name on the dashboard, "" on the command line
 }
 
 func newOperator(p *config.Project, in io.Reader, out, errOut io.Writer) operator {
@@ -33,6 +34,14 @@ func operatorOnly(command string) error {
 		return nil
 	}
 	return fmt.Errorf("mola %s is for the operator, not a run; say what should happen in a note on your ticket (mola ticket note)", command)
+}
+
+// from is where the operator's decision was made, for the logs of workers.
+func (o operator) from() string {
+	if o.site != "" {
+		return onDashboard
+	}
+	return "the command line"
 }
 
 func (o operator) printf(format string, args ...any) { fmt.Fprintf(o.out, format, args...) }

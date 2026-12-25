@@ -379,7 +379,7 @@ func run(args []string) (result error) {
 		if len(cargs) != 1 {
 			return fmt.Errorf("usage: mola show <run-id>")
 		}
-		return cmdShow(ctx, st, cargs[0])
+		return cmdShow(ctx, st, cargs[0], os.Stdout)
 	case "experiments":
 		var data any
 		switch {
@@ -573,61 +573,68 @@ func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {
 	return nil
 }
 
-func cmdShow(ctx context.Context, st *store.Store, id string) error {
+func cmdShow(ctx context.Context, st *store.Store, id string, w io.Writer) error {
 	r, steps, err := st.GetRun(ctx, id)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("run      %s\nflow     %s\nstatus   %s\nsteps    %d\ncost     $%.4f\nevent    %s\nstarted  %s\n",
+	fmt.Fprintf(w, "run      %s\nflow     %s\nstatus   %s\nsteps    %d\ncost     $%.4f\nevent    %s\nstarted  %s\n",
 		r.ID, displayName(r.Flow), r.Status, r.Steps, r.CostUSD, displayName(r.EventID), r.StartedAt.Local().Format(time.DateTime))
 	if r.Profile.TaskClass != "" || r.Profile.Holdout {
-		fmt.Printf("class    %s (holdout=%t)\n", displayName(r.Profile.TaskClass), r.Profile.Holdout)
+		fmt.Fprintf(w, "class    %s (holdout=%t)\n", displayName(r.Profile.TaskClass), r.Profile.Holdout)
 	}
 	if r.FinishedAt != nil {
-		fmt.Printf("took     %s\n", r.FinishedAt.Sub(r.StartedAt).Round(time.Millisecond))
+		fmt.Fprintf(w, "took     %s\n", r.FinishedAt.Sub(r.StartedAt).Round(time.Millisecond))
 	}
 	if r.Error != "" {
-		fmt.Printf("error    %s\n", displayText(st.Secrets.Redact(r.Error)))
+		fmt.Fprintf(w, "error    %s\n", displayText(st.Secrets.Redact(r.Error)))
 	}
 	bySeq, err := readWork(ctx, st, r.ID)
 	if err != nil {
 		return err
 	}
+	showSteps(st, steps, bySeq, w)
+	return nil
+}
+
+func showSteps(st *store.Store, steps []store.StepRecord, bySeq map[int]work, w io.Writer) {
 	for _, s := range steps {
-		extra := ""
-		if s.Score != nil {
-			extra = fmt.Sprintf(" score=%g", *s.Score)
-		}
-		if s.CostUSD > 0 {
-			extra += fmt.Sprintf(" cost=$%.4f", s.CostUSD)
-		}
-		next := s.Next
-		if next == "" {
-			next = "done"
-		}
-		fmt.Printf("\n── %d. %s (%s) %s → %s%s  [%s]\n", s.Seq, displayName(s.Step), s.Kind, s.Status, displayName(next), extra,
-			s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond))
-		if s.Error != "" {
-			fmt.Printf("error: %s\n", displayText(st.Secrets.Redact(s.Error)))
-		}
-		bySeq[s.Seq].show(s.Error, os.Stdout)
-		reviewed := len(bySeq[s.Seq].reports) > 0
+		showStep(st, s, bySeq[s.Seq], w)
 		delete(bySeq, s.Seq)
-		if s.Judgment != "" {
-			fmt.Println("judge: " + displayName(truncate(s.Judgment, 2000)))
-		}
-		// The output of a review is JSON with what was just printed.
-		if out := strings.TrimSpace(s.Output); out != "" && !reviewed {
-			fmt.Println(indent(displayText(truncate(out, 4000))))
-		}
 	}
 	// A step is saved when it ends. Calls and hooks without one are still
 	// running, or their worker was lost.
 	for _, seq := range slices.Sorted(maps.Keys(bySeq)) {
-		fmt.Printf("\n── %d. %s unfinished\n", seq, displayName(bySeq[seq].step))
-		bySeq[seq].show("", os.Stdout)
+		fmt.Fprintf(w, "\n── %d. %s unfinished\n", seq, displayName(bySeq[seq].step))
+		bySeq[seq].show("", w)
 	}
-	return nil
+}
+
+func showStep(st *store.Store, s store.StepRecord, did work, w io.Writer) {
+	extra := ""
+	if s.Score != nil {
+		extra = fmt.Sprintf(" score=%g", *s.Score)
+	}
+	if s.CostUSD > 0 {
+		extra += fmt.Sprintf(" cost=$%.4f", s.CostUSD)
+	}
+	next := s.Next
+	if next == "" {
+		next = "done"
+	}
+	fmt.Fprintf(w, "\n── %d. %s (%s) %s → %s%s  [%s]\n", s.Seq, displayName(s.Step), s.Kind, s.Status, displayName(next), extra,
+		s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond))
+	if s.Error != "" {
+		fmt.Fprintf(w, "error: %s\n", displayText(st.Secrets.Redact(s.Error)))
+	}
+	did.show(s.Error, w)
+	if s.Judgment != "" {
+		fmt.Fprintln(w, "judge: "+displayName(truncate(s.Judgment, 2000)))
+	}
+	// The output of a review is JSON with what was just printed.
+	if out := strings.TrimSpace(s.Output); out != "" && len(did.reports) == 0 {
+		fmt.Fprintln(w, indent(displayText(truncate(out, 4000))))
+	}
 }
 
 func cmdArms(ctx context.Context, eng *engine.Engine, args []string) error {

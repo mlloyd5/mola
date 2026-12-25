@@ -36,9 +36,13 @@ type worker struct {
 	done    chan error // gets its exit once
 }
 
-const logHeader = "Started from the dashboard: "
+// logHeader starts the first line of a worker's log, which goes on with where
+// it was started from: the dashboard or the command line.
+const logHeader = "Started from "
 
-func startDetached(p *config.Project, args ...string) (*worker, error) {
+const onDashboard = "the dashboard"
+
+func startDetached(p *config.Project, from string, args ...string) (*worker, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -61,7 +65,7 @@ func startDetached(p *config.Project, args ...string) (*worker, error) {
 		return nil, err
 	}
 	w := &worker{project: p, pid: cmd.Process.Pid, log: path, done: make(chan error, 1)}
-	fmt.Fprintf(f, "%smola %s, pid %d\n", logHeader, what, w.pid)
+	fmt.Fprintf(f, "%s%s: mola %s, pid %d\n", logHeader, from, what, w.pid)
 	go func() { w.done <- cmd.Wait() }() // also reaps it
 	return w, nil
 }
@@ -291,7 +295,7 @@ func pollNow(e *engine.Engine, project, flow string) action {
 	}
 	return action{key: "n", verb: verb, worker: p.Dir + "\x00" + flow, does: does, also: also, to: to,
 		ask:   fmt.Sprintf("Start a worker for %s in %s now? %s", flow, project, runs),
-		start: func(string) (*worker, error) { return launch(p, "poll", flow) }}
+		start: func(string) (*worker, error) { return launch(p, onDashboard, "poll", flow) }}
 }
 
 // runNow asks for a manual flow's inputs, then runs it in the background.
@@ -321,7 +325,7 @@ func runNow(e *engine.Engine, project, flow string) action {
 			for _, s := range sets {
 				args = append(args, "-set", s)
 			}
-			return launch(p, args...)
+			return launch(p, onDashboard, args...)
 		}}
 }
 
@@ -376,7 +380,7 @@ func triageNow(e *engine.Engine, project, flow string) action {
 	return action{key: "n", verb: "triage now", worker: p.Dir + "\x00" + flow, to: to,
 		does:  to + ", which judges every ticket waiting for the council",
 		ask:   "Run the council in " + project + " now? It judges every ticket waiting for it, one at a time, also those Mola stopped trying, and keeps going if you quit.",
-		start: func(string) (*worker, error) { return launch(p, "triage") }}
+		start: func(string) (*worker, error) { return launch(p, onDashboard, "triage") }}
 }
 
 // flowAction is what n does on a flow's row: poll it, run it by hand, or

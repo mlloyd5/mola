@@ -253,11 +253,12 @@ func finished(r routeRow) bool { return r.run != nil && r.run.FinishedAt != nil 
 
 // States on the Work screen, in display order.
 const (
-	workReview     = "review"  // a run finished; judge its result
-	workFailed     = "failed"  // a run failed and the ticket is still held
-	workRunning    = "running" // a run is in progress
-	workQueued     = "queued"  // in the flow's inbox
-	workRouted     = "routed"  // the flow will pick it up
+	workCut        = "interrupted" // its run lost its worker
+	workReview     = "review"      // a run finished; judge its result
+	workFailed     = "failed"      // a run failed and the ticket is still held
+	workRunning    = "running"     // a run is in progress
+	workQueued     = "queued"      // in the flow's inbox
+	workRouted     = "routed"      // the flow will pick it up
 	workUnrouted   = "unrouted"
 	workTriaging   = "triaging" // the council is to judge it first
 	workUnapproved = "unapproved"
@@ -265,10 +266,12 @@ const (
 	workWaiting    = "waiting"
 )
 
-var workStates = []string{workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
+var workStates = []string{workCut, workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
 
 func (r routeRow) state() string {
 	switch {
+	case r.run != nil && r.giveUp != "":
+		return workCut
 	case r.run != nil && r.run.Status == store.StatusRunning:
 		return workRunning
 	case r.run != nil && r.run.Status == store.StatusSucceeded:

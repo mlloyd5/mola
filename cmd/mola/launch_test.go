@@ -26,7 +26,7 @@ func fakeLaunch(t *testing.T, start func(*config.Project, []string) *worker) {
 	oldLaunch, oldWait := launch, launchWait
 	t.Cleanup(func() { launch, launchWait = oldLaunch, oldWait })
 	launchWait = 10 * time.Millisecond
-	launch = func(p *config.Project, args ...string) (*worker, error) {
+	launch = func(p *config.Project, _ string, args ...string) (*worker, error) {
 		w := start(p, args)
 		if w == nil {
 			return nil, errors.New("no room for a log")
@@ -44,7 +44,7 @@ func fakeLaunch(t *testing.T, start func(*config.Project, []string) *worker) {
 func ended(t *testing.T, log string, err error) *worker {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "x.log")
-	if err := os.WriteFile(path, []byte(log+logHeader+"mola x, pid 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(log+logHeader+"the dashboard: mola x, pid 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	w := &worker{log: path, done: make(chan error, 1)}
@@ -284,7 +284,7 @@ func TestStartDetached(t *testing.T) {
 	c.write("api/flows/slow.yaml", "steps:\n  s: {shell: 'echo up > started; sleep 60'}\n")
 	p, err := config.Load(filepath.Join(c.root, "api"))
 	c.check(err)
-	w, err := startDetached(p, "run", "slow")
+	w, err := startDetached(p, onDashboard, "run", "slow")
 	c.check(err)
 	t.Cleanup(func() { syscall.Kill(w.pid, syscall.SIGKILL) })
 	if pgid, err := syscall.Getpgid(w.pid); err != nil || pgid != w.pid {

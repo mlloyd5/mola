@@ -172,16 +172,20 @@ func writeNew(path, text string) error {
 // problems prints ps the way compilers do, which editors turn into links.
 func (o operator) problems(path string, ps []plan.Problem) {
 	for _, p := range ps {
-		at := displayName(path)
-		if p.Line > 0 {
-			at += fmt.Sprintf(":%d", p.Line)
-		}
-		kind := "error"
-		if p.Warning {
-			kind = "warning"
-		}
-		o.printf("%s: %s: %s\n", at, kind, p.Text)
+		o.printf("%s\n", problemLine(path, p))
 	}
+}
+
+func problemLine(path string, p plan.Problem) string {
+	at := displayName(path)
+	if p.Line > 0 {
+		at += fmt.Sprintf(":%d", p.Line)
+	}
+	kind := "error"
+	if p.Warning {
+		kind = "warning"
+	}
+	return at + ": " + kind + ": " + p.Text
 }
 
 // badPlan is the error for a plan whose problems were printed.
@@ -255,7 +259,6 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 	for _, l := range c.Lines() {
 		o.printf("%s\n", l)
 	}
-	created, changed := c.Counts()
 	if c.Empty() {
 		o.printf("no ticket has to change\n")
 	}
@@ -264,14 +267,7 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 		return nil
 	}
 	if !c.Empty() {
-		var parts []string
-		if created > 0 {
-			parts = append(parts, "create "+countTickets(created))
-		}
-		if changed > 0 {
-			parts = append(parts, "change "+countTickets(changed))
-		}
-		if err := o.confirm(ctx, *yes, "\n"+capitalize(strings.Join(parts, " and "))+"?", "applying the plan", "changed"); err != nil {
+		if err := o.confirm(ctx, *yes, "\n"+applyQuestion(c), "applying the plan", "changed"); err != nil {
 			return err
 		}
 	}
@@ -282,53 +278,134 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 	if c.Empty() {
 		return nil
 	}
+	created, changed := c.Counts()
 	o.printf("applied to epic %s: %d created, %d changed\nnext: mola plan start %s\n", epic, created, changed, name)
 	return nil
 }
 
+// applyQuestion asks about the tickets that c creates and changes.
+func applyQuestion(c *plan.Change) string {
+	var parts []string
+	created, changed := c.Counts()
+	if created > 0 {
+		parts = append(parts, "create "+countTickets(created))
+	}
+	if changed > 0 {
+		parts = append(parts, "change "+countTickets(changed))
+	}
+	return capitalize(strings.Join(parts, " and ")) + "?"
+}
+
 // planned is a plan's file and its tickets, read together.
 type planned struct {
-	name    string
-	file    *plan.Plan // nil if there is none, or it can't be read as one
-	invalid bool       // the file is there and doesn't pass check
-	tickets plan.Tickets
-	keys    map[string]string // ticket ID to task key
-	blocked map[string]string // task key to what it waits for
-	work    map[string]routeRow
+	name     string
+	file     *plan.Plan // nil if there is none, or it can't be read as one
+	problems []plan.Problem
+	invalid  bool // the file is there and doesn't pass check
+	tickets  plan.Tickets
+	keys     map[string]string // ticket ID to task key
+	blocked  map[string]string // task key to what it waits for
+	checks   map[string]string // task key to its check and how that ended
+	work     map[string]routeRow
+	err      error // why the rest could not be read
+}
+
+// loader reads and checks the file of a plan, as plan.Load does.
+type loader func(name string) (*plan.Plan, []plan.Problem, error)
+
+func (o operator) load(name string) (*plan.Plan, []plan.Problem, error) {
+	return plan.Load(o.p, name)
 }
 
 // readPlan reads plan name without writing anything.
 func (o operator) readPlan(ctx context.Context, name string) (*planned, error) {
-	pd := &planned{name: name, keys: map[string]string{}, blocked: map[string]string{}}
-	pl, ps, ferr := plan.Load(o.p, name)
-	pd.file, pd.invalid = pl, plan.Failed(ps)
 	if err := plan.ValidName(name); err != nil {
 		return nil, err
 	}
 	s, err := ticketdb.OpenExisting(ticketdb.Path(o.p), o.options())
 	if errors.Is(err, os.ErrNotExist) {
-		return pd, ferr
+		s, err = nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer s.Close()
-	if pd.tickets, err = plan.Applied(ctx, s, name); err != nil {
-		return nil, err
+	if s != nil {
+		defer s.Close()
+	}
+	pd := readPlan(ctx, s, o.load, name)
+	if pd.err != nil || pd.tickets.Epic == nil {
+		return pd, pd.err
+	}
+	pd.work, err = o.work(ctx)
+	return pd, err
+}
+
+// readPlan reads all of plan name but where its tickets stand. s is nil for a
+// project with no tickets.
+func readPlan(ctx context.Context, s *ticketdb.Store, load loader, name string) *planned {
+	pd := &planned{name: name, keys: map[string]string{}, blocked: map[string]string{}, checks: map[string]string{}}
+	var ferr error
+	pd.file, pd.problems, ferr = load(name)
+	pd.invalid = plan.Failed(pd.problems)
+	if pd.tickets, pd.err = plan.Applied(ctx, s, name); pd.err != nil {
+		return pd
 	}
 	if pd.tickets.Epic == nil {
-		return pd, ferr
+		pd.err = ferr
+		return pd
 	}
 	for key, m := range pd.tickets.Tasks {
 		pd.keys[m.ID] = key
 	}
+	if pd.tickets.Epic.Status == ticketdb.StatusClosed {
+		return pd // nothing waits any more
+	}
 	for key, m := range pd.tickets.Tasks {
-		if pd.blocked[key], err = blockers(ctx, s, m.Ticket, pd.keys); err != nil {
-			return nil, err
+		if pd.blocked[key], pd.err = blockers(ctx, s, m.Ticket, pd.keys); pd.err != nil {
+			return pd
 		}
 	}
-	pd.work, err = o.work(ctx)
-	return pd, err
+	return pd
+}
+
+// planNames lists the plans that have a file or an epic. s may be nil.
+func (o operator) planNames(ctx context.Context, s *ticketdb.Store) ([]string, error) {
+	names, err := plan.Names(o.p)
+	if err != nil || s == nil {
+		return names, err
+	}
+	ts, err := s.List(ctx, ticketdb.StatusOpen, ticketdb.StatusInProgress, ticketdb.StatusDeferred, ticketdb.StatusClosed)
+	for _, t := range ts {
+		name := t.Common().Label(ticket.PlanLabel)
+		if t.Type == ticket.TypeEpic && t.CreatedBy == ticketdb.Operator.String() && plan.ValidName(name) == nil && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names, err
+}
+
+// readPlans reads every plan but where its tickets stand. One that can't be
+// read says so itself and doesn't hide the others.
+func (o operator) readPlans(ctx context.Context, load loader) ([]*planned, error) {
+	s, err := ticketdb.OpenExisting(ticketdb.Path(o.p), o.options())
+	if errors.Is(err, os.ErrNotExist) {
+		s, err = nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s != nil {
+		defer s.Close()
+	}
+	names, err := o.planNames(ctx, s)
+	if err != nil {
+		return nil, err
+	}
+	var out []*planned
+	for _, name := range names {
+		out = append(out, readPlan(ctx, s, load, name))
+	}
+	return out, nil
 }
 
 // changed says how the file differs from what was applied, or "".
@@ -372,9 +449,6 @@ func (pd *planned) state(key string) string {
 	r, open := pd.work[m.ID]
 	if m.Status == ticketdb.StatusClosed || !open {
 		return "closed"
-	}
-	if r.giveUp != "" {
-		return "interrupted"
 	}
 	switch s := r.state(); s {
 	case workUnapproved:
@@ -497,37 +571,28 @@ func (o operator) nextSteps(pd *planned) {
 
 // planList shows every plan that has a file or an epic.
 func (o operator) planList(ctx context.Context) error {
-	names, err := plan.Names(o.p)
+	plans, err := o.readPlans(ctx, o.load)
 	if err != nil {
 		return err
 	}
-	s, err := ticketdb.OpenExisting(ticketdb.Path(o.p), o.options())
-	if err == nil {
-		defer s.Close()
-		var ts []ticketdb.Ticket
-		ts, err = s.List(ctx, ticketdb.StatusOpen, ticketdb.StatusInProgress, ticketdb.StatusDeferred, ticketdb.StatusClosed)
-		for _, t := range ts {
-			name := t.Common().Label(ticket.PlanLabel)
-			if t.Type == ticket.TypeEpic && t.CreatedBy == ticketdb.Operator.String() && plan.ValidName(name) == nil && !slices.Contains(names, name) {
-				names = append(names, name)
-			}
-		}
-	}
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if len(names) == 0 {
+	if len(plans) == 0 {
 		o.printf("no plans yet; mola plan new <name> writes one\n")
 		return nil
 	}
+	work := map[string]routeRow{}
+	if slices.ContainsFunc(plans, func(pd *planned) bool { return pd.tickets.Epic != nil }) {
+		if work, err = o.work(ctx); err != nil {
+			return err
+		}
+	}
 	tw := tabwriter.NewWriter(o.out, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "PLAN\tCLOSED\tNOTE")
-	for _, name := range names {
-		pd, err := o.readPlan(ctx, name)
-		if err != nil {
-			fmt.Fprintf(tw, "%s\t-\t%s\n", name, displayName(o.p.Secrets().Redact(err.Error())))
+	for _, pd := range plans {
+		if pd.err != nil {
+			fmt.Fprintf(tw, "%s\t-\t%s\n", pd.name, displayName(o.p.Secrets().Redact(pd.err.Error())))
 			continue
 		}
+		pd.work = work
 		done := "-"
 		if pd.tickets.Epic != nil {
 			n := 0
@@ -538,7 +603,7 @@ func (o operator) planList(ctx context.Context) error {
 			}
 			done = fmt.Sprintf("%d of %d", n, len(pd.tickets.Tasks))
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", name, done, cmp.Or(pd.changed(), "-"))
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", pd.name, done, cmp.Or(pd.changed(), "-"))
 	}
 	return tw.Flush()
 }
