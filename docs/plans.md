@@ -102,6 +102,8 @@ A task that waits for others starts when their tickets are **closed**: a finishe
 
 A flow runs one ticket at a time. If it is busy, the ticket stays in its queue, and the worker's log says behind which run. `mola serve` runs it after that; without `serve`, start it again.
 
+If a worker dies, its run counts as working for up to a minute. After that `plan status` shows the task as `interrupted`, with the commands that end the run and let the ticket start again. `ticket start` and `advance` name them too. Make sure first that nothing the run started is still going.
+
 For a ticket outside any plan, `mola ticket start <id>` does the same. It asks only if the ticket isn't approved yet. `mola poll <flow> -ticket <id>` is what the workers run.
 
 If a rule needs the [council](../README.md#routing-by-council), a ticket has no flow until it is judged, so there is nothing to approve yet: run `mola triage`, or wait for `serve` to do it, and then start it.

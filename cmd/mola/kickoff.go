@@ -39,12 +39,33 @@ func (o operator) work(ctx context.Context) (map[string]routeRow, error) {
 			return nil, err
 		}
 		addRuns(ctx, st, rows)
+		for i, r := range rows {
+			if r.run == nil {
+				continue
+			}
+			if rows[i].giveUp, err = giveUp(ctx, st, r.run); err != nil {
+				return nil, err
+			}
+		}
 	}
 	out := map[string]routeRow{}
 	for _, r := range rows {
 		out[r.Ticket] = r
 	}
 	return out, nil
+}
+
+// giveUp is the command that ends run if its worker is gone, or "". Until then
+// the run counts as working, and nothing else would ever end it.
+func giveUp(ctx context.Context, st *store.Store, run *store.Run) (string, error) {
+	delivery, gone, err := st.Interrupted(ctx, run.ID)
+	switch {
+	case err != nil || !gone:
+		return "", err
+	case delivery == 0:
+		return "mola reconcile " + run.ID, nil
+	}
+	return fmt.Sprintf("mola inbox ack %d", delivery), nil
 }
 
 // blockers lists the open tickets that t waits for, by the names in keys if
@@ -98,8 +119,16 @@ func (r routeRow) approvable(label string) bool {
 // held says why r can't start and what to do about it, or "" if it can.
 func (o operator) held(r routeRow, blocked string) string {
 	id := r.Ticket
+	if r.giveUp != "" && r.t.Assignee != "" {
+		// Queued again, the delivery would be dropped: its ticket is taken.
+		return fmt.Sprintf("run %s was interrupted; once it has stopped, %s ends it, and then %s", r.run.ID, r.giveUp, o.takeBack(r))
+	}
 	if d := r.Delivery; d != nil {
-		switch d.State {
+		state := d.State
+		if r.giveUp != "" {
+			state = "review" // the flow's next poll will say so too
+		}
+		switch state {
 		case "review":
 			if d.RunID == "" {
 				return fmt.Sprintf("workers took it %d times and never started a run; mola inbox retry %d queues it again", d.Attempts, d.ID)
@@ -149,13 +178,28 @@ func (o operator) held(r routeRow, blocked string) string {
 // accept is the command that accepts the work of r's run.
 func (o operator) accept(r routeRow) string {
 	done := "mola ticket close " + r.Ticket
-	if len(o.p.Tickets.Stages) == 0 || r.t.Status != ticketdb.StatusInProgress {
-		return done
+	if o.advances(r.t) {
+		return "mola advance " + r.Ticket + " (or " + done + ")"
 	}
-	if _, _, err := o.p.Tickets.NextStage(r.t.Labels); err != nil {
-		return done
+	return done
+}
+
+// advances reports whether a run holds t and there is a stage after its own.
+func (o operator) advances(t ticket.Ticket) bool {
+	if len(o.p.Tickets.Stages) == 0 || t.Status != ticketdb.StatusInProgress {
+		return false
 	}
-	return "mola advance " + r.Ticket + " (or " + done + ")"
+	_, _, err := o.p.Tickets.NextStage(t.Labels)
+	return err == nil
+}
+
+// takeBack says what to do with a ticket whose run was given up.
+func (o operator) takeBack(r routeRow) string {
+	again := "mola ticket release " + r.Ticket + " lets it start again"
+	if o.advances(r.t) {
+		again += ", or mola advance " + r.Ticket + " accepts what the run did"
+	}
+	return again
 }
 
 // kickoff approves the tickets in now that need it and starts one background
@@ -419,6 +463,8 @@ func notRun(ctx context.Context, st *store.Store, poller *trigger.Tickets, ids [
 			errs = append(errs, fmt.Errorf("%s didn't run: no open ticket has that ID", id))
 		case r.Delivery != nil && r.Delivery.State == "queued" && r.Delivery.Flow == poller.Flow && working != nil:
 			fmt.Printf("%s is queued behind %s; mola serve runs it after that, and so does mola ticket start %s\n", id, atWork(working), id)
+		case r.giveUp != "":
+			errs = append(errs, fmt.Errorf("%s didn't run: %s", id, o.held(r, "")))
 		case r.state() == workRunning:
 			fmt.Printf("%s is already running as run %s\n", id, r.run.ID)
 		case r.Decision.Flow != "" && r.Decision.Flow != poller.Flow:

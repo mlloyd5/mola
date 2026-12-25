@@ -364,12 +364,16 @@ func (pd *planned) order() (keys []string) {
 }
 
 // state is one word for where a task stands. A ticket that can start is
-// "ready", and "approved" once a serving Mola would take it.
+// "ready", and "approved" once a serving Mola would take it. One whose run lost
+// its worker is "interrupted".
 func (pd *planned) state(key string) string {
 	m := pd.tickets.Tasks[key]
 	r, open := pd.work[m.ID]
 	if m.Status == ticketdb.StatusClosed || !open {
 		return "closed"
+	}
+	if r.giveUp != "" {
+		return "interrupted"
 	}
 	switch s := r.state(); s {
 	case workUnapproved:

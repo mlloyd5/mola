@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"io/fs"
@@ -462,6 +463,71 @@ func TestPollTicketSaysWhyNot(t *testing.T) {
 	b.fails("it goes to build, not fix", "poll", "fix", "-ticket", one)
 	b.write("flows/hand.yaml", "steps:\n  s: {shell: 'true'}\n")
 	b.fails("has no ticket trigger", "poll", "hand", "-ticket", one)
+}
+
+// loseWorker makes the last run of flow one whose worker was killed after it
+// claimed the ticket: unfinished, with a lease that has passed.
+func (b *bench) loseWorker() {
+	b.t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(b.dir, ".mola/mola.db"))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{"UPDATE inbox SET state='running', deadline=1 WHERE id=(SELECT max(id) FROM inbox)",
+		"UPDATE runs SET status='running', finished_at=NULL WHERE id=(SELECT run_id FROM inbox ORDER BY id DESC LIMIT 1)"} {
+		if _, err := db.Exec(q); err != nil {
+			b.t.Fatal(err)
+		}
+	}
+}
+
+// When a worker dies, every command that meets its run says so and names the
+// way out, before and after the flow's next poll. The steps must work.
+func TestInterruptedRun(t *testing.T) {
+	b := newPlans(t)
+	b.write("plans/x.md", threeTasks)
+	b.ok("plan", "apply", "x", "-yes")
+	a := b.ids("x")["a"]
+	for _, polled := range []bool{false, true} {
+		b.ok("plan", "start", "x", "a", "-yes")
+		b.loseWorker()
+		if polled {
+			b.ok("poll", "build")
+		}
+		row := regexp.MustCompile(`(?m)^a .* interrupted `)
+		out := b.ok("plan", "status", "x")
+		ack := regexp.MustCompile(`mola inbox ack (\d+)`).FindStringSubmatch(out)
+		if ack == nil || !row.MatchString(out) {
+			t.Fatalf("polled %v: no way out in\n%s", polled, out)
+		}
+		contains(t, out, "was interrupted", "mola ticket release "+a, "mola advance "+a)
+		b.fails(ack[0], "ticket", "start", a)
+		b.fails(ack[0], "advance", a)
+		b.fails(ack[0], "poll", "build", "-ticket", a)
+		b.ok("inbox", "ack", ack[1])
+		if !polled {
+			b.ok("ticket", "release", a)
+			continue
+		}
+		contains(t, b.ok("advance", a, "-yes"), "build → review")
+	}
+
+	// A flow that claims nothing leaves the ticket free, so it can run again.
+	b.write("flows/build.yaml", strings.Replace(claimFlow, `'"$MOLA_BIN" ticket claim'`, "'true'", 1))
+	one := ok(t, b.dir, "", "new", "One")
+	b.ok("ticket", "start", one, "-yes")
+	b.loseWorker()
+	_, err := b.try("ticket", "start", one)
+	if err == nil {
+		t.Fatal("started twice")
+	}
+	retry := regexp.MustCompile(`mola inbox retry (\d+)`).FindStringSubmatch(err.Error())
+	if retry == nil {
+		t.Fatal(err)
+	}
+	b.ok("inbox", "retry", retry[1])
+	contains(t, b.ok("ticket", "start", one), "1 run succeeded")
 }
 
 // A run that claims nothing still counts as work on the ticket.

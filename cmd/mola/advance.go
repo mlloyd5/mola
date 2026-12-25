@@ -111,6 +111,11 @@ func readAdvance(ctx context.Context, p *config.Project, s *ticketdb.Store, st *
 		return a, fmt.Errorf("%s is held by run %s, which this project has no record of; mola ticket release %s frees it", id, displayName(held), id)
 	}
 	if a.run.FinishedAt == nil {
+		if end, err := giveUp(ctx, st, a.run); err != nil {
+			return a, err
+		} else if end != "" {
+			return a, fmt.Errorf("run %s was interrupted while it worked on %s; once it has stopped, %s ends it, and then advance the ticket to accept what it did, or let it start again with mola ticket release %s", held, id, end, id)
+		}
 		return a, fmt.Errorf("run %s is still working on %s", held, id)
 	}
 	if a.from, a.to, err = p.Tickets.NextStage(t.Labels); err != nil {
