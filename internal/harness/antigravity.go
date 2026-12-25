@@ -177,7 +177,8 @@ func sameDir(a, b string) bool {
 
 // agyResult is the object that agy prints at the end. What it says about
 // refused tools and an early end is kept as it is, so a change of its form
-// can't make Mola overlook it.
+// can't make Mola overlook it. num_turns isn't read: it counts the prompts, so
+// it would show a long review as one turn.
 type agyResult struct {
 	Status         string
 	Response       string
@@ -186,7 +187,6 @@ type agyResult struct {
 	Denied         json.RawMessage  `json:"denied_actions"`
 	Structured     json.RawMessage  `json:"structured_output"`
 	ConversationID optional[string] `json:"conversation_id"`
-	Turns          optional[int]    `json:"num_turns"`
 	Usage          optional[agyUsage]
 }
 
@@ -221,7 +221,7 @@ func said(field json.RawMessage) string {
 // result fills in everything but how the call ended.
 func (a agyResult) result(req Request) Result {
 	u := a.Usage.v
-	res := Result{Text: a.Response, SessionID: a.ConversationID.v, Turns: a.Turns.v,
+	res := Result{Text: a.Response, SessionID: a.ConversationID.v,
 		InputTokens: max(u.Input-u.CacheRead, 0), OutputTokens: u.Output, CacheReadTokens: u.CacheRead}
 	if said(a.Structured) != "" {
 		res.Structured = a.Structured

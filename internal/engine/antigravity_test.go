@@ -24,7 +24,7 @@ func TestAntigravityReviewer(t *testing.T) {
 	must(t, os.WriteFile(answer, []byte(`{"conversation_id":"c1","status":"SUCCESS","response":"Fine.","num_turns":2,`+usage+`}`), 0o600))
 	r, _ := runFlow(t, e, fl, nil)
 	wantSucceeded(t, r)
-	if c := onlyCall(t, e, r.ID); c.Outcome != "ok" || c.SessionID != "c1" || c.Turns != 2 || !c.Known || !c.Estimated || c.Cost != 3 {
+	if c := onlyCall(t, e, r.ID); c.Outcome != "ok" || c.SessionID != "c1" || c.Turns != 0 || !c.Known || !c.Estimated || c.Cost != 3 {
 		t.Errorf("%+v", c)
 	}
 	prompt, err := os.ReadFile(filepath.Join(e.Project.Settings.StateDir, "runs", r.ID, "prompt"))

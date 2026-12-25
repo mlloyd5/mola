@@ -98,7 +98,7 @@ func TestAgyResult(t *testing.T) {
 		return r
 	}
 	r := run(agyDone, nil)
-	if r.InputTokens != 10415-8113 || r.CacheReadTokens != 8113 || r.OutputTokens != 657 || r.Turns != 1 || r.SessionID != "055a398f" || r.CostKnown {
+	if r.InputTokens != 10415-8113 || r.CacheReadTokens != 8113 || r.OutputTokens != 657 || r.Turns != 0 || r.SessionID != "055a398f" || r.CostKnown {
 		t.Errorf("%+v", r)
 	}
 	// Thinking tokens are in the output already.
