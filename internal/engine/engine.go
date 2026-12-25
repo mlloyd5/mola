@@ -110,6 +110,7 @@ type stepResult struct {
 type runState struct {
 	timedOut  atomic.Bool
 	taskClass string
+	memory    string // the flow's memory setting
 	denied    atomic.Pointer[string]
 	ctx       *Context
 	noImprov  map[string]int // per score step
@@ -164,7 +165,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	log := e.Log.With("flow", fl.Name, "run", run.ID)
 	log.Info("run started", "event", ev.ID)
 
-	rs := &runState{taskClass: fl.TaskClass,
+	rs := &runState{taskClass: fl.TaskClass, memory: fl.Memory,
 		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: ev.Data, EventID: ev.ID,
 			Vars: fl.Vars, Steps: map[string]*StepState{}, Repos: e.repoPaths()},
 		noImprov: map[string]int{},
@@ -448,22 +449,36 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
+	if agent.ReadOnly() {
+		writeDirs = nil
+	}
+	if agent.Isolated() {
+		if prompt, err = withGuidance(ctx, workdir, prompt); err != nil {
+			return harness.Result{}, agentName, err
+		}
+		if tctx.Branch != nil {
+			tctx.Branch.promptHash = digest([]byte(prompt))
+		}
+	}
 	if timeout == 0 {
 		timeout = agent.Timeout.D()
 	}
 	if timeout == 0 {
 		timeout = defaultStepTimeout
 	}
-	custom := map[string][]string{}
-	for k, v := range e.Project.Harnesses {
-		custom[k] = v.Command
-	}
-	h, err := harness.New(agent.Harness, custom)
+	h, err := e.Project.Harness(agent.Harness)
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
 	env = append(env[:len(env):len(env)], "MOLA_AGENT="+agentName)
 	env = append(env, agentEnv(agent)...)
+	if config.MemoryOff(rs.memory, agent.Memory) {
+		env = append(env, "MOLA_MEMORY=off", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+	}
+	var unset []string
+	if agent.Access != "" {
+		unset = harness.OtherKeys(agent.Harness, agent.EnvPass)
+	}
 	call := store.Invocation{RunID: tctx.RunID, Seq: tctx.Iteration, Step: stepID, Branch: -1, Agent: agentName, Harness: agent.Harness, Model: agent.Model, PromptHash: digest([]byte(prompt)), AgentHash: e.agentHash(agent)}
 	if tctx.Branch != nil {
 		call.Branch = tctx.Branch.Index
@@ -486,6 +501,10 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if reason := rs.denied.Load(); reason != nil {
 		return harness.Result{}, agentName, errors.New(*reason)
 	}
+	snap, err := e.watch(ctx, agent, workdir, dirs, writeDirs)
+	if err != nil {
+		return harness.Result{}, agentName, err
+	}
 	if err = e.Store.StartInvocation(ctx, call); err != nil {
 		if errors.Is(err, store.ErrBudget) {
 			msg := err.Error()
@@ -493,14 +512,16 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		}
 		return harness.Result{}, agentName, err
 	}
-	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, WriteDirs: writeDirs, Env: env, Timeout: timeout, Redact: e.Store.Secrets.Redact})
+	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, WriteDirs: writeDirs, Env: env, Unset: unset, Timeout: timeout,
+		Policy: agent.ForHarness(), Redact: e.Store.Secrets.Redact})
 	call.Cost, call.Known, call.Input, call.Output, call.CacheRead = r.CostUSD, r.CostKnown, r.InputTokens, r.OutputTokens, r.CacheReadTokens
 	call.SessionID, call.Turns, call.Denials = r.SessionID, r.Turns, r.Denials
 	r.Outcome, r.Detail = callOutcome(ctx, r, err, timeout)
-	call.Outcome, call.Detail = string(r.Outcome), r.Detail
 	if r.Outcome == harness.Timeout {
 		rs.timedOut.Store(true)
 	}
+	err = checkWorkspace(ctx, snap, agent.Access, &r, err)
+	call.Outcome, call.Detail = string(r.Outcome), r.Detail
 	if selected != nil {
 		selected.cost, selected.known = call.Cost, call.Known
 	}
@@ -651,6 +672,9 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+c.Last.OutputFile)
 	}
 	env = append(env, repoEnv(c.Repos)...)
+	if config.MemoryOff(rs.memory, "") {
+		env = append(env, "MOLA_MEMORY=off")
+	}
 	if c.HasBest {
 		env = append(env, "MOLA_BEST_SCORE="+strconv.FormatFloat(c.Best, 'f', -1, 64))
 	}

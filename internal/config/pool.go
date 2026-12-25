@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 
 	"github.com/mlloyd5/mola/internal/bandit"
@@ -56,6 +57,9 @@ func (a Agent) PoolMinPulls() int {
 func (p *Project) validatePool(name string, a Agent) error {
 	if a.Harness != "" || a.Model != "" || len(a.Args) > 0 || a.Workdir != "" || len(a.Env) > 0 || a.Timeout != 0 || len(a.Repos) > 0 {
 		return fmt.Errorf("agent %s: a pool cannot set harness, model, args, workdir, env, timeout or repos (set them on its members)", name)
+	}
+	if !reflect.ValueOf(a.Policy).IsZero() {
+		return fmt.Errorf("agent %s: a pool cannot set access, commands, limits, isolate, effort, protect, env_pass or memory (set them on its members)", name)
 	}
 	seen := map[string]bool{}
 	for _, m := range a.Pool {
