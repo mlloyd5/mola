@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -144,32 +145,27 @@ func (s *Snapshot) keep(ctx context.Context) error {
 }
 
 // Changes compares the workspace with the snapshot. Each path is listed once.
+// With an error there can be more changes than it returns.
 func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	after, err := s.plan.capture(ctx)
 	if err != nil {
 		return nil, err
 	}
-	control, err := s.before.control.changes(after.control)
-	if err != nil {
-		return nil, err
+	control, controlErr := s.before.control.changes(after.control)
+	protected, protectedErr := s.before.protected.changes(after.protected)
+	expected, expectedErr := s.expected(ctx, protected)
+	if expectedErr != nil {
+		protected = nil // some of them may be fine
 	}
-	protected, err := s.before.protected.changes(after.protected)
-	if err != nil {
-		return nil, err
-	}
-	if protected, err = s.unexpected(ctx, protected); err != nil {
-		return nil, err
-	}
+	errs := []error{controlErr, protectedErr, expectedErr}
 	found := map[string][]item{
-		ChangeProtected: protected,
+		ChangeProtected: slices.DeleteFunc(protected, func(i item) bool { return expected[i] }),
 		ChangeControl:   control,
 		ChangeFrozen:    differ(s.before.frozen, after.frozen),
 	}
 	for _, k := range s.kept {
 		more, err := k.changed(ctx)
-		if err != nil {
-			return nil, err
-		}
+		errs = append(errs, err)
 		found[k.kind] = append(found[k.kind], more...)
 	}
 	seen := map[string]bool{}
@@ -187,13 +183,13 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 			}
 		}
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
-// unexpected drops new files that match a protect pattern but come from
+// expected returns new files that match a protect pattern but come from
 // setting up a checkout: ones that Git already ignored before the call, such
 // as installed dependencies, and a submodule as it was recorded.
-func (s *Snapshot) unexpected(ctx context.Context, changes []item) ([]item, error) {
+func (s *Snapshot) expected(ctx context.Context, changes []item) (map[item]bool, error) {
 	expected := map[item]bool{}
 	isNew := func(i item) bool { _, old := s.before.protected.files[i]; return !old }
 	for _, k := range s.kept {
@@ -229,7 +225,7 @@ func (s *Snapshot) unexpected(ctx context.Context, changes []item) ([]item, erro
 			}
 		}
 	}
-	return slices.DeleteFunc(changes, func(i item) bool { return expected[i] }), nil
+	return expected, nil
 }
 
 // editedSince lists the files and directories in a submodule that aren't as

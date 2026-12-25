@@ -136,6 +136,26 @@ fi`
 	gitT(t, e.Project.Dir, "show-ref", "--verify", "refs/tags/v1", "refs/stash")
 }
 
+// Cleaning a build directory with clones in it is ordinary work.
+func TestAgentMayDeleteANestedRepository(t *testing.T) {
+	e, fl := limitedProject(t, "access: edit, protect: ['**/*_test.go']", "rm -rf .build dep", oneCall)
+	for _, name := range []string{".build/dep", "dep"} {
+		gitT(t, e.Project.Dir, "clone", "-q", gitRepo(t, "dep.go"), name)
+	}
+	must(t, os.WriteFile(filepath.Join(e.Project.Dir, ".git/info/exclude"), []byte(".build/\n"), 0o644))
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+}
+
+// A violation is reported even if the rest can't be checked any more.
+func TestViolationWhenTheCheckFailsToo(t *testing.T) {
+	e, fl := limitedProject(t, "protect: ['*_test.go']", "echo x >>main_test.go; rm .git/objects/??/*", oneCall)
+	r, _ := runFlow(t, e, fl, nil)
+	if c := onlyCall(t, e, r.ID); c.Outcome != "violation" || !strings.Contains(c.Detail, "protected files: main_test.go") || !strings.Contains(c.Detail, "There may be more") {
+		t.Fatalf("%+v", c)
+	}
+}
+
 func TestReadOnlyRepoIsChecked(t *testing.T) {
 	lib := gitRepo(t, "lib.go")
 	const flow = "steps:\n  x: {agent: a, prompt: hi, repos: [lib]}\n"

@@ -76,6 +76,13 @@ func (k kept) had(name, id string) bool {
 
 // changed lists the files of which another version was staged or committed.
 func (k kept) changed(ctx context.Context) ([]item, error) {
+	if k.outer != nil {
+		if there, err := k.inPlace(ctx); err != nil {
+			return nil, err
+		} else if !there {
+			return k.changedWithout(ctx)
+		}
+	}
 	old, err := k.repo.tree(ctx, k.head)
 	if err != nil {
 		return nil, err
@@ -116,10 +123,45 @@ func (k kept) changed(ctx context.Context) ([]item, error) {
 	return out, nil
 }
 
+// inPlace reports whether an inner repository is still where it was, with the
+// commit it had. An agent may delete a dependency or clone it again.
+func (k kept) inPlace(ctx context.Context) (bool, error) {
+	repo, err := checkoutAt(ctx, k.repo.root)
+	if err != nil || repo == nil || repo.common != k.repo.common {
+		return false, err
+	}
+	if k.head == "" {
+		return true, nil
+	}
+	_, message, err := tryGit(ctx, repo.root, "rev-parse", "-q", "--verify", k.head+"^{commit}")
+	return message == "", err
+}
+
+// changedWithout is changed for an inner repository that is gone. Comparing the
+// files on disk shows which of them went with it. What remains is a new commit
+// for it in the outer checkout, which can't be compared, so it names the
+// submodule.
+func (k kept) changedWithout(ctx context.Context) ([]item, error) {
+	commits, err := k.recordedCommits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range commits {
+		if id != "" && id != k.head && !slices.Contains(k.recorded, id) {
+			return []item{{"", k.repo.root}}, nil
+		}
+	}
+	return nil, nil
+}
+
 // recordedCommits returns the commits that the outer checkout has for this
 // one, in its index and its last commit.
 func (s scope) recordedCommits(ctx context.Context) ([]string, error) {
 	if s.outer == nil {
+		return nil, nil
+	}
+	// Without its .git, Git would answer for a repository further out.
+	if _, err := os.Lstat(filepath.Join(s.outer.root, ".git")); err != nil {
 		return nil, nil
 	}
 	name, err := filepath.Rel(s.outer.root, s.repo.root)

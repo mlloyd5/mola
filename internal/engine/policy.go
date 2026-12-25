@@ -54,7 +54,7 @@ func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string
 		return err
 	}
 	changes, checkErr := snap.Changes(context.WithoutCancel(ctx))
-	if checkErr != nil {
+	if checkErr != nil && len(changes) == 0 {
 		checkErr = fmt.Errorf("Mola could not check the workspace after the call: %w", checkErr)
 		if r.Outcome == harness.OK {
 			r.Outcome, r.Detail = harness.Failed, checkErr.Error()
@@ -65,6 +65,9 @@ func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string
 		return err
 	}
 	why := describe(changes, access)
+	if checkErr != nil {
+		why += fmt.Sprintf(". There may be more, since Mola could not check all of the workspace: %v", checkErr)
+	}
 	if r.Outcome != harness.OK {
 		r.Detail = strings.TrimSuffix(fmt.Sprintf("%s. The call itself ended as %s: %s", why, r.Outcome, r.Detail), ": ")
 	} else {
