@@ -364,7 +364,7 @@ func run(args []string) (result error) {
 		if err := fs.Parse(cargs); err != nil {
 			return err
 		}
-		runs, err := st.ListRuns(ctx, *flow, *n)
+		runs, err := st.ListRuns(ctx, *flow, os.Getenv("MOLA_RUN_ID"), *n)
 		if err != nil {
 			return err
 		}
@@ -392,7 +392,7 @@ func run(args []string) (result error) {
 				data, err = st.ExperimentCandidates(ctx, cargs[1])
 			}
 		case len(cargs) == 1 && !strings.HasPrefix(cargs[0], "-"):
-			r, lookupErr := st.LookupRun(ctx, cargs[0])
+			r, lookupErr := lookupRun(ctx, st, cargs[0])
 			if lookupErr != nil {
 				return lookupErr
 			}
@@ -574,7 +574,11 @@ func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {
 }
 
 func cmdShow(ctx context.Context, st *store.Store, id string, w io.Writer) error {
-	r, steps, err := st.GetRun(ctx, id)
+	r, err := lookupRun(ctx, st, id)
+	if err != nil {
+		return err
+	}
+	r, steps, err := st.GetRun(ctx, r.ID)
 	if err != nil {
 		return err
 	}

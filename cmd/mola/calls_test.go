@@ -46,7 +46,7 @@ exit 1
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	runs, err := st.ListRuns(t.Context(), "f", 1)
+	runs, err := st.ListRuns(t.Context(), "f", "", 1)
 	if err != nil || len(runs) != 1 {
 		t.Fatal(runs, err)
 	}
@@ -183,4 +183,43 @@ func TestCallsAndPurge(t *testing.T) {
 	if got := printed("-prompts"); strings.Contains(got, "do it") || !strings.Contains(got, "not saved") {
 		t.Error(got)
 	}
+}
+
+// What a holdout run measured, and which runs there are, must not reach the runs
+// it is there to judge. It can look at itself, and the operator at everything.
+func TestRunsCantSeeHoldoutRuns(t *testing.T) {
+	b := newPlans(t)
+	st, err := store.Open(filepath.Join(b.dir, ".mola/mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	fin := time.Now()
+	for _, r := range []store.Run{{ID: "worker-1", Flow: "build"}, {ID: "secret-1", Flow: "measure", Profile: store.Profile{Holdout: true}}} {
+		r.Status, r.Event, r.StartedAt = store.StatusRunning, "{}", fin
+		if err := st.CreateRun(t.Context(), &r); err != nil {
+			t.Fatal(err)
+		}
+		r.Status, r.FinishedAt = store.StatusSucceeded, &fin
+		if err := st.FinishRun(t.Context(), &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commands := [][]string{{"show"}, {"calls"}, {"calls", "-prompts"}, {"calls", "-hooks"}, {"handoff"}, {"experiments"}, {"findings", "-run"}}
+	for _, me := range []string{"", "secret-1"} {
+		t.Setenv("MOLA_RUN_ID", me)
+		for _, c := range commands {
+			b.ok(append(c, "secret-1")...)
+		}
+		contains(t, b.ok("runs"), "secret-1", "worker-1")
+	}
+	t.Setenv("MOLA_RUN_ID", "worker-1")
+	for _, c := range commands {
+		b.fails("not found", append(c, "secret")...)
+		b.ok(append(c, "worker-1")...)
+	}
+	if out := b.ok("runs", "-n", "1"); strings.Contains(out, "secret-1") || !strings.Contains(out, "worker-1") {
+		t.Error(out)
+	}
+	b.fails("mola purge is for the operator", "purge", "-prompts", "-yes")
 }

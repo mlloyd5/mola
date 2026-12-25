@@ -126,6 +126,7 @@ func TestPreviousRun(t *testing.T) {
 		{ID: "r3", Flow: "fix", Event: `{"issue":"t-2"}`, Status: "succeeded"},
 		{ID: "r4", Flow: "fix", Event: `{"issue":"t-1"}`, Status: "running"},
 		{ID: "r5", Flow: "fix", Event: `"t-1"`, Status: "succeeded"},
+		{ID: "r6", Flow: "measure", Event: `{"issue":"t-1"}`, Status: "succeeded", Profile: store.Profile{Holdout: true}},
 	} {
 		b.check(st.CreateRun(ctx, &r))
 	}

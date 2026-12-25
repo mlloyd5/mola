@@ -67,7 +67,7 @@ In the `task` flow, a shell step searches with the words of the task, a `reader`
 
 ## What is left out
 
-- **Holdout runs.** Runs of a flow with `holdout: true` are never added to the search index. Inside a run, the views leave them out too, so an agent can't look up how it is evaluated. From your terminal `query` shows them, with `holdout` set to 1. Notes that a holdout run left on a ticket are not hidden.
+- **Holdout runs.** Runs of a flow with `holdout: true` are never added to the search index. Inside a run, the views leave them out too, as do `mola runs`, `show`, `calls`, `handoff`, `experiments <run>` and `findings`, so an agent can't look up how it is evaluated. A ticket's `previous_run` is never one. From your terminal `query` shows them, with `holdout` set to 1. Notes that a holdout run left on a ticket are not hidden.
 - **The run that asks.** `search` skips the calling run's own texts. `query` doesn't.
 - **Prompts that aren't saved**, with `settings.log.prompts: false` or after `mola purge -prompts`. [Purging](calls.md#saved-prompts) removes them from the index as well.
 - **Transcripts.** Mola doesn't have them. `calls.session_id` finds one in the agent's own CLI.

@@ -224,7 +224,7 @@ func TestPlansExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	runs, err := st.ListRuns(t.Context(), "review", 5)
+	runs, err := st.ListRuns(t.Context(), "review", "", 5)
 	if err != nil || len(runs) != 2 || !strings.Contains(runs[0].Event, `"previous_run":"2`) || !strings.Contains(runs[0].Event, `"plan":"drafted"`) {
 		t.Errorf("%+v %v", runs, err)
 	}

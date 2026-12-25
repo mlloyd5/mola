@@ -88,7 +88,7 @@ steps:
 		t.Fatal(err)
 	}
 	defer db.Close()
-	runs, err := db.ListRuns(t.Context(), "experiment", 1)
+	runs, err := db.ListRuns(t.Context(), "experiment", "", 1)
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("missing experiment: %v", err)
 	}

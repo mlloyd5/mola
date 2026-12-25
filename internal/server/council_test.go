@@ -496,7 +496,7 @@ func TestCouncilInterrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
 		for {
-			if runs, err := c.srv.Engine.Store.ListRuns(ctx, "triage", 1); err != nil || len(runs) > 0 {
+			if runs, err := c.srv.Engine.Store.ListRuns(ctx, "triage", "", 1); err != nil || len(runs) > 0 {
 				cancel()
 				return
 			}

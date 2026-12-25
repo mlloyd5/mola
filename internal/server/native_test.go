@@ -112,7 +112,7 @@ func newNativeFiles(t *testing.T, files map[string]string, wrap func(ticket.Sour
 
 func (b *board) runs(flow string) []store.Run {
 	b.t.Helper()
-	runs, err := b.srv.Engine.Store.ListRuns(b.t.Context(), flow, 10)
+	runs, err := b.srv.Engine.Store.ListRuns(b.t.Context(), flow, "", 10)
 	b.check(err)
 	return runs
 }

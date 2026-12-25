@@ -32,10 +32,12 @@ func (s *Store) Working(ctx context.Context, flow string) (*Delivery, error) {
 }
 
 // PreviousRun is the newest finished run whose event names ticket, or "".
-// Runs of except, the council's flow, don't count: they only judge it.
+// Runs of except, the council's flow, don't count: they only judge it. Nor do
+// holdout runs, which the run that gets this ID couldn't look at.
 func (s *Store) PreviousRun(ctx context.Context, ticket, except string) (string, error) {
 	var id string
 	err := s.db.QueryRowContext(ctx, `SELECT id FROM runs WHERE status!='running' AND flow!=? AND `+issueOf("event")+`=?
+ AND NOT EXISTS(SELECT 1 FROM run_profiles WHERE run_id=runs.id AND holdout)
  ORDER BY started_at DESC LIMIT 1`, except, ticket).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil

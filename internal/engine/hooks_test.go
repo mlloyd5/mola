@@ -399,7 +399,7 @@ func TestRefusedStartKeepsTheEvent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if runs, err := e.Store.ListRuns(ctx, "f", 1); err != nil || len(runs) != 0 {
+	if runs, err := e.Store.ListRuns(ctx, "f", "", 1); err != nil || len(runs) != 0 {
 		t.Fatal(runs, err)
 	}
 }

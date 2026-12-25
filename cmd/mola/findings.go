@@ -116,12 +116,9 @@ func (c *findings) list(ctx context.Context, run, status string, limit int, asJS
 	}
 	if c.st != nil {
 		if run != "" {
-			r, err := c.st.LookupRun(ctx, run)
+			r, err := lookupRun(ctx, c.st, run)
 			if err != nil {
 				return err
-			}
-			if r.Profile.Holdout && c.run != "" && r.ID != c.run {
-				return fmt.Errorf("run %q not found", run) // as if it weren't there, like its findings
 			}
 			if run = r.ID; c.ownOnly && run != c.run {
 				return errors.New("memory is off for this agent or flow (MOLA_MEMORY=off), so it can only list its own run's findings")
