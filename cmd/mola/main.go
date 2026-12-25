@@ -40,7 +40,8 @@ Usage:
   mola [-C dir] <command> [flags]
 
 Commands:
-  validate               load and check the project; warn about secrets in its YAML
+  validate [-v]          load and check the project; warn about secrets in its YAML
+                         (-v lists the hooks around each agent call)
   scan                   fail if stdin contains a likely secret (never prints it)
   flows                  list flows and their triggers
   agents [name...]       what each agent may do, and what enforces it
@@ -72,6 +73,7 @@ Commands:
   handoff <run-id>       portable event with baselines, attempts and budget (JSON)
   calls <run-id>         agent timings, costs, usage and outcomes (JSON)
   calls -prompts <run-id> print the prompt of each call
+  calls -hooks <run-id>  results of the hooks around the calls (JSON)
   memory <command>       search and query what was recorded: describe, search,
                          query (mola memory help)
   purge -prompts [-before YYYY-MM-DD] [-yes]  delete saved prompt text, keep hashes
@@ -196,6 +198,11 @@ func run(args []string) (result error) {
 		return cmdScan(scan, os.Stdin)
 	}
 	if cmd == "validate" {
+		fs := newFlags("validate")
+		fs.BoolVar(verbose, "v", *verbose, "list the hooks around each agent call")
+		if err := fs.Parse(cargs); err != nil {
+			return err
+		}
 		// What route and serve would refuse. A project with no ticket flow
 		// may use Beads and never look at Mola's tickets.
 		if trigger.NeedsTickets(proj) {
@@ -215,6 +222,12 @@ func run(args []string) (result error) {
 		}
 		if err := warnLimits(context.Background(), proj); err != nil {
 			return err
+		}
+		for _, w := range proj.HookWarnings() {
+			fmt.Fprintln(os.Stderr, "warning: "+displayName(w))
+		}
+		if *verbose {
+			printHooks(proj, scan, os.Stdout)
 		}
 		fmt.Printf("ok: %d agents, %d flows\n", len(proj.Agents), len(proj.Flows))
 		return nil
@@ -553,13 +566,9 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 	if r.Error != "" {
 		fmt.Printf("error    %s\n", displayText(st.Secrets.Redact(r.Error)))
 	}
-	calls, err := st.Invocations(ctx, r.ID)
+	bySeq, err := readWork(ctx, st, r.ID)
 	if err != nil {
 		return err
-	}
-	bySeq := map[int][]store.Invocation{}
-	for _, c := range calls {
-		bySeq[c.Seq] = append(bySeq[c.Seq], c)
 	}
 	for _, s := range steps {
 		extra := ""
@@ -578,7 +587,7 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		if s.Error != "" {
 			fmt.Printf("error: %s\n", displayText(st.Secrets.Redact(s.Error)))
 		}
-		showCalls(bySeq[s.Seq], s.Error, os.Stdout)
+		bySeq[s.Seq].show(s.Error, os.Stdout)
 		delete(bySeq, s.Seq)
 		if s.Judgment != "" {
 			fmt.Println("judge: " + displayName(truncate(s.Judgment, 2000)))
@@ -587,11 +596,11 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 			fmt.Println(indent(displayText(truncate(out, 4000))))
 		}
 	}
-	// A step is saved when it ends. Calls without one are still running, or
-	// their worker was lost.
+	// A step is saved when it ends. Calls and hooks without one are still
+	// running, or their worker was lost.
 	for _, seq := range slices.Sorted(maps.Keys(bySeq)) {
-		fmt.Printf("\n── %d. %s unfinished\n", seq, displayName(bySeq[seq][0].Step))
-		showCalls(bySeq[seq], "", os.Stdout)
+		fmt.Printf("\n── %d. %s unfinished\n", seq, displayName(bySeq[seq].step))
+		bySeq[seq].show("", os.Stdout)
 	}
 	return nil
 }

@@ -130,12 +130,12 @@ func TestCallsAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	showCalls(calls[2:], "", &out)
+	work{calls: calls[2:]}.show("", &out)
 	if got := out.String(); !strings.HasPrefix(got, "call: c · limit_turns · 1 turn · 1 tool call refused · session s1  [") || !strings.HasSuffix(got, "      Reached the maximum\n") {
 		t.Errorf("show: %s", got)
 	}
 	out.Reset()
-	showCalls([]store.Invocation{{Outcome: "from_a_newer_mola", Detail: "why"}}, "step x: why", &out)
+	work{calls: []store.Invocation{{Outcome: "from_a_newer_mola", Detail: "why"}}}.show("step x: why", &out)
 	if got := out.String(); !strings.Contains(got, "from_a_newer_mola") || strings.Contains(got, "why") {
 		t.Errorf("show: %s", got)
 	}

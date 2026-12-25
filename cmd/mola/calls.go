@@ -5,24 +5,34 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
 func cmdCalls(ctx context.Context, st *store.Store, args []string, out io.Writer) error {
 	fs := newFlags("calls")
 	prompts := fs.Bool("prompts", false, "print the prompt of each call")
+	hooks := fs.Bool("hooks", false, "print the results of the hooks around the calls")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: mola calls [-prompts] <run-id>")
+	if fs.NArg() != 1 || *prompts && *hooks {
+		return fmt.Errorf("usage: mola calls [-prompts | -hooks] <run-id>")
 	}
 	run, err := st.LookupRun(ctx, fs.Arg(0))
 	if err != nil {
 		return err
+	}
+	if *hooks {
+		results, err := st.HookResults(ctx, run.ID)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(results)
 	}
 	calls, err := st.Invocations(ctx, run.ID)
 	if err != nil {
@@ -60,14 +70,17 @@ func printPrompts(ctx context.Context, st *store.Store, run string, calls []stor
 	return nil
 }
 
-func callName(c store.Invocation) string {
+func callName(c store.Invocation) string { return branchName(c.Branch) + c.Agent }
+
+// branchName says which of a step's calls this is, "" for its only one.
+func branchName(branch int) string {
 	switch {
-	case c.Branch >= 0:
-		return fmt.Sprintf("b%d %s", c.Branch, c.Agent)
-	case c.Branch == -2:
-		return "judge " + c.Agent
+	case branch >= 0:
+		return fmt.Sprintf("b%d ", branch)
+	case branch == -2:
+		return "judge "
 	}
-	return c.Agent
+	return ""
 }
 
 // callLine sums up a call for mola show. The outcome is printed as saved, so
@@ -86,14 +99,62 @@ func callLine(c store.Invocation) string {
 	return strings.Join(parts, " · ") + "  [" + c.Duration(time.Now()).Round(time.Millisecond).String() + "]"
 }
 
-// showCalls prints the calls of one step. The reason for a failure is left out
-// if the step's error already gives it.
-func showCalls(calls []store.Invocation, stepError string, out io.Writer) {
+// work is what one step did: its agent calls and the hooks around them.
+type work struct {
+	step  string
+	calls []store.Invocation
+	hooks []store.HookResult
+}
+
+// readWork returns a run's calls and hooks by step sequence number.
+func readWork(ctx context.Context, st *store.Store, run string) (map[int]work, error) {
+	calls, err := st.Invocations(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	hooks, err := st.HookResults(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	out := map[int]work{}
 	for _, c := range calls {
-		fmt.Fprintln(out, "call: "+displayName(callLine(c)))
-		if c.Detail != "" && !strings.Contains(stepError, c.Detail) {
-			fmt.Fprintln(out, "      "+displayName(truncate(strings.Join(strings.Fields(c.Detail), " "), 500)))
+		w := out[c.Seq]
+		w.step, w.calls = c.Step, append(w.calls, c)
+		out[c.Seq] = w
+	}
+	for _, h := range hooks {
+		w := out[h.Seq]
+		w.step, w.hooks = h.Step, append(w.hooks, h)
+		out[h.Seq] = w
+	}
+	return out, nil
+}
+
+// show prints each call between its hooks, then the hooks that stopped a call.
+// A reason is left out if the step's error already gives it.
+func (w work) show(stepError string, out io.Writer) {
+	line := func(what, detail string) {
+		fmt.Fprintln(out, displayName(what))
+		if detail != "" && !strings.Contains(stepError, detail) {
+			fmt.Fprintln(out, "      "+displayName(truncate(strings.Join(strings.Fields(detail), " "), 500)))
 		}
+	}
+	left := w.hooks
+	hooks := func(on string, branch int) {
+		for _, h := range left {
+			if h.On == on && h.Branch == branch {
+				line("hook: "+hookLine(h), h.Reason)
+			}
+		}
+		left = slices.DeleteFunc(slices.Clone(left), func(h store.HookResult) bool { return h.On == on && h.Branch == branch })
+	}
+	for _, c := range w.calls {
+		hooks(config.Before, c.Branch)
+		line("call: "+callLine(c), c.Detail)
+		hooks(config.After, c.Branch)
+	}
+	for _, h := range left {
+		line("hook: "+hookLine(h), h.Reason)
 	}
 }
 
