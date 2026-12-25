@@ -531,7 +531,7 @@ Run `./mola -C examples/starter run best-of-n` offline, then pass its run ID or 
 
 For isolated branches the record also includes the source repository, path, branch, base and observed HEAD when available. `checkout_state` describes the checkout at inspection, not whether the path still exists. **The commit SHA doesn't capture uncommitted edits.** Inspect dirty worktrees before removing them.
 
-After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup, and so does a lock or an initialized submodule, because Git refuses to remove those worktrees. Mola never commits, merges or publishes changes automatically.
+After saving the step and candidates, Mola removes only clean, unchanged losing worktrees. It retains branches, winners, dirty or unverified checkouts, and all worktrees when no winner was selected. Even ignored files can prevent cleanup, and so does a lock or an initialized submodule, because Git refuses to remove those worktrees. Git filters that an agent set up don't run for this; see [Filters](docs/agent-limits.md#filters). Mola never commits, merges or publishes changes automatically.
 
 ### Opt-in tracked checkpoints
 
