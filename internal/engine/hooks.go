@@ -46,6 +46,13 @@ func (h *hookError) Error() string {
 
 func (h *hookError) Unwrap() error { return h.cause }
 
+// undecided reports whether err means that a hook kept Mola from learning how
+// good the agent's work is: there was none, or nobody could judge it.
+func undecided(err error) bool {
+	var h *hookError
+	return brokenAfter(err) || errors.As(err, &h) && h.on == config.Before
+}
+
 // brokenAfter reports whether err means that nobody could judge the result.
 func brokenAfter(err error) bool {
 	var h *hookError

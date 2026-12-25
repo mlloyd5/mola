@@ -75,6 +75,8 @@ checks:
 
 **A process that a hook leaves running** isn't stopped or waited for. If it still holds the hook's output, as in `npm run dev &`, Mola gives up on that output after 6 seconds and goes by the hook's exit code. Redirect it to avoid the wait: `npm run dev >dev.log 2>&1 &`.
 
+A [pool](../README.md#agent-pools) learns nothing from a call that a `before` hook stopped or whose `after` hook broke. If that ends a parallel step before a branch was chosen, it learns nothing from the other branches that passed either. A refused result is a loss.
+
 The reason for a refusal is the end of what the command printed, up to 4 KB, with [secrets](../README.md#secrets-in-saved-data) replaced. It is saved as the step's error, so `mola memory search` finds it.
 
 ### Retries

@@ -485,6 +485,9 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	// commits is the project's doing, not the agent's.
 	hooks := e.callHooks(rs, tctx, stepID, poolOrAgent, agentName, workdir, env)
 	if err := hooks.before(ctx); err != nil {
+		if selected != nil {
+			selected.void, selected.known = true, true // no call, so no cost
+		}
 		return harness.Result{}, agentName, err
 	}
 	if agent.Isolated() {
@@ -560,6 +563,9 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	}
 	if err == nil {
 		err = hooks.after(ctx, r.Text)
+		if selected != nil {
+			selected.void = undecided(err)
+		}
 	}
 	return r, agentName, err
 }

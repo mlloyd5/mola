@@ -440,3 +440,38 @@ func TestHookLeavesAProcessBehind(t *testing.T) {
 		t.Error(status, exit, reason)
 	}
 }
+
+// An arm learns nothing from a call that a hook prevented or couldn't judge.
+func TestHooksAndPoolRewards(t *testing.T) {
+	const branches = "steps:\n  x: {parallel: {agent: p, count: 2, prompt: hi, select: %s}, %s: [{name: h, run: '%s'}]}\n"
+	const prompt = "steps:\n  x: {agent: p, prompt: hi, %s: [{name: h, run: '%s'}]}\n"
+	for _, c := range []struct{ name, pool, flow, want string }{
+		{"before stops one branch", "pool: [a, b], reward: winner", fmt.Sprintf(branches, "vote", "before", "test $MOLA_BRANCH_INDEX != 1"), "- 1"},
+		{"after refuses one branch", "pool: [a, b], reward: winner", fmt.Sprintf(branches, "vote", "after", "test $MOLA_BRANCH_INDEX != 1"), "0 1"},
+		// Nobody was chosen, so the other branch didn't lose either.
+		{"after breaks in one branch", "pool: [a, b], reward: winner", fmt.Sprintf(branches, "vote", "after", "test $MOLA_BRANCH_INDEX != 1 || exit 2"), "- -"},
+		{"a call that didn't start has a known price", "reward: run, cost_weight: 1, pool: [a]", fmt.Sprintf(branches, "all", "before", "test $MOLA_BRANCH_INDEX != 1"), "- 1"},
+		{"the judge's hook breaks", "pool: [a, b], reward: winner", "steps:\n  x: {parallel: {agent: p, count: 2, prompt: hi, select: judge, judge: env-agent}}\n", "- -"},
+		{"before", "pool: [a, b], reward: run", fmt.Sprintf(prompt, "before", "exit 1"), "-"},
+		{"after refuses", "pool: [a, b], reward: run", fmt.Sprintf(prompt, "after", "exit 1"), "0"},
+		{"after breaks", "pool: [a, b], reward: run", fmt.Sprintf(prompt, "after", "exit 2"), "-"},
+	} {
+		e, fl := setupPool(t, "{strategy: round_robin, "+c.pool+"}", c.flow)
+		if strings.HasPrefix(c.name, "the judge") {
+			e.Project.Hooks = []config.ProjectHook{{Hook: config.Hook{Name: "j", Run: "exit 2"}, On: config.After, Match: config.HookMatch{Agent: config.List[string]{"env-agent"}}}}
+		}
+		r, _ := runFlow(t, e, fl, nil)
+		var got []string
+		for _, p := range pulls(t, e, r.ID) {
+			reward := "-"
+			if p.Reward != nil {
+				reward = fmt.Sprint(*p.Reward)
+			}
+			got = append(got, reward)
+		}
+		slices.Sort(got)
+		if s := strings.Join(got, " "); s != c.want {
+			t.Errorf("%s: %s, want %s (%s)", c.name, s, c.want, r.Error)
+		}
+	}
+}

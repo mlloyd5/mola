@@ -28,6 +28,7 @@ type pull struct {
 	minimize bool
 	cost     float64
 	known    bool
+	void     bool // a hook kept Mola from learning anything about the arm
 }
 
 type poolRun struct {
@@ -122,6 +123,9 @@ func (e *Engine) rewards(rs *runState, status string) map[int64]float64 {
 	}
 	out := make(map[int64]float64)
 	for _, p := range rs.pools.pulls {
+		if p.void {
+			continue
+		}
 		a := e.Project.Agents[p.key.pool]
 		cost, missing := totals[p.key], unknown[p.key]
 		reward := 0.0

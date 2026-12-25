@@ -230,7 +230,7 @@ agents:
     min_pulls: 1                  # try every arm this many times first (in order)
 ```
 
-Members must be concrete agents (no nested pools). Each visit has an `arm_pulls` record. Run-level policies count one pull per arm per run. Ordinary rewards and run status commit together. Runs that are cancelled stay unsettled and never count. The chosen agent is available as `.Steps.<id>.Agent` and as `MOLA_AGENT` in the agent's environment. `mola arms [pool]` shows pulls, mean reward, cost and (for Thompson) the posterior mean of each arm. `examples/starter/flows/bandit-demo.yaml` is an offline demo.
+Members must be concrete agents (no nested pools). Each visit has an `arm_pulls` record. Run-level policies count one pull per arm per run. Ordinary rewards and run status commit together. Runs that are cancelled stay unsettled and never count, and neither do calls that a [hook](docs/hooks.md#results) stopped or couldn't judge. The chosen agent is available as `.Steps.<id>.Agent` and as `MOLA_AGENT` in the agent's environment. `mola arms [pool]` shows pulls, mean reward, cost and (for Thompson) the posterior mean of each arm. `examples/starter/flows/bandit-demo.yaml` is an offline demo.
 
 | Pool reward | Credit |
 |---|---|
