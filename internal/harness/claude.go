@@ -50,6 +50,9 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 		return res, parseErr
 	}
 	res.Outcome, res.Detail = out.outcome(r.ExitCode)
+	if res.Outcome == OK && len(req.Schema) > 0 && res.Structured == nil {
+		res.Outcome, res.Detail = Incomplete, "it has no structured_output, although a schema was asked for"
+	}
 	res.Detail = req.quote(res.Detail)
 	if res.Outcome == OK {
 		return res, nil

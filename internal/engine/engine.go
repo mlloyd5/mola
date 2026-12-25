@@ -67,6 +67,8 @@ type StepState struct {
 	Agreement   float64
 	Votes       map[string]Vote
 	WinnerRepos map[string]any // the winner's paths for every repo
+
+	ReviewState // output: review (see review.go)
 }
 
 // String makes {{.Steps.foo}} print the output.
@@ -121,6 +123,7 @@ type runState struct {
 	ctx       *Context
 	noImprov  map[string]int // per score step
 	pools     poolRun        // agent pool choices (pool.go)
+	review    *review        // while a step with output: review runs
 }
 
 // Run executes flow for ev and returns the finished run record.
@@ -371,6 +374,9 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 
 func (e *Engine) exec(ctx context.Context, fl *config.Flow, st *config.Step, rs *runState) (stepResult, error) {
 	timeout := st.Timeout.D()
+	if st.Output == config.OutputReview {
+		return e.execReview(ctx, st, rs, timeout)
+	}
 	switch st.Kind {
 	case config.KindPrompt:
 		return e.execPrompt(ctx, st, rs, timeout)
@@ -478,7 +484,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
-	if agent.ReadOnly() {
+	if agent.ReadOnly() || rs.review != nil {
 		writeDirs = nil
 	}
 	// First of all that looks at the workspace: what a before hook changes or
@@ -489,6 +495,20 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 			selected.void, selected.known = true, true // no call, so no cost
 		}
 		return harness.Result{}, agentName, err
+	}
+	h, err := e.Project.Harness(agent.Harness)
+	if err != nil {
+		return harness.Result{}, agentName, err
+	}
+	var reviewed *reviewCall // nil unless the step has output: review
+	if rs.review != nil {
+		if reviewed, err = rs.review.call(callBranch(tctx)); err != nil {
+			return harness.Result{}, agentName, err
+		}
+		prompt += reviewed.prompt(h)
+		if tctx.Branch != nil {
+			tctx.Branch.promptHash = digest([]byte(prompt))
+		}
 	}
 	if agent.Isolated() {
 		if prompt, err = withGuidance(ctx, workdir, prompt); err != nil {
@@ -503,10 +523,6 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	}
 	if timeout == 0 {
 		timeout = defaultStepTimeout
-	}
-	h, err := e.Project.Harness(agent.Harness)
-	if err != nil {
-		return harness.Result{}, agentName, err
 	}
 	env = append(env[:len(env):len(env)], "MOLA_AGENT="+agentName)
 	env = append(env, agentEnv(agent)...)
@@ -534,7 +550,16 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if reason := rs.denied.Load(); reason != nil {
 		return harness.Result{}, agentName, errors.New(*reason)
 	}
-	snap, err := e.watch(ctx, agent, workdir, dirs, writeDirs)
+	watched := agent
+	if reviewed != nil {
+		// A reviewer has no business changing anything, whatever its CLI lets
+		// it do.
+		if !agent.ReadOnly() {
+			watched.Access = harness.AccessRead
+		}
+		reviewed.report = e.startReport(ctx, callBranch(tctx), agentName, workdir)
+	}
+	snap, err := e.watch(ctx, watched, workdir, dirs, writeDirs)
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
@@ -545,15 +570,26 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		}
 		return harness.Result{}, agentName, err
 	}
-	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, WriteDirs: writeDirs, Env: env, Unset: unset, Timeout: timeout,
-		Policy: agent.ForHarness(), Price: e.Project.Price(agent), Redact: e.Store.Secrets.Redact})
+	req := harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, WriteDirs: writeDirs, Env: env, Unset: unset, Timeout: timeout,
+		Policy: agent.ForHarness(), Price: e.Project.Price(agent), Redact: e.Store.Secrets.Redact}
+	if reviewed != nil {
+		reviewed.request(&req)
+	}
+	r, err := h.Run(ctx, req)
 	call.Cost, call.Known, call.Estimated, call.Input, call.Output, call.CacheRead = r.CostUSD, r.CostKnown, r.CostEstimated, r.InputTokens, r.OutputTokens, r.CacheReadTokens
 	call.SessionID, call.Turns, call.Denials = r.SessionID, r.Turns, r.Denials
 	r.Outcome, r.Detail = callOutcome(ctx, r, err, timeout)
-	if r.Outcome == harness.Timeout {
+	timedOut := r.Outcome == harness.Timeout
+	unchanged, err := checkWorkspace(ctx, snap, agent.Access, &r, err)
+	// After a timeout the run stops, because nobody knows what the agent was in
+	// the middle of. A reviewer that certainly changed nothing is only
+	// incomplete.
+	if timedOut && (reviewed == nil || !unchanged) {
 		rs.timedOut.Store(true)
 	}
-	err = checkWorkspace(ctx, snap, agent.Access, &r, err)
+	if reviewed != nil {
+		err = reviewed.check(ctx, dirs, &r, err)
+	}
 	call.Outcome, call.Detail = string(r.Outcome), r.Detail
 	if selected != nil {
 		selected.cost, selected.known = call.Cost, call.Known

@@ -1,0 +1,23 @@
+diff --git a/share.sh b/share.sh
+new file mode 100755
+--- /dev/null
++++ b/share.sh
+@@ -0,0 +1,6 @@
++#!/bin/sh
++# Splits a bill: share.sh CENTS PEOPLE prints what each person pays.
++set -eu
++cents=$1
++people=$2
++echo $((cents / people))
+diff --git a/test.sh b/test.sh
+new file mode 100755
+--- /dev/null
++++ b/test.sh
+@@ -0,0 +1,7 @@
++#!/bin/sh
++# The project's own check. It passes, although share.sh is wrong.
++set -eu
++cd "$(dirname "$0")"
++test "$(sh share.sh 100 4)" -eq 25
++test "$(sh share.sh 90 1)" -eq 90
++echo "2 tests passed"

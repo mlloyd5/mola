@@ -19,6 +19,7 @@ var migrations = []string{
 	callLogMigration,
 	searchMigration,
 	hookMigration,
+	findingMigration,
 }
 
 // migrate applies the steps db lacks, all or none. Another process may be

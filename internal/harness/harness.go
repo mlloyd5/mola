@@ -32,7 +32,7 @@ type Request struct {
 	Timeout   time.Duration
 	Policy    Policy
 	// Schema asks for an answer that matches this JSON schema. The answer is in
-	// Result.Structured. Claude Code, Codex and Antigravity take one.
+	// Result.Structured. Only some CLIs take one: see TakesSchema.
 	Schema json.RawMessage
 	// Price, if set, is for a CLI that reports tokens but no cost: Codex and Antigravity.
 	Price *Price
@@ -86,6 +86,16 @@ func New(name string, custom map[string][]string) (Harness, error) {
 		return h, nil
 	}
 	return nil, fmt.Errorf("unknown harness %q", name)
+}
+
+// TakesSchema reports whether h does something with Request.Schema. The prompt
+// has to describe the answer to the others.
+func TakesSchema(h Harness) bool {
+	switch h.(type) {
+	case ClaudeCode, Codex, Antigravity:
+		return true
+	}
+	return false
 }
 
 func (req Request) errWithOutput(what string, r proc.Result) error {

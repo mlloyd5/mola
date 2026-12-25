@@ -108,7 +108,9 @@ agents:
 | `effort`, `commands`, `limits` | Refused. The effort is in the model's name. Use `timeout` as the limit. |
 | `args` | Only `--log-file`. Most other flags can widen access. |
 
-A call is `ok` only if `agy` exits with 0 and status `SUCCESS`, finished normally, was refused nothing and gave an answer. `agy` itself reports success with an empty answer after it refused a tool, so Mola checks each of these. If a tool was refused, the call ends as `denied`, even with an answer. A reviewer that tries `git diff` therefore fails: say in its prompt that it can only read files, and save the diff to a file in its workdir or an attached repo first.
+A call is `ok` only if `agy` exits with 0 and status `SUCCESS`, finished normally, was refused nothing and gave an answer. `agy` itself reports success with an empty answer after it refused a tool, so Mola checks each of these. If a tool was refused, the call ends as `denied`, even with an answer. A reviewer that tries `git diff` therefore fails: say in its prompt that it can only read files, and save the diff to a file in its workdir or an attached repo first. In a step with [`output: review`](reviews.md) Mola does both.
+
+That step's copy of the diff is in the run directory, which is normally ignored by Git. Google doesn't say whether `agy` reads ignored files. If it doesn't, the review ends as `incomplete`, never as a clean one.
 
 What to know before you use it:
 

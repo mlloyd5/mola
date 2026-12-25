@@ -48,10 +48,11 @@ func (e *Engine) watch(ctx context.Context, a config.Agent, workdir string, dirs
 
 // checkWorkspace compares the workspace with the snapshot after a call,
 // however the call ended. A forbidden change becomes the call's outcome; how
-// the call itself ended stays in the detail and in the error.
-func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string, r *harness.Result, err error) error {
+// the call itself ended stays in the detail and in the error. unchanged is true
+// only if Mola could compare everything the agent must leave alone.
+func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string, r *harness.Result, err error) (unchanged bool, _ error) {
 	if snap == nil {
-		return err
+		return false, err
 	}
 	changes, checkErr := snap.Changes(context.WithoutCancel(ctx))
 	if checkErr != nil && len(changes) == 0 {
@@ -59,10 +60,10 @@ func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string
 		if r.Outcome == harness.OK {
 			r.Outcome, r.Detail = harness.Failed, checkErr.Error()
 		}
-		return errors.Join(err, checkErr)
+		return false, errors.Join(err, checkErr)
 	}
 	if len(changes) == 0 {
-		return err
+		return snap.Covers(), err
 	}
 	why := describe(changes, access)
 	if checkErr != nil {
@@ -75,9 +76,9 @@ func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string
 	}
 	r.Outcome = harness.Violation
 	if err != nil {
-		return fmt.Errorf("%s. The call itself failed: %w", why, err)
+		return false, fmt.Errorf("%s. The call itself failed: %w", why, err)
 	}
-	return errors.New(why)
+	return false, errors.New(why)
 }
 
 // maxListed bounds how many paths of one kind an error names.
@@ -89,8 +90,12 @@ func describe(changes []workspace.Change, access string) string {
 		workspace.ChangeControl:   "control files",
 		workspace.ChangeFrozen:    "read-only for this agent",
 	}
-	if access != harness.AccessEdit {
+	switch access {
+	case harness.AccessEdit:
+	case harness.AccessNone, harness.AccessRead:
 		names[workspace.ChangeFrozen] = "although access is " + access
+	default:
+		names[workspace.ChangeFrozen] = "although a reviewer must not change anything"
 	}
 	var parts []string
 	for _, kind := range []string{workspace.ChangeProtected, workspace.ChangeControl, workspace.ChangeFrozen} {

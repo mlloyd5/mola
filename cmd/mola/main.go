@@ -76,6 +76,8 @@ Commands:
   calls -hooks <run-id>  results of the hooks around the calls (JSON)
   memory <command>       search and query what was recorded: describe, search,
                          query (mola memory help)
+  findings [-run ID] [-status S] [-json]  what reviewers found
+  finding <command>      show, reproduce, confirm or dismiss one (mola finding help)
   purge -prompts [-before YYYY-MM-DD] [-yes]  delete saved prompt text, keep hashes
   inbox                  pending, interrupted and quarantined deliveries (JSON)
   inbox <ack|retry> ID    reconcile a stopped delivery (quarantine: ack only)
@@ -85,8 +87,8 @@ Commands:
   arms [-class NAME] [pool] show agent pool (bandit) statistics
 
 The project dir defaults to $MOLA_DIR or the current directory; mola ticket,
-plan, advance and memory use $MOLA_PROJECT first, which runs set for their
-steps, and refuse a directory with no mola.yaml. $MOLA_PROJECTS, with an S, is
+plan, advance, memory, findings and finding use $MOLA_PROJECT first, which runs
+set for their steps, and refuse a directory with no mola.yaml. $MOLA_PROJECTS, with an S, is
 the path of the projects.yaml that projects reads.
 `
 
@@ -102,10 +104,14 @@ func main() {
 }
 
 // exitCode is 13 for a failed ticket guard, so a flow step can
-// tell "read again" from a failure.
+// tell "read again" from a failure. Other errors can bring their own.
 func exitCode(err error) int {
 	if errors.Is(err, ticket.ErrChanged) {
 		return 13
+	}
+	var own exitWith
+	if errors.As(err, &own) {
+		return own.code
 	}
 	return 1
 }
@@ -150,6 +156,9 @@ func run(args []string) (result error) {
 		return nil
 	}
 	cmd, cargs := rest[0], rest[1:]
+	if cmd == "finding" && len(cargs) > 0 && cargs[0] == "reproduce" {
+		defer func() { result = reproduceErr(result) }()
+	}
 
 	lvl := slog.LevelInfo
 	if *verbose {
@@ -168,6 +177,7 @@ func run(args []string) (result error) {
 	// mola.yaml.
 	help := map[string]func([]string, io.Writer) (bool, error){
 		"ticket": ticketHelp, "plan": planHelp, "advance": advanceHelp, "memory": memoryHelp,
+		"findings": noHelp, "finding": findingHelp,
 	}[cmd]
 	if p := os.Getenv("MOLA_PROJECT"); help != nil && p != "" && !flagSet(global, "C") {
 		*dir = p
@@ -223,7 +233,7 @@ func run(args []string) (result error) {
 		if err := warnLimits(context.Background(), proj); err != nil {
 			return err
 		}
-		for _, w := range proj.HookWarnings() {
+		for _, w := range append(proj.HookWarnings(), proj.ReviewWarnings()...) {
 			fmt.Fprintln(os.Stderr, "warning: "+displayName(w))
 		}
 		if *verbose {
@@ -254,6 +264,14 @@ func run(args []string) (result error) {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return cmdMemory(ctx, proj, scan, cargs, os.Stdin, os.Stdout, os.Stderr)
+	}
+	if cmd == "findings" || cmd == "finding" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if cmd == "finding" {
+			return cmdFinding(ctx, proj, scan, cargs, os.Stdout, os.Stderr)
+		}
+		return cmdFindings(ctx, proj, scan, cargs, os.Stdout, os.Stderr)
 	}
 	if cmd == "plan" || cmd == "advance" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -414,14 +432,19 @@ func run(args []string) (result error) {
 }
 
 // redactErr replaces secrets in err's text. The result is still
-// ticket.ErrChanged when err was, so the exit code survives redaction.
+// ticket.ErrChanged when err was, and keeps its exit code.
 func redactErr(s *secret.Scanner, err error) error {
 	msg := err.Error()
 	clean := s.Redact(msg)
 	if clean == msg {
 		return err
 	}
-	return redacted{clean, errors.Is(err, ticket.ErrChanged)}
+	out := redacted{clean, errors.Is(err, ticket.ErrChanged)}
+	var own exitWith
+	if errors.As(err, &own) {
+		return exitWith{out, own.code}
+	}
+	return out
 }
 
 type redacted struct {
@@ -588,11 +611,13 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 			fmt.Printf("error: %s\n", displayText(st.Secrets.Redact(s.Error)))
 		}
 		bySeq[s.Seq].show(s.Error, os.Stdout)
+		reviewed := len(bySeq[s.Seq].reports) > 0
 		delete(bySeq, s.Seq)
 		if s.Judgment != "" {
 			fmt.Println("judge: " + displayName(truncate(s.Judgment, 2000)))
 		}
-		if out := strings.TrimSpace(s.Output); out != "" {
+		// The output of a review is JSON with what was just printed.
+		if out := strings.TrimSpace(s.Output); out != "" && !reviewed {
 			fmt.Println(indent(displayText(truncate(out, 4000))))
 		}
 	}

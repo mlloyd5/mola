@@ -12,7 +12,7 @@ import (
 )
 
 // Kinds are what search looks in, in the order it shows them.
-var Kinds = []string{"output", "error", "prompt", "ticket", "note"}
+var Kinds = []string{"output", "error", "prompt", "ticket", "note", "finding"}
 
 // Writers are who can have written a text. A prompt is always mixed: it holds
 // the flow's words, the event's and earlier outputs.

@@ -53,12 +53,19 @@ const (
 // branch its call's. Then only the outer one is indexed, which says more.
 //
 // So a call's error waits for its step, as outputs do.
+//
+// Of a complete review only the summary is an output, because its findings are
+// indexed on their own: see indexFindings.
 const indexSteps = indexInto + `
 SELECT kind,run_id,seq,branch,step,at,` + indexBody + ` FROM (
  SELECT 'output' kind,s.run_id,s.seq,-1 branch,s.step,s.finished_at at,s.output body FROM steps s
   WHERE NOT EXISTS(SELECT 1 FROM candidates c WHERE c.run_id=s.run_id AND c.seq=s.seq)
+  AND NOT EXISTS(SELECT 1 FROM review_reports v WHERE v.run_id=s.run_id AND v.seq=s.seq AND v.complete)
  UNION ALL
  SELECT 'output',s.run_id,s.seq,c.branch_index,s.step,s.finished_at,c.output FROM steps s JOIN candidates c USING(run_id,seq)
+  WHERE NOT EXISTS(SELECT 1 FROM review_reports v WHERE v.run_id=c.run_id AND v.seq=c.seq AND v.branch=c.branch_index AND v.complete)
+ UNION ALL
+ SELECT 'output',s.run_id,s.seq,v.branch,s.step,s.finished_at,v.summary FROM steps s JOIN review_reports v USING(run_id,seq) WHERE v.complete
  UNION ALL
  SELECT 'output',s.run_id,s.seq,-2,s.step,s.finished_at,j.output FROM steps s JOIN judgments j USING(run_id,seq)
  UNION ALL

@@ -37,7 +37,7 @@ var DefaultLimits = Limits{Rows: 500, Bytes: 256 << 10, Time: 5 * time.Second}
 // columns than this.
 const (
 	maxValue   = 16 << 20
-	maxColumns = 100
+	maxColumns = 125
 )
 
 // grace is how long a query may take to stop when it is told to. SQLite only

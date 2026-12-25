@@ -67,6 +67,8 @@ func populated(t *testing.T) project {
 		check(t, st.StartInvocation(ctx, call))
 		call.Outcome = "ok"
 		check(t, st.EndInvocation(ctx, call))
+		_, err := st.AddReports(ctx, r.id, 1, "work", []store.Report{{Branch: -1, Agent: "a", Findings: []store.Finding{{Severity: "high", Title: "loses " + strings.Fields(r.output)[0], File: "lex.go", Body: "overflows " + r.id}}}})
+		check(t, err)
 		check(t, st.AddStep(ctx, &store.StepRecord{RunID: r.id, Seq: 1, Step: "work", Kind: "prompt", Status: "ok", Output: r.output, StartedAt: at, FinishedAt: at}))
 	}
 	return p
@@ -100,6 +102,7 @@ func TestQueryReadsTheViews(t *testing.T) {
 		"SELECT ticket_id FROM runs WHERE run_id='r1'":                                                  p.bug, // claimed, not in the event
 		"SELECT count(*) FROM runs":                                                                     int64(2),
 		"SELECT count(*) FROM RUNS r JOIN steps USING(run_id) JOIN calls USING(run_id,seq)":             int64(2),
+		"SELECT title||flow||status||branch||coalesce(exit,'none') FROM findings WHERE run_id='r1'":     "loses fixedfixcandidate-1none",
 		"SELECT holdout FROM runs WHERE run_id='r2'":                                                    int64(1),
 		"SELECT output FROM calls WHERE run_id='r1'":                                                    "fixed the parser\nwith a guard",
 		"SELECT p.text FROM calls JOIN prompts p USING(prompt_sha256) WHERE calls.run_id='r1'":          "please repair r1",
@@ -112,7 +115,7 @@ func TestQueryReadsTheViews(t *testing.T) {
 		"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9) SELECT max(i) FROM n;": int64(9),
 		"SELECT run_id FROM run_search WHERE run_search MATCH 'parsers AND guard'":                      "r1", // stemmed
 		"SELECT snippet(run_search,-1,'[',']','…',3) FROM run_search WHERE run_search MATCH 'repair'":   "please [repair] r1",
-		"SELECT count(*) FROM run_search":                                                               int64(2),
+		"SELECT count(*) FROM run_search":                                                               int64(3),
 		"SELECT field FROM ticket_search WHERE ticket_search MATCH 'tokenizer' ORDER BY rank":           "note",
 		"SELECT flow FROM runs r JOIN run_search s USING(run_id) WHERE s.run_search MATCH 'guard'":      "fix",
 	} {
@@ -127,7 +130,7 @@ func TestHoldoutRunsAreHiddenFromRuns(t *testing.T) {
 	p := populated(t)
 	p.InRun = true
 	m := open(t, p.Options)
-	for _, v := range []string{"runs", "steps", "calls", "prompts"} {
+	for _, v := range []string{"runs", "steps", "calls", "findings", "prompts"} {
 		if n := one(t, m, "SELECT count(*) FROM "+v); n != int64(1) {
 			t.Errorf("%s has %v rows", v, n)
 		}
@@ -171,7 +174,7 @@ func TestSearchForManyWords(t *testing.T) {
 	}
 	long := Search{Words: "parser " + many.String() + "tokenizer", Any: true, Limit: 5}
 	groups, err := m.Search(t.Context(), long)
-	if err != nil || groups[0].Total != 1 || groups[3].Total != 1 || groups[4].Total != 0 {
+	if err != nil || groups[0].Total != 1 || groups[3].Total != 1 || groups[4].Total != 0 || groups[5].Total != 0 {
 		t.Error("want what the first words find:", groups, err)
 	}
 	if n := long.Unused(); n != 5002-maxAny {
@@ -392,7 +395,7 @@ func TestDescribeMatchesTheTables(t *testing.T) {
 	m := open(t, populated(t).Options)
 	tables, err := m.Describe(t.Context())
 	check(t, err)
-	if len(tables) != 9 {
+	if len(tables) != 10 {
 		t.Fatal(tables)
 	}
 	for _, x := range tables {
@@ -452,6 +455,9 @@ func TestSearch(t *testing.T) {
 		{Search{Words: "parser", Since: time.Now().Add(-time.Hour)}, output + " " + bug},
 		{Search{Words: `guard" OR body:x (`}, ""}, // text, not FTS5 syntax
 		{Search{Words: "hiddenholdoutanswer"}, ""},
+		{Search{Words: "overflow"}, "finding:r1/" + p.bug + ":run"},
+		{Search{Words: "overflow", Writer: "mixed"}, ""},
+		{Search{Words: "fixed", Kinds: []string{"finding"}, Flow: "fix"}, "finding:r1/" + p.bug + ":run"},
 	} {
 		if got := found(c.s); got != c.want {
 			t.Errorf("%+v\n got %s\nwant %s", c.s, got, c.want)

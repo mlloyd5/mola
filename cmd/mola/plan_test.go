@@ -661,13 +661,18 @@ steps:
     next: pick
   pick: {agent: pool, prompt: x, timeout: 90s, next: test}
   test: {gate: "go   test\n./...", then: done, else: fail}
+  look: {agent: other, prompt: x, output: review, review_input: "{{ .RunDir }}/x.diff"}
+  check:
+    parallel: {agent: coder, count: 2, prompt: x}
+    output: review
+    review_input: x.diff
 `)
 	p, err := config.Load(b.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"f: 4 steps, a run stops at $5.00 or 2h or 50 step visits, at most 3 runs for the same issue",
+		"f: 6 steps, a run stops at $5.00 or 2h or 50 step visits, at most 3 runs for the same issue",
 		"  think  agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1h)",
 		"           hooks: before clean, after tests (retries 2)",
 		"  many   1 at once, agent echo: echo, no model call (30m)",
@@ -678,6 +683,11 @@ steps:
 		"           hooks for coder: before clean",
 		"           hooks for other: none",
 		"  test   gate: go test ./... (30m)",
+		"  look   review of {{ .RunDir }}/x.diff, by:",
+		"           agent other: codex, its default model, access not limited, cost not known (30m)",
+		"  check  review of x.diff, by:",
+		"           2 at once, agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1h)",
+		"           hooks: before clean",
 	}
 	if got := preview(p, "f"); !slices.Equal(got, want) {
 		t.Errorf("got  %s\nwant %s", strings.Join(got, "\n"), strings.Join(want, "\n"))

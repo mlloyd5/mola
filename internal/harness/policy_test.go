@@ -88,7 +88,7 @@ func TestOnlySomeHarnessesTakeLimits(t *testing.T) {
 }
 
 func TestClaudeCommandLine(t *testing.T) {
-	fakeClaude(t, `{"subtype":"success","result":"ok"}`, `for a in "$@"; do printf '<%s>' "$a"; done >args; echo "${CLAUDE_CODE_EFFORT_LEVEL-unset} ${OPENAI_API_KEY-unset}" >env`)
+	fakeClaude(t, `{"subtype":"success","result":"ok","structured_output":{}}`, `for a in "$@"; do printf '<%s>' "$a"; done >args; echo "${CLAUDE_CODE_EFFORT_LEVEL-unset} ${OPENAI_API_KEY-unset}" >env`)
 	t.Setenv("CLAUDE_CODE_EFFORT_LEVEL", "low")
 	t.Setenv("OPENAI_API_KEY", "k")
 	dir := t.TempDir()

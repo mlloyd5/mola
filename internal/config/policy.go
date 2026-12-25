@@ -240,9 +240,10 @@ func blames(watched, dir string, whole bool) bool {
 }
 
 // checkSharedWorkdir refuses branches that share a directory if one is checked
-// and another can write: Mola couldn't tell whose change it found.
+// and another can write: Mola couldn't tell whose change it found. Reviewers
+// all have to leave it alone, so there a change counts against every one.
 func (p *Project) checkSharedWorkdir(st *Step) error {
-	if st.Parallel.Worktree {
+	if st.Parallel.Worktree || st.Output == OutputReview {
 		return nil
 	}
 	type run struct {
@@ -283,6 +284,7 @@ type Use struct {
 	Flow, Step, Agent string
 	Dir               string // empty if the workdir depends on the run
 	Worktree          bool   // in a new worktree of Dir
+	Review            bool   // as a reviewer, which must not change anything
 }
 
 // Uses lists where flows run agents.
@@ -296,7 +298,7 @@ func (p *Project) Uses() []Use {
 					if wd == "" {
 						wd = p.Agents[m].Workdir
 					}
-					out = append(out, Use{name, st.ID, m, p.literalDir(wd), worktree})
+					out = append(out, Use{name, st.ID, m, p.literalDir(wd), worktree, st.Output == OutputReview})
 				}
 			}
 			switch {

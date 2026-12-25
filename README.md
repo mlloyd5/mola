@@ -431,7 +431,7 @@ Agents that work on tickets should load the skill in [docs/skills/mola-tickets/S
 
 ### Search what earlier runs recorded
 
-`mola memory search <words>` searches outputs, errors, prompts, tickets and notes, and `mola memory query "<SELECT ...>"` runs a read-only SQL query over them. Agents can use both to find out what was already tried. See [docs/memory.md](docs/memory.md), the offline example in `examples/memory/` and the skill in [docs/skills/mola-memory/SKILL.md](docs/skills/mola-memory/SKILL.md).
+`mola memory search <words>` searches outputs, errors, prompts, tickets, notes and review findings, and `mola memory query "<SELECT ...>"` runs a read-only SQL query over them. Agents can use both to find out what was already tried. See [docs/memory.md](docs/memory.md), the offline example in `examples/memory/` and the skill in [docs/skills/mola-memory/SKILL.md](docs/skills/mola-memory/SKILL.md).
 
 ### Moving a project from Beads
 
@@ -468,7 +468,7 @@ Each step has exactly one kind:
 | score  | `score` (prints a number or `{"score": n}`), `goal`, `minimize`, `patience` | `then` / `else` / `regress` / `plateau` |
 | parallel | `parallel:` block (see below), `before`, `after`, `skip_hooks` | `next` |
 
-Shared keys: `output: json` parses the output (this tolerates prose and code fences around the JSON), `timeout`, and `max_visits`. The targets `done` and `fail` end the run. A step with no `next` ends the run successfully. The first step listed is the start unless `start:` says otherwise.
+Shared keys: `output: json` parses the output (this tolerates prose and code fences around the JSON), `output: review` checks and saves what reviewers find ([docs/reviews.md](docs/reviews.md)), `timeout`, and `max_visits`. The targets `done` and `fail` end the run. A step with no `next` ends the run successfully. The first step listed is the start unless `start:` says otherwise.
 
 **Hill climbing** uses a score step. Each score step keeps its own `.Steps.<id>.Best`, `.HasBest` and `.Scores`. Top-level `.Best` and `.Scores` refer to the current or most recent score objective. It takes `then` once `goal` is met. If the score got worse than the best, it takes `regress` when that is set, for example to revert. After `patience` scores in a row with no improvement, it takes `plateau`, or ends the run with status `plateau` if there is none. Otherwise it takes `else`, which usually loops back to the agent step.
 

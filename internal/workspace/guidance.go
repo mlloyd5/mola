@@ -19,7 +19,7 @@ func Guidance(ctx context.Context, dir string) (name, text string, err error) {
 		return "", "", err
 	}
 	for _, name := range []string{"CLAUDE.md", "AGENTS.md"} {
-		text, err := readCommitted(ctx, repo.root, name)
+		text, _, err := readCommitted(ctx, repo.root, name)
 		if err != nil {
 			return "", "", err
 		}
@@ -36,19 +36,19 @@ func Guidance(ctx context.Context, dir string) (name, text string, err error) {
 }
 
 // readCommitted returns a file at the top of the last commit, following links
-// inside the repository. It is empty if there is no such file.
-func readCommitted(ctx context.Context, root, name string) (string, error) {
+// inside the repository. ok is false if there is no such file.
+func readCommitted(ctx context.Context, root, name string) (text string, ok bool, err error) {
 	out, message, err := runGit(ctx, root, "HEAD:"+name+"\n", "cat-file", "--batch", "--follow-symlinks")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if message != "" {
-		return "", fmt.Errorf("git cat-file in %s: %s", root, message)
+		return "", false, fmt.Errorf("git cat-file in %s: %s", root, message)
 	}
 	header, body, _ := strings.Cut(out, "\n")
 	// The answer is "<id> blob <size>", or says why there is no file.
 	if f := strings.Fields(header); len(f) != 3 || f[1] != "blob" {
-		return "", nil
+		return "", false, nil
 	}
-	return strings.TrimSuffix(body, "\n"), nil
+	return strings.TrimSuffix(body, "\n"), true, nil
 }

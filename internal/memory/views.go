@@ -81,6 +81,18 @@ var views = []view{
  LEFT JOIN {runs}.run_profiles p ON p.run_id=i.run_id WHERE {holdout}`,
 	},
 	{
+		name: "findings", time: "at",
+		about:   "one row per problem a reviewer reported. severity: critical, high, medium, low. status: candidate (nobody has checked it), reproduced, confirmed, refuted, dismissed, invalid (no such file or lines). group_id is shared by findings of one step about overlapping lines. command and exit are the last try to reproduce it; exit 1 showed the problem. head is the commit it is about, dirty 1 if there were other changes",
+		columns: "finding_id,run_id,seq,branch,flow,step,agent,severity,status,title,file,line_start,line_end,body,recommendation,group_id,reason,command,exit,head,dirty,at,decided_at,holdout,writer",
+		query: `SELECT f.id,f.run_id,f.seq,f.branch,r.flow,v.step,v.agent,f.severity,f.status,f.title,f.file,f.line_start,f.line_end,
+ f.body,f.recommendation,f.group_id,f.reason,coalesce(x.command,''),x.exit,v.head,v.dirty,v.at,f.decided_at,coalesce(p.holdout,0),
+ CASE f.decided_at WHEN '' THEN 'run' ELSE 'mixed' END
+ FROM {runs}.findings f JOIN {runs}.review_reports v ON v.run_id=f.run_id AND v.seq=f.seq AND v.branch=f.branch
+ JOIN {runs}.runs r ON r.id=f.run_id
+ LEFT JOIN {runs}.finding_runs x ON x.id=(SELECT max(id) FROM {runs}.finding_runs WHERE finding_id=f.id)
+ LEFT JOIN {runs}.run_profiles p ON p.run_id=f.run_id WHERE {holdout}`,
+	},
+	{
 		name: "prompts", time: "at",
 		about:   "each different prompt once, with the first call that used it and how many did. Join calls on prompt_sha256 for the rest",
 		columns: "prompt_sha256,text,run_id,seq,step,at,calls,writer",
@@ -97,7 +109,7 @@ var views = []view{
 var indexes = []struct{ name, columns, about, empty string }{
 	{
 		name: "run_search", columns: "kind,run_id,seq,branch,step,at,body",
-		about: "the words of outputs, errors and prompts (kind)",
+		about: "the words of outputs, errors, prompts and findings (kind)",
 		empty: "CREATE VIRTUAL TABLE temp.run_search USING fts5(kind,run_id,seq,branch,step,at,body)",
 	},
 	{

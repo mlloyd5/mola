@@ -26,9 +26,9 @@ If the command says memory is off, that is a decision: work without it.
 mola memory search parser timeout
 ```
 
-This finds texts with every word, in five kinds: `output`, `error`, `prompt`,
-`ticket` and `note`. Each has its best 5 hits, the total, and where a hit comes
-from. Use names: a file, a function, an error message, a flow. Words are
+This finds texts with every word, in six kinds: `output`, `error`, `prompt`,
+`ticket`, `note` and `finding`. Each has its best 5 hits, the total, and where a
+hit comes from. Use names: a file, a function, an error message, a flow. Words are
 matched by their stem, so `parse` finds `parsing`.
 
 - Nothing found: use fewer words, or `-any` for texts with only some of them.
@@ -76,6 +76,9 @@ happens: narrow the query, since what you have is only a part.
 - `calls`: each agent call, with its `outcome`, `cost_usd` and
   `prompt_sha256`. For a parallel step, `branch` numbers the attempts, `winner`
   is 1 for the one that was kept, and `output` holds the losers' answers too.
+- `findings`: problems that reviewers reported in code, with `file`, `severity`
+  and `status`. A `candidate` is unchecked and often wrong. `dismissed` means
+  that a person looked and said no, so don't report it again.
 - `prompts`: what agents were asked. Join `calls` on `prompt_sha256`.
 - `tickets`, `notes`, `events`: the backlog, what was written on it, and its
   history. Join on `ticket_id`.

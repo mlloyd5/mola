@@ -104,6 +104,14 @@ func stepText(p *config.Project, st *config.Step) []string {
 		return []string{fmt.Sprintf("%s: %s (%s)", kind, truncate(strings.Join(strings.Fields(text), " "), 60), shortDuration(engine.StepTimeout(st, config.Agent{})))}
 	}
 	switch {
+	case st.Output == config.OutputReview:
+		out := []string{"review of " + truncate(strings.Join(strings.Fields(st.ReviewInput), " "), 60) + ", by:"}
+		same := *st
+		same.Output = ""
+		for _, line := range stepText(p, &same) {
+			out = append(out, "  "+line)
+		}
+		return out
 	case st.Parallel != nil:
 		return parallelText(p, st)
 	case st.Agent != "":

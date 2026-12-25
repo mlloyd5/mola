@@ -1,0 +1,12 @@
+# Three reviewers look at one change, each for something else, and another agent
+# tries to prove them right. No API key or model calls: the agents are scripts
+# with fixed answers. README.md shows how to use real ones.
+agents:
+  correctness: {harness: reviewer, args: [correctness]}
+  security:    {harness: reviewer, args: [security]}
+  skeptic:     {harness: reviewer, args: [skeptic]}
+  prover:      {harness: prover}
+
+harnesses:
+  reviewer: {command: [sh, scripts/reviewer.sh]}
+  prover:   {command: [sh, scripts/prover.sh]}
