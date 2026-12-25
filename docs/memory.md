@@ -30,7 +30,7 @@ The usual way through is from coarse to fine: search for a few words, count and 
 
 Each hit shows its run, step, flow, ticket, time and writer, so you can judge how recent and how trustworthy it is. The score is SQLite's bm25, higher is better. Tickets and notes are in a separate index, so don't compare their scores with the others'.
 
-`-kind`, `-flow`, `-ticket`, `-since YYYY-MM-DD` and `-writer` narrow the search, and `-json` prints it for a program. Only the first 65,536 characters of a text are indexed, and nothing after the line that starts search results. Otherwise a flow that puts them in a prompt would find its own earlier searches.
+`-kind`, `-flow`, `-ticket`, `-since YYYY-MM-DD` and `-writer` narrow the search, and `-json` prints it for a program. Only the first 65,536 characters of a text are indexed, and nothing after the line that starts search results. Otherwise a flow that puts them in a prompt would find its own earlier searches. A step's texts can be found once it has ended. The first search after an upgrade adds the runs from before it. One that was killed is added when it has been silent for a day.
 
 **Who wrote it.** `writer` is `operator`, `run` or `mixed`. Outputs and errors are from a run. A prompt is always mixed, since it holds the flow's words, the event's and earlier outputs. A note has the writer of its event. A ticket is the operator's if the operator created it and made every edit; a run that claimed it or added a note didn't change its text. `-writer operator` therefore finds what a person wrote down as a task, not what an agent said about it.
 

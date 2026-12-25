@@ -131,11 +131,15 @@ const (
 	batchPause = 150 * time.Millisecond
 )
 
-// unindexed selects the finished runs of the backlog. One that is still
-// running, in an older Mola, has more to come.
-const unindexed = " FROM search_backlog WHERE run_id NOT IN (SELECT id FROM runs WHERE status='running')"
+// unindexed selects the runs of the backlog that have ended. One that is still
+// running, in an older Mola, has more to come. A killed one keeps that status
+// but has no heartbeat, and a day without one is longer than most computers
+// sleep.
+const unindexed = ` FROM search_backlog WHERE run_id NOT IN (
+ SELECT r.id FROM runs r LEFT JOIN run_activity a ON a.run_id=r.id
+ WHERE r.status='running' AND max(unixepoch(r.started_at),coalesce(a.heartbeat,0))>unixepoch()-86400)`
 
-// SearchBacklog counts the finished runs that aren't in the index yet.
+// SearchBacklog counts the ended runs that aren't in the index yet.
 func (s *Store) SearchBacklog(ctx context.Context) (n int, err error) {
 	err = s.db.QueryRowContext(ctx, "SELECT count(*)"+unindexed).Scan(&n)
 	return n, err

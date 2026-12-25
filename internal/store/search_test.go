@@ -284,6 +284,29 @@ func TestOldRunsAreIndexedLater(t *testing.T) {
 	}
 }
 
+// A killed Mola leaves its run with the status running for good.
+func TestKilledRunsAreIndexed(t *testing.T) {
+	s, _ := openT(t)
+	for _, id := range []string{"dead", "deadinstep", "asleep", "new"} {
+		history(t, s, id, false)
+		if id != "dead" {
+			if err := s.StartStep(t.Context(), id, 10, "s", "shell", 1, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	beforeIndex(t, s)
+	exec(t, s.db, "UPDATE runs SET started_at='2026-01-02T03:04:05.678Z' WHERE id!='new'")
+	exec(t, s.db, "UPDATE run_activity SET heartbeat=unixepoch()-90000 WHERE run_id='deadinstep'")
+	exec(t, s.db, "UPDATE run_activity SET heartbeat=unixepoch()-80000 WHERE run_id='asleep'")
+	if err := s.IndexBacklog(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := indexed(t, s, "outputword"); got != "output dead/1/-1, output deadinstep/1/-1" {
+		t.Error("want the runs without a heartbeat for a day:", got)
+	}
+}
+
 func TestBacklogStopsAndGoesOn(t *testing.T) {
 	s, _ := openT(t)
 	at := time.Now()
