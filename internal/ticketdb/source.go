@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/ticket"
 )
@@ -71,7 +72,8 @@ func (t Ticket) Common() ticket.Ticket {
 	if i := slices.IndexFunc(t.Links, func(l Link) bool { return l.Kind == Parent }); i >= 0 {
 		epic = t.Links[i].Other
 	}
-	return ticket.Ticket{ID: t.ID, Title: t.Title, Description: t.Description, Acceptance: t.Acceptance,
+	updated, _ := time.Parse(time.RFC3339Nano, t.UpdatedAt)
+	return ticket.Ticket{Updated: updated, ID: t.ID, Title: t.Title, Description: t.Description, Acceptance: t.Acceptance,
 		Type: t.Type, Priority: t.Priority, Labels: t.Labels, Status: t.Status, Assignee: t.Assignee,
 		Revision: strconv.FormatInt(t.Revision, 10), ApprovedFlow: t.ApprovedFlow, Epic: epic}
 }

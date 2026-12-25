@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/event"
@@ -29,6 +30,7 @@ type Ticket struct {
 	Status      string
 	Assignee    string
 	Revision    string
+	Updated     time.Time // when it last changed
 	// Epic is the ticket this one is part of, or "".
 	Epic string
 	// ApprovedFlow is the flow the operator's approval was for, or "" if
