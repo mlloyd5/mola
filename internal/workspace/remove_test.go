@@ -117,6 +117,36 @@ func TestTrustEndsWhenTheFirstAgentStarts(t *testing.T) {
 	has("filter.hook.clean")
 }
 
+// Worktrunk would look whether the branch is merged, which runs merge drivers.
+func TestRemoveRunsNoMergeDriver(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("wt"); err != nil {
+		t.Skip("Worktrunk not installed")
+	}
+	dir, ran := guarded(t), filepath.Join(t.TempDir(), "ran")
+	w, err := (&Batch{Backend: Worktrunk}).Create(t.Context(), dir, t.TempDir(), "r", "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tree := range []string{dir, w.Root} {
+		write(t, tree, "main.go", "changed in "+tree+"\n")
+		run(t, tree, "commit", "-qam", "x")
+	}
+	run(t, dir, "config", "merge.x.driver", "touch '"+ran+"'")
+	write(t, dir, ".git/info/attributes", "* merge=x\n")
+	head, err := w.head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Remove(t.Context(), head); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("it ran")
+	}
+	run(t, dir, "rev-parse", "--verify", w.Branch)
+}
+
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)

@@ -638,7 +638,7 @@ settings:
     backend: worktrunk  # git | worktrunk
 ```
 
-The experimental adapter requires `wt switch` with `--base`, `--path`, `--no-cd`, and `wt remove` with `--foreground --no-delete-branch`. Both use `--no-hooks` to skip Worktrunk hooks. Optionally enable `settings.workspace.project_vars: true` to write a short attempt label, score and winner/failure indicator to the candidate branch's `mola` variable after persistence. Inspect with `wt config state vars get mola --branch <branch>` or configure a `wt list` custom column with `template = "{{ vars.mola }}"`. This projection is advisory; SQLite remains authoritative. Mola checks the checkout branch and revision before launching a worker. A missing or incompatible binary fails the branch rather than silently switching backends. Worktrees are not security sandboxes.
+The experimental adapter requires `wt switch` with `--base`, `--path`, `--no-cd` and `--no-hooks`, which skips Worktrunk hooks. Mola removes worktrees with `git worktree remove`, which keeps the branch and what Worktrunk recorded about it. Optionally enable `settings.workspace.project_vars: true` to write a short attempt label, score and winner/failure indicator to the candidate branch's `mola` variable after persistence. Inspect with `wt config state vars get mola --branch <branch>` or configure a `wt list` custom column with `template = "{{ vars.mola }}"`. This projection is advisory; SQLite remains authoritative. Mola checks the checkout branch and revision before launching a worker. A missing or incompatible binary fails the branch rather than silently switching backends. Worktrees are not security sandboxes.
 
 ## Hooks and checks
 

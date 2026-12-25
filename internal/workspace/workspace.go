@@ -268,26 +268,34 @@ func (w *Checkout) gitPathExists(ctx context.Context, name string) (bool, error)
 	return err == nil, err
 }
 
-// Remove only retires an unchanged, clean checkout. Neither backend may
-// force-remove files or delete the candidate branch.
+// Remove only retires an unchanged, clean checkout. It never force-removes files
+// or deletes the candidate branch. Worktrunk would do the same, and keep its
+// notes about the branch, but first look with a merge whether the branch is
+// merged. That runs merge drivers of the repository's config.
 func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
 	err := w.CheckRemovable(ctx, recordedHead)
 	if err != nil {
 		return err
 	}
-	// Both look at the files first, as Inspect did.
+	// Git looks at the files first, as Inspect did.
 	env, err := w.overrides(ctx)
 	if err != nil {
 		return err
 	}
-	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_CONFIG_PARAMETERS="+
-		strings.TrimSpace(os.Getenv("GIT_CONFIG_PARAMETERS")+" 'core.fsmonitor=false' 'core.hooksPath=/dev/null' 'diff.autoRefreshIndex=false'"))
-	if w.Backend == Worktrunk {
-		_, err = commandWith(ctx, w.Repo, env, "wt", "remove", "--no-delete-branch", "--foreground", "--no-hooks", w.Root)
-	} else {
-		_, err = commandWith(ctx, w.Repo, env, Git, "worktree", "remove", w.Root)
-	}
+	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1",
+		gitConfig("core.fsmonitor=false", "core.hooksPath=/dev/null", "diff.autoRefreshIndex=false"))
+	_, err = commandWith(ctx, w.Repo, env, Git, "worktree", "remove", w.Root)
 	return err
+}
+
+// gitConfig is the environment that adds settings to the owner's own ones of
+// this kind, for each Git that a command starts.
+func gitConfig(settings ...string) string {
+	all := os.Getenv("GIT_CONFIG_PARAMETERS")
+	for _, s := range settings {
+		all += " '" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	return "GIT_CONFIG_PARAMETERS=" + strings.TrimSpace(all)
 }
 
 // command runs a program that the owner's setup may change. To only look at a
