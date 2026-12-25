@@ -1,0 +1,116 @@
+# Agent limits
+
+An agent can say in `mola.yaml` what it may do. Mola turns that into flags for the agent's CLI, refuses what the CLI can't express, and compares the workspace after every call.
+
+```yaml
+agents:
+  reviewer:
+    harness: claude-code
+    model: claude-opus-5-6
+    access: read                    # none | read | edit | full
+    limits: {turns: 30, usd: 2}     # for one call
+    effort: high
+  builder:
+    harness: claude-code
+    access: edit
+    commands: ["go test *", "go vet *"]
+    protect: ["**/*_test.go", "scripts/checks/**"]
+    timeout: 45m
+```
+
+```bash
+mola validate          # refuses what can't work, and warns about what is only partly covered
+mola agents            # what each agent may do, the flags its CLI gets, and what nothing enforces
+```
+
+Every field is optional. An agent without them runs as it did before: Mola adds no flag and checks nothing.
+
+**This is not a sandbox.** It catches mistakes by a well-meaning agent and shows you when something it shouldn't touch has changed. It doesn't limit the network or the rest of the machine, and Mola doesn't undo a change it finds.
+
+## Fields
+
+| Field | Meaning |
+|---|---|
+| `access` | What the agent may do to files. See below. |
+| `commands` | With `access: edit`: shell commands that run without asking, as patterns. Others are denied, except the few that the CLI allows by itself. |
+| `limits.turns`, `limits.usd` | The most turns and dollars one call may use. The CLI enforces both, and the call ends as `limit_turns` or `limit_cost`. |
+| `isolate` | Ignore the CLI settings, hooks and MCP servers of both the user and the repository. The default is `true` for `none` and `read`, otherwise `false`. |
+| `effort` | The model's effort: `low`, `medium`, `high`, `xhigh` or `max`. |
+| `protect` | Files the agent may not change, as patterns relative to its workdir. |
+| `env_pass` | Names of other vendors' credentials that the agent may see. |
+| `memory` | `off` keeps this agent from using memory. A flow can set it too. |
+
+`timeout` works as before and applies to one call as well. Set these fields on a pool's members, not on the pool.
+
+## Access
+
+| Level | Claude Code gets | Mola checks after the call |
+|---|---|---|
+| `none` | No tools. The prompt has to contain everything. | Nothing changed |
+| `read` | `Read`, `Grep` and `Glob`. No shell, web or MCP tools. | Nothing changed |
+| `edit` | File edits in the workdir and attached repos, and `commands`. | No control file and no read-only repo changed, nor the project's checkout if the agent has its own worktree |
+| `full` | No permission flags from Mola: set them in `args`. | No control file changed |
+
+Mola never passes a flag that turns off permission checks. An agent with `full` needs you to choose one in `args`, or Claude Code denies whatever it would have asked about. `mola agents` prints your `args` as "set by you, not checked".
+
+`args` can't contradict these fields. For example, `--permission-mode` is an error on an agent with `access: edit`, and so is `--max-turns` with `limits.turns`.
+
+A command pattern is compared with the text of the command. It isn't a boundary: `go test *` can run any program that a test starts.
+
+## What Mola compares
+
+Mola records the workspace before the call and compares it afterwards, also when the call failed or timed out.
+
+- **Everything**, for `none` and `read`: the commit, branch, branches and tags, and changed files of the workdir's checkout and of each attached repo.
+- **Outside the workdir**, for `edit`: the files of attached repos without `write: true`. If the agent works in a worktree that Mola created, also the commit, branch and files of the project's own checkout.
+- **Control files**, for every level: `mola.yaml`, `flows/`, each `prompt_file`, Git hooks and Git config, and what agent CLIs load from a repository: `.claude/`, `.codex/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `.mcp.json`. Mola looks for the last group in the project directory and from the workdir up to the top of its checkout.
+- **`protect`** patterns, with or without `access`: every matching file, including new ones and ones that Git ignores. Patterns are [Git globs](https://git-scm.com/docs/gitglossary#Documentation/gitglossary.txt-glob): `*` stays inside a directory, `**/` matches any depth. They also apply inside each repo the agent may write.
+
+Commits count. An agent that commits a changed test and then restores the file has still changed it. Committing a protected file as it already was is fine, so one step can write tests and the next can commit them.
+
+If something changed that shouldn't have, the call ends as `violation`, its step fails and the error lists the paths. A parallel branch becomes a failed candidate. The cost and the answer are saved as usual. **Nothing is reverted**: look at the change, then keep or undo it yourself.
+
+### Changes by something else
+
+Mola can't see who changed a file, which is why the message says "by the agent or by something else". These also end a call as `violation`:
+
+- You edit or commit in the same checkout while the agent works there. With `edit` in a worktree, that includes the project's own checkout.
+- With `none` or `read`, someone makes a branch or tag anywhere in the repository, including in another worktree.
+- Another flow changes the same directory. `mola validate` warns about flows with a trigger where that can happen.
+
+Run agents that write in worktrees (`parallel` with `worktree: true`), and give a long call a checkout that nobody else is using. In a parallel step without worktrees, `validate` refuses to combine a checked agent with another one that can write in the same workdir.
+
+Mola's state directory, `.claude/worktrees/`, branches named `mola/…` and remote-tracking branches are left out, since Mola, other sessions and background fetches change those.
+
+### What isn't compared
+
+- Files that Git ignores, unless they are control files or match `protect`, and files added to a directory that is itself untracked.
+- Anything outside the directories above, and commits an `edit` agent makes on a branch that isn't checked out when the call ends.
+- Mola's databases. Agents write to them legitimately, through `mola ticket`.
+- Everything but control files, if the workdir isn't in a Git repository. `mola validate` says so. `protect` needs Git, and without it the call doesn't start.
+
+Files over 32 MB are compared by size and time, not content.
+
+## Isolation
+
+A repository can carry settings, hooks and MCP servers that a CLI loads without asking. An isolated agent ignores them, and yours too. That includes any login helper or environment variables in your `settings.json`, so log in with the CLI itself or export the key. Settings that an administrator manages still apply.
+
+The CLI then doesn't read the project's `CLAUDE.md` either, so Mola puts it at the start of the prompt, under the heading "Project guidance". Mola takes `CLAUDE.md`, or else `AGENTS.md`, from the top of the workdir's repository as of its last commit, up to 32 KB. An uncommitted edit by an earlier agent has no effect. Files that it imports with `@` aren't added, except that a `CLAUDE.md` with only `@AGENTS.md` in it gives you `AGENTS.md`. The prompt that Mola [saves](calls.md#saved-prompts) includes the guidance.
+
+## Credentials
+
+An agent with `access` doesn't inherit other vendors' API keys from Mola. For `claude-code` these are the OpenAI, Google, OpenRouter, xAI, Groq, Mistral and DeepSeek keys. To let one through, name it in `env_pass`. A key set in the agent's own `env` is kept, and so are all other variables, such as `GITHUB_TOKEN` and `AWS_*`.
+
+## Memory
+
+`memory: off` on an agent or a flow sets `MOLA_MEMORY=off` for it and turns off Claude Code's own auto memory. On a flow it covers every agent, and its scripts get `MOLA_MEMORY=off` too. If either says `off`, memory is off. Use it where an earlier answer would spoil a comparison.
+
+## Harnesses
+
+| | `access`, `commands`, `limits`, `isolate`, `effort` | `protect`, `memory` |
+|---|---|---|
+| `claude-code` | yes | yes |
+| `echo` | accepted; it calls no model and changes nothing | yes |
+| `codex`, `pi`, `opencode`, custom | refused | yes |
+
+For a harness that can't take them, use its own options in `args`. `limits.usd` is Claude Code's own estimate, checked after each reply, so a call can end somewhat above it. For limits on a whole run, see [Limits](../README.md#limits).
