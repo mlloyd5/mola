@@ -96,7 +96,7 @@ steps:
   say: {shell: 'echo line {{ .Event.line }}'}
 ```
 
-The cursor is saved together with the events, so none is lost if Mola stops in between.
+The cursor is saved together with the events, so none is lost if Mola stops in between. A large number that an older Mola saved can reach the script once more as `1.766666666e+09`; print cursors as text, as above, to rule that out.
 
 ### cron
 

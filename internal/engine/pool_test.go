@@ -274,27 +274,49 @@ func count(arms []string, arm string) (n int) {
 	return n
 }
 
-// A winner has no result before its promotion, but it did better than the
-// others.
+// A winner has no result before its promotion. It must stay in the choice,
+// whatever the order and number of the others.
 func TestEpsilonKeepsAWinnerThatWaits(t *testing.T) {
-	for _, order := range [][]string{{"good", "bad"}, {"bad", "good"}} {
+	for _, c := range []struct {
+		pool     []string
+		minPulls int
+	}{
+		{[]string{"bad", "good"}, 1}, {[]string{"bad", "good"}, 2}, {[]string{"worst", "bad", "good"}, 1},
+	} {
 		e, fl, _ := experimentFixture(t)
-		for name, n := range map[string]string{"good": "5", "bad": "1"} {
+		for name, n := range map[string]string{"good": "5", "bad": "1", "worst": "0"} {
 			e.Project.Harnesses[name] = config.HarnessDef{Command: []string{"sh", "-c", "cat >/dev/null; echo " + n + " | tee value"}}
 			e.Project.Agents[name] = config.Agent{Harness: name}
 		}
-		e.Project.Agents["p"] = config.Agent{Pool: order, Strategy: bandit.Epsilon, Reward: config.RewardPromoted}
+		e.Project.Agents["p"] = config.Agent{Pool: c.pool, Strategy: bandit.Epsilon, Reward: config.RewardPromoted, MinPulls: c.minPulls}
 		fl.Step("attempt").Parallel.Agent = "p"
-		for i := range 4 {
+		for i := range 3 {
 			r, _ := runFlow(t, e, fl, map[string]any{"delta": 1})
 			wantSucceeded(t, r)
 			var arms []string
 			for _, p := range pulls(t, e, r.ID) {
 				arms = append(arms, p.Arm)
 			}
-			if i > 0 && count(arms, "good") != 2 {
-				t.Errorf("%v: run %d picked %v", order, i, arms)
+			if i > 0 && !slices.Contains(arms, "good") {
+				t.Errorf("%v, min_pulls %d: run %d picked %v", c.pool, c.minPulls, i, arms)
 			}
+		}
+	}
+}
+
+// One run without a result, here a timeout, must not shut a good member out.
+func TestEpsilonGivesAnotherChanceAfterATimeout(t *testing.T) {
+	for _, order := range []string{"bad, good", "good, bad"} {
+		e, fl := setupProject(t, "harnesses:\n  bad: {command: [\"false\"]}\n  good: {command: [sh, -c, 'test -e tried || { touch tried; exec sleep 5; }']}\n"+
+			"agents:\n  bad: {harness: bad}\n  good: {harness: good, timeout: 300ms}\n  p: {pool: ["+order+"], strategy: epsilon}\n",
+			"steps:\n  x: {agent: p, prompt: hi}\n")
+		var arms []string
+		for range 7 {
+			r, _ := runFlow(t, e, fl, nil)
+			arms = append(arms, pulls(t, e, r.ID)[0].Arm)
+		}
+		if count(arms[4:], "good") != 3 {
+			t.Errorf("[%s]: picked %v", order, arms)
 		}
 	}
 }

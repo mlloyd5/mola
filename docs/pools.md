@@ -73,7 +73,7 @@ Model, limits, `access`, `env`, `timeout` and everything else belong to the memb
 |---|---|
 | `thompson` | At random, in proportion to how likely each member is to be the best. It explores less as it gets surer. A good default |
 | `ucb` | The highest mean plus a bonus for members that were tried less often |
-| `epsilon` | The highest mean, except for a share of `epsilon` at random. With `epsilon` left out or 0 it never explores after `min_pulls`, so a member without a result by then isn't tried again while another has one. A winner that waits for its promotion stays in, with a mean of 0 until it has a result, and goes before others with the same mean. `mola validate` warns if it is left out |
+| `epsilon` | The highest mean, except for a share of `epsilon` at random. With `epsilon` left out or 0 it never explores after `min_pulls`; `mola validate` warns if it is left out. Of members with the same mean it picks the first in the list, or the one tried least often if one of them had a [run without a result](#runs-without-a-result). A member without any result counts as 0, or as the worst of the others if that is lower |
 | `round_robin` | The member that was tried least often. It learns nothing, and is good for an even comparison |
 
 A pool doesn't retry. If the member it picked fails, the step fails.
@@ -113,7 +113,7 @@ The reward is a number, normally from 0 to 1. Not every one makes sense everywhe
 
 - **`score` in a prompt step** takes the best score of the flow's score step. If more than one score step ran, name one in `reward_objective`. If the step didn't run, or the choice isn't clear, the run gives no result. `mola validate` warns if `reward_objective` names no score step.
 - **`score` in a branch** takes the branch's own score, whether it won or not. A failed branch gets 0.
-- **`promoted`, `verified` and `improvement`** pay 0 to losers at once. The winner's result stays open until you promote it, and only counts as a try before that.
+- **`promoted`, `verified` and `improvement`** pay 0 to losers at once. The winner's result stays open until you promote it, and doesn't count before that, not even as a try. So `min_pulls` keeps picking a member that only wins.
 
 `reward_range: [0, 200]` turns a score of 50 into 0.25. When lower scores are better, it is 0.75. Scores outside the range count as its nearest end. Without a range, any score above 1 is worth 1, so **set one if your scores aren't between 0 and 1**.
 
@@ -236,6 +236,6 @@ Any other run that doesn't succeed counts as a loss with `reward: run`. That inc
 
 What an `after` hook refused does count. With `reward: run` a refusal alone is no loss: the pool learns how the whole run ended, also for the attempts that were refused on the way. With the other rewards, a refused branch of a parallel step earns 0.
 
-**A run without a result still counts as a try**, unless it was a holdout run. `min_pulls`, `ucb` and `round_robin` go by tries, so a first member that times out every time doesn't keep the pool from the others. But the pool doesn't learn that the member is bad either, and `thompson` can still pick it. If `mola arms` shows no pulls for a member after several runs, look at `mola calls <run-id>`. Then fix the member, or take it out of the list.
+**A run without a result still counts as a try**, unless it was a holdout run or the member waits for a promotion. `min_pulls`, `ucb` and `round_robin` go by tries, so in a prompt step a first member that times out every time doesn't keep the pool from the others. In a parallel step it can: one timeout leaves the whole run without a result, for the other members too, so a pool with such a member learns nothing. But the pool doesn't learn that the member is bad either, and `thompson` can still pick it. If `mola arms` shows no pulls for a member after several runs, look at `mola calls <run-id>`. Then fix the member, or take it out of the list.
 
 Mola keeps the results by the pool's name. It doesn't reinterpret old ones when you change `reward`, a member's model or the task. Use a new pool name for that.
