@@ -59,7 +59,7 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 		if b.bases == nil {
 			b.bases = make(map[string]string)
 		}
-		base, err = git(ctx, repo, "rev-parse", "--verify", "HEAD^{commit}")
+		base, err = startCommit(ctx, repo)
 		if err != nil {
 			return nil, err
 		}
@@ -112,6 +112,15 @@ func CommonDir(ctx context.Context, dir string) (string, error) {
 		return "", err
 	}
 	return filepath.EvalSymlinks(common)
+}
+
+// startCommit is the commit that a new worktree starts from.
+func startCommit(ctx context.Context, dir string) (string, error) {
+	commit, err := git(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("find the commit at HEAD: %w", err)
+	}
+	return commit, nil
 }
 
 // Contains reports whether commit's history includes ancestor.
@@ -222,10 +231,16 @@ func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
 	if err != nil {
 		return err
 	}
+	// Both look at the files first, as Inspect did.
+	env, err := overrides(w.trusting(ctx), w.Root)
+	if err != nil {
+		return err
+	}
+	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_CONFIG_PARAMETERS="+strings.TrimSpace(os.Getenv("GIT_CONFIG_PARAMETERS")+" 'core.fsmonitor=false'"))
 	if w.Backend == Worktrunk {
-		_, err = command(ctx, w.Repo, "wt", "remove", "--no-delete-branch", "--foreground", "--no-hooks", w.Root)
+		_, err = commandWith(ctx, w.Repo, env, "wt", "remove", "--no-delete-branch", "--foreground", "--no-hooks", w.Root)
 	} else {
-		_, err = command(ctx, w.Repo, Git, "worktree", "remove", w.Root)
+		_, err = commandWith(ctx, w.Repo, env, Git, "worktree", "remove", w.Root)
 	}
 	return err
 }
@@ -233,7 +248,11 @@ func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
 // command runs a program that the owner's setup may change. To only look at a
 // repository, use git.
 func command(ctx context.Context, dir, name string, args ...string) (string, error) {
-	r, err := proc.Run(ctx, proc.Cmd{Name: name, Args: args, Dir: dir, Timeout: 2 * time.Minute})
+	return commandWith(ctx, dir, nil, name, args...)
+}
+
+func commandWith(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
+	r, err := proc.Run(ctx, proc.Cmd{Name: name, Args: args, Dir: dir, Env: env, Timeout: 2 * time.Minute})
 	if err != nil {
 		return "", err
 	}

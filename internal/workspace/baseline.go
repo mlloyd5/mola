@@ -27,7 +27,7 @@ func Resolve(ctx context.Context, dir string) (Source, error) {
 	if s.Repo, s.Prefix, err = locate(ctx, dir); err != nil {
 		return Source{}, err
 	}
-	s.Commit, err = git(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
+	s.Commit, err = startCommit(ctx, dir)
 	return s, err
 }
 
