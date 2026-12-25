@@ -12,7 +12,14 @@ import (
 func testProject() *config.Project {
 	return &config.Project{
 		Tickets: config.Tickets{ApproveLabel: "approved", Stages: []string{"build", "review"}},
+		Checks:  map[string]config.Check{"unit": {Run: "go test ./..."}},
+		Flows: map[string]*config.Flow{
+			"build": {Steps: []*config.Step{{ID: "a", Agent: "x", StepHooks: config.StepHooks{After: []config.Hook{{Name: "h", Check: "{{ .Event.check }}"}}}}}},
+			"fix":   {Steps: []*config.Step{{ID: "a", Agent: "x"}}},
+		},
+		Agents: map[string]config.Agent{"x": {Harness: "echo"}},
 		Routes: []config.Route{
+			{Match: &config.Match{Type: []string{"bug"}}, Flow: "fix"},
 			{Match: &config.Match{Type: []string{"bug", "feature", "task"}}, Flow: "build"},
 		},
 	}
@@ -24,28 +31,30 @@ func TestCheck(t *testing.T) {
 		body string
 		want []string // every problem, in order
 	}{
-		"fine":             {"### a: x\n\n### b: x\nafter: a\n", nil},
-		"duplicate key":    {"### a: x\n\n### a: y\n", []string{"line 7: task a is already on line 5"}},
-		"unknown after":    {"### a: x\nafter: [b]\n", []string{`line 5: a comes after "b", which isn't a task`}},
-		"after itself":     {"### a: x\nafter: a\n", []string{"line 5: these tasks wait for each other, so none can start: a → a"}},
-		"cycle":            {"### a: x\nafter: c\n\n### b: x\nafter: a\n\n### c: x\nafter: b\n", []string{"line 5: these tasks wait for each other, so none can start: a → c → b → a"}},
-		"type":             {"### a: x\ntype: story\n", []string{`line 5: unknown type "story"`}},
-		"epic":             {"### a: x\ntype: epic\n", []string{"line 5: a task can't be an epic"}},
-		"priority":         {"### a: x\npriority: 5\n", []string{"line 5: priority 5 is outside"}},
-		"no route":         {"### a: x\ntype: chore\nlabels: [z]\n", []string{"line 5: no route in mola.yaml matches a (type chore, priority 2, labels z stage:build)"}},
-		"approval":         {"### a: x\nlabels: approved\n", []string{"line 5: a plan can't approve its own tasks"}},
-		"our label":        {"### a: x\nlabels: ['plan:c', 'task:b', 'check:d']\n", []string{"line 5: labels that start with plan:", "line 5: labels that start with task:", "line 5: labels that start with check:"}},
-		"stage":            {"### a: x\nlabels: 'stage:ship'\n", []string{"line 5: stage ship isn't in tickets.stages (build, review)"}},
-		"two stages":       {"### a: x\nlabels: ['stage:build', 'stage:review']\n", []string{"line 5: a task has one stage label at most"}},
-		"check":            {"### a: x\ncheck: unit\n", []string{"line 5: warning: check unit is only a name"}},
-		"check command":    {"### a: x\ncheck: rm -rf /\n", []string{"line 5: check is the name of a check"}},
-		"escape in a list": {"### a: x\nlabels: [\"a\\e[2J\"]\n", []string{"line 5: labels has an empty entry"}},
-		"escape in a type": {"### a: x\ntype: \"\\e[2J\"\n", []string{`line 5: unknown type "\x1b[2J"`}},
-		"template":         {"### a: " + templateTask + "\n", []string{"line 5: this is still the template's task"}},
-		"secret":           {"### a: x\n\nUse " + secret + "\n", []string{"line 7: a likely secret"}},
-		"secret in title":  {"### a: " + secret + "\n", []string{"line 5: a likely secret"}},
-		"overlap":          {"### a: x\nfiles: src/**\n\n### b: x\nfiles: [src/a/*.go]\n", []string{"line 8: warning: a and b may change the same files (src/** and src/a/*.go)"}},
-		"overlap ordered":  {"### a: x\nfiles: s\n\n### b: x\nafter: a\n\n### c: x\nafter: b\nfiles: s\n", nil},
+		"fine":              {"### a: x\n\n### b: x\nafter: a\n", nil},
+		"duplicate key":     {"### a: x\n\n### a: y\n", []string{"line 7: task a is already on line 5"}},
+		"unknown after":     {"### a: x\nafter: [b]\n", []string{`line 5: a comes after "b", which isn't a task`}},
+		"after itself":      {"### a: x\nafter: a\n", []string{"line 5: these tasks wait for each other, so none can start: a → a"}},
+		"cycle":             {"### a: x\nafter: c\n\n### b: x\nafter: a\n\n### c: x\nafter: b\n", []string{"line 5: these tasks wait for each other, so none can start: a → c → b → a"}},
+		"type":              {"### a: x\ntype: story\n", []string{`line 5: unknown type "story"`}},
+		"epic":              {"### a: x\ntype: epic\n", []string{"line 5: a task can't be an epic"}},
+		"priority":          {"### a: x\npriority: 5\n", []string{"line 5: priority 5 is outside"}},
+		"no route":          {"### a: x\ntype: chore\nlabels: [z]\n", []string{"line 5: no route in mola.yaml matches a (type chore, priority 2, labels z stage:build)"}},
+		"approval":          {"### a: x\nlabels: approved\n", []string{"line 5: a plan can't approve its own tasks"}},
+		"our label":         {"### a: x\nlabels: ['plan:c', 'task:b', 'check:d']\n", []string{"line 5: labels that start with plan:", "line 5: labels that start with task:", "line 5: labels that start with check:"}},
+		"stage":             {"### a: x\nlabels: 'stage:ship'\n", []string{"line 5: stage ship isn't in tickets.stages (build, review)"}},
+		"two stages":        {"### a: x\nlabels: ['stage:build', 'stage:review']\n", []string{"line 5: a task has one stage label at most"}},
+		"check":             {"### a: x\ncheck: unit\n", nil},
+		"unknown check":     {"### a: x\ncheck: units\n", []string{`line 5: unknown check "units" (mola.yaml has unit)`}},
+		"check nobody runs": {"### a: x\ntype: bug\ncheck: unit\n", []string{"line 5: warning: flow fix doesn't run check unit"}},
+		"check command":     {"### a: x\ncheck: rm -rf /\n", []string{"line 5: check is the name of a check"}},
+		"escape in a list":  {"### a: x\nlabels: [\"a\\e[2J\"]\n", []string{"line 5: labels has an empty entry"}},
+		"escape in a type":  {"### a: x\ntype: \"\\e[2J\"\n", []string{`line 5: unknown type "\x1b[2J"`}},
+		"template":          {"### a: " + templateTask + "\n", []string{"line 5: this is still the template's task"}},
+		"secret":            {"### a: x\n\nUse " + secret + "\n", []string{"line 7: a likely secret"}},
+		"secret in title":   {"### a: " + secret + "\n", []string{"line 5: a likely secret"}},
+		"overlap":           {"### a: x\nfiles: src/**\n\n### b: x\nfiles: [src/a/*.go]\n", []string{"line 8: warning: a and b may change the same files (src/** and src/a/*.go)"}},
+		"overlap ordered":   {"### a: x\nfiles: s\n\n### b: x\nafter: a\n\n### c: x\nafter: b\nfiles: s\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, ps := Check(testProject(), "x", []byte(tasks(tt.body)))

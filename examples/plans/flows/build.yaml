@@ -19,6 +19,8 @@ steps:
       {{ .Event.title }}
       {{ .Event.description }}
       Done when: {{ .Event.acceptance }}
+    after:
+      - {name: acceptance, check: "{{ .Event.check }}", retries: 1}
     next: note
   note:
     shell: '"$MOLA_BIN" ticket note {{ quote .Event.issue }} "Built: mola show $MOLA_RUN_ID (awaiting review)"'

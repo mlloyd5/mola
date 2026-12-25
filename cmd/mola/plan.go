@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/mlloyd5/mola/internal/plan"
+	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
 )
@@ -413,19 +414,59 @@ func (o operator) planStatus(ctx context.Context, args []string) error {
 	if c := pd.changed(); c != "" {
 		o.printf("%s\n", c)
 	}
+	st, err := openExisting(o.p)
+	if err != nil {
+		return err
+	}
+	if st != nil {
+		defer st.Close()
+	}
 	tw := tabwriter.NewWriter(o.out, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "\nTASK\tTICKET\tSTATE\tROUTE\tBLOCKED BY\tCHECK\tTITLE")
 	for _, key := range pd.order() {
 		m := pd.tickets.Tasks[key]
-		// No check runs yet, so there is no result to show.
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t-\t%s\n", displayName(key), m.ID, pd.state(key), cmp.Or(pd.work[m.ID].flow(), "-"),
-			cmp.Or(displayName(pd.blocked[key]), "-"), displayName(truncate(o.p.Secrets().Redact(m.Title), 60)))
+		check, err := checkResult(ctx, st, m.Labels, pd.work[m.ID])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", displayName(key), m.ID, pd.state(key), cmp.Or(pd.work[m.ID].flow(), "-"),
+			cmp.Or(displayName(pd.blocked[key]), "-"), cmp.Or(displayName(check), "-"), displayName(truncate(o.p.Secrets().Redact(m.Title), 60)))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
 	o.nextSteps(pd)
 	return nil
+}
+
+// checkResult is a ticket's check and how it ended last in the ticket's run.
+func checkResult(ctx context.Context, st *store.Store, labels []string, r routeRow) (string, error) {
+	check := ""
+	for _, l := range labels {
+		if name, ok := strings.CutPrefix(l, ticket.CheckLabel); ok {
+			check = name
+		}
+	}
+	run := ""
+	switch {
+	case r.run != nil:
+		run = r.run.ID
+	case r.Delivery != nil:
+		run = r.Delivery.RunID
+	}
+	if check == "" || run == "" || st == nil {
+		return check, nil
+	}
+	hooks, err := st.HookResults(ctx, run)
+	if err != nil {
+		return "", err
+	}
+	for _, h := range slices.Backward(hooks) {
+		if h.Check == check {
+			return check + " " + h.Status, nil
+		}
+	}
+	return check, nil
 }
 
 // nextSteps says what the operator can do about each task that needs them.

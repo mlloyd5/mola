@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mlloyd5/mola/internal/config"
@@ -29,8 +31,41 @@ func preview(p *config.Project, flow string) []string {
 			}
 			lines = append(lines, fmt.Sprintf("  %-*s  %s", width, id, displayName(scan.Redact(what))))
 		}
+		for _, what := range hookText(p, fl, st.ID) {
+			lines = append(lines, fmt.Sprintf("  %-*s    %s", width, "", displayName(scan.Redact(what))))
+		}
 	}
 	return lines
+}
+
+// hookText is what runs around the calls of one step, a line for each agent
+// unless they all have the same hooks.
+func hookText(p *config.Project, fl *config.Flow, step string) []string {
+	var out, who []string
+	for _, plan := range p.HookPlans(fl) {
+		if plan.Step != step {
+			continue
+		}
+		var hooks []string
+		for _, h := range plan.Hooks {
+			text := h.On + " " + h.Name
+			if h.Retries > 0 {
+				text += fmt.Sprintf(" (retries %d)", h.Retries)
+			}
+			hooks = append(hooks, text)
+		}
+		out, who = append(out, cmp.Or(strings.Join(hooks, ", "), "none")), append(who, plan.Agent)
+	}
+	if all := slices.Compact(slices.Clone(out)); len(all) < 2 {
+		if len(all) == 0 || all[0] == "none" {
+			return nil
+		}
+		return []string{"hooks: " + all[0]}
+	}
+	for i, name := range who {
+		out[i] = "hooks for " + name + ": " + out[i]
+	}
+	return out
 }
 
 func limitText(l config.Limits) string {
