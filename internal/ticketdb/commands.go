@@ -77,6 +77,9 @@ func unsafeInLine(r rune) bool {
 		r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
 }
 
+// DefaultPriority is a new ticket's priority unless it says otherwise.
+const DefaultPriority = 2
+
 // New is a ticket to create.
 type New struct {
 	Title, Description, Acceptance string
@@ -101,7 +104,7 @@ func CheckNew(o Options, by Actor, n New) error {
 // prepare checks n against the rules that need no reads and returns the
 // ticket to insert.
 func (s *Store) prepare(by Actor, n New) (Ticket, error) {
-	t := Ticket{Title: n.Title, Description: n.Description, Acceptance: n.Acceptance, Type: n.Type, Priority: 2}
+	t := Ticket{Title: n.Title, Description: n.Description, Acceptance: n.Acceptance, Type: n.Type, Priority: DefaultPriority}
 	if t.Type == "" {
 		t.Type = "task"
 	}
@@ -151,6 +154,14 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 		return Ticket{}, dbError(err)
 	}
 	defer tx.Rollback()
+	if t, err = s.create(ctx, tx, by, t, n.Blocks); err != nil {
+		return Ticket{}, err
+	}
+	return t, tx.Commit()
+}
+
+// create inserts t, which prepare returned, inside the caller's transaction.
+func (s *Store) create(ctx context.Context, tx *sql.Tx, by Actor, t Ticket, blocks []string) (Ticket, error) {
 	if by.Run != "" && !slices.ContainsFunc(t.Links, func(l Link) bool { return l.Kind == DiscoveredFrom }) {
 		var from string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM tickets WHERE status = 'in_progress' AND assignee = ? ORDER BY id LIMIT 1`, by.String()).Scan(&from)
@@ -165,15 +176,16 @@ func (s *Store) Create(ctx context.Context, by Actor, n New) (Ticket, error) {
 			return Ticket{}, err
 		}
 	}
-	if t, err = s.insert(ctx, tx, t, by); err != nil {
+	t, err := s.insert(ctx, tx, t, by)
+	if err != nil {
 		return Ticket{}, err
 	}
-	for _, other := range slices.Compact(slices.Sorted(slices.Values(n.Blocks))) {
+	for _, other := range slices.Compact(slices.Sorted(slices.Values(blocks))) {
 		if _, err := s.changeIn(ctx, tx, other, ticket.Guard{}, by, "link", s.link(ctx, by, other, WaitsFor, t.ID)); err != nil {
 			return Ticket{}, err
 		}
 	}
-	return t, tx.Commit()
+	return t, nil
 }
 
 func (s *Store) exists(ctx context.Context, q querier, id string) error {
@@ -366,13 +378,21 @@ func (s *Store) Edit(ctx context.Context, by Actor, id string, g ticket.Guard, e
 	if err := operatorOnly(by, "edit"); err != nil {
 		return Ticket{}, err
 	}
-	var text []string
+	return s.change(ctx, id, g, by, "edit", e.text(), s.edit(e))
+}
+
+// text is what an edit would store, for the secret scanner.
+func (e Edit) text() (text []string) {
 	for _, p := range []*string{e.Title, e.Description, e.Acceptance} {
 		if p != nil {
 			text = append(text, *p)
 		}
 	}
-	return s.change(ctx, id, g, by, "edit", text, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+	return text
+}
+
+func (s *Store) edit(e Edit) update {
+	return func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 		data := map[string]any{}
 		set := func(name string, field *string, v *string) {
 			if v != nil && *v != *field {
@@ -390,7 +410,7 @@ func (s *Store) Edit(ctx context.Context, by Actor, id string, g ticket.Guard, e
 			return nil, errNoop
 		}
 		return data, s.checkFields(*t)
-	})
+	}
 }
 
 // AddLabel labels a ticket. Labeling it again writes nothing, except that the
@@ -414,7 +434,12 @@ func (s *Store) addLabel(ctx context.Context, by Actor, id, label string, g tick
 	if label == "" {
 		return Ticket{}, errors.New("a label can't be empty")
 	}
-	return s.change(ctx, id, g, by, "label", []string{label}, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+	return s.change(ctx, id, g, by, "label", []string{label}, s.label(ctx, label, flow))
+}
+
+// label is addLabel's update.
+func (s *Store) label(ctx context.Context, label string, flow func(context.Context, Ticket) (string, error)) update {
+	return func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 		data, had := map[string]any{"label": label}, slices.Contains(t.Labels, label)
 		if label == s.approveLabel {
 			to, err := flow(ctx, *t)
@@ -431,7 +456,7 @@ func (s *Store) addLabel(ctx context.Context, by Actor, id, label string, g tick
 			t.Labels = append(t.Labels, label)
 		}
 		return data, nil
-	})
+	}
 }
 
 // approvedFlow is the key in an event's data that holds the flow an approval
@@ -478,14 +503,18 @@ func (s *Store) RemoveLabel(ctx context.Context, by Actor, id, label string, g t
 	if err := operatorOnly(by, "unlabel"); err != nil {
 		return Ticket{}, err
 	}
-	return s.change(ctx, id, g, by, "unlabel", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+	return s.change(ctx, id, g, by, "unlabel", nil, unlabel(label))
+}
+
+func unlabel(label string) update {
+	return func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 		i := slices.Index(t.Labels, label)
 		if i < 0 {
 			return nil, errNoop
 		}
 		t.Labels = slices.Delete(t.Labels, i, i+1)
 		return map[string]any{"label": label}, nil
-	})
+	}
 }
 
 var kinds = []string{WaitsFor, Parent, DiscoveredFrom, Related}
@@ -565,15 +594,18 @@ func (s *Store) Unlink(ctx context.Context, by Actor, id, kind, other string, g 
 	if err := operatorOnly(by, "unlink"); err != nil {
 		return Ticket{}, err
 	}
-	l := Link{kind, other}
-	return s.change(ctx, id, g, by, "unlink", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+	return s.change(ctx, id, g, by, "unlink", nil, unlink(Link{kind, other}))
+}
+
+func unlink(l Link) update {
+	return func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 		i := slices.Index(t.Links, l)
 		if i < 0 {
 			return nil, errNoop
 		}
 		t.Links = slices.Delete(t.Links, i, i+1)
-		return map[string]any{"kind": kind, "other": other}, nil
-	})
+		return map[string]any{"kind": l.Kind, "other": l.Other}, nil
+	}
 }
 
 // Skip is a ticket CloseFiled left open, and why.

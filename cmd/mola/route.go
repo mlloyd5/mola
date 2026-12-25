@@ -35,10 +35,11 @@ type routeRow struct {
 	// addDeliveries).
 	Delivery *store.Delivery `json:"delivery,omitempty"`
 
-	t     ticket.Ticket     // unredacted
-	eid   string            // the ticket's event ID in the inbox
-	run   *store.Run        // the run working on it, on the dashboard only
-	filed []ticketdb.Ticket // open tickets that run created, if it finished
+	t      ticket.Ticket     // unredacted
+	eid    string            // the ticket's event ID in the inbox
+	run    *store.Run        // the run working on it, not in a dry run
+	giveUp string            // the command that ends run, if its worker is gone (see operator.work)
+	filed  []ticketdb.Ticket // open tickets that run created, if it finished
 }
 
 // cmdRoute is a dry run: it reads tickets and prints decisions, and never

@@ -115,9 +115,12 @@ func (t *Tickets) Current(ctx context.Context, ev event.Event) (bool, string, er
 	case d.Flow != t.Flow:
 		return false, "now routed to " + d.Flow, nil
 	}
-	// The run sees the labels and rule that passed this check.
+	// The run sees the labels and rule that passed this check. An event queued
+	// by an older Mola lacks the fields after council.
 	fresh := tk.Event(ev.ID, d).Data
-	ev.Data["labels"], ev.Data["route"], ev.Data["council"] = fresh["labels"], fresh["route"], fresh["council"]
+	for _, k := range []string{"labels", "route", "council", "plan", "check", "stage", "epic"} {
+		ev.Data[k] = fresh[k]
+	}
 	// Lets the flow's claim fail if the ticket is edited from here on.
 	ev.Data["revision"] = tk.Revision
 	return true, "", nil

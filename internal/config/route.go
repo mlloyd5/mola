@@ -29,6 +29,9 @@ type Tickets struct {
 	// Prefix starts the IDs of tickets created by mola ticket.
 	Prefix  string   `yaml:"prefix"` // default "t"
 	Council *Council `yaml:"council"`
+	// Stages are what mola advance moves a ticket through, in order (see
+	// plans.go).
+	Stages []string `yaml:"stages"`
 }
 
 // SourceNative is the one ticket source: tickets.db, read and written by
@@ -155,6 +158,9 @@ func (p *Project) validateRoutes() error {
 	if err := p.validateCouncil(); err != nil {
 		return err
 	}
+	if err := p.Tickets.validateStages(); err != nil {
+		return err
+	}
 	used := map[string]bool{}
 	for i, r := range p.Routes {
 		if r.Match == nil {
@@ -169,6 +175,9 @@ func (p *Project) validateRoutes() error {
 			if empty {
 				return fmt.Errorf("route %d: %s must not be empty", i+1, name)
 			}
+		}
+		if slices.Contains(r.Match.Type, TypeEpic) {
+			return fmt.Errorf("route %d: type %s can't be routed: an epic groups tickets and is never run itself; remove it from the match (route its child tickets by their own type)", i+1, TypeEpic)
 		}
 		// Approving or holding a ticket changes this label; if a route read it,
 		// the operator's decision would move the ticket to a flow they never saw.

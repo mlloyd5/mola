@@ -1,0 +1,29 @@
+description: Draft a plan file for a goal, for an operator to read and apply
+# mola run draft -set name=csv-export -set goal="Export reports as CSV"
+limits: {max_steps: 9}
+steps:
+  draft:
+    agent: planner
+    prompt_file: prompts/plan.md.tmpl
+    next: keep
+  keep:
+    # Drop anything the agent said before the plan.
+    shell: sed -n '/^---$/,$p' "$MOLA_LAST_OUTPUT_FILE" | tee "$MOLA_RUN_DIR/plan.md"
+    next: check
+  check:
+    gate: '"$MOLA_BIN" plan check "$MOLA_RUN_DIR/plan.md"'
+    then: save
+    else: fix
+  fix:
+    agent: planner
+    max_visits: 2
+    prompt: |
+      mola plan check found these problems in the plan you wrote. Print the
+      whole corrected file and nothing else.
+      {{ .Steps.check.Output }}
+      Your plan:
+      {{ .Steps.keep.Output }}
+    next: keep
+  save:
+    # Refuses a name that is taken. Applying the plan is up to the operator.
+    shell: '"$MOLA_BIN" plan new {{ quote .Event.name }} -from "$MOLA_RUN_DIR/plan.md"'

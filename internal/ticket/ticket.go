@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/event"
@@ -28,6 +29,8 @@ type Ticket struct {
 	Status      string
 	Assignee    string
 	Revision    string
+	// Epic is the ticket this one is part of, or "".
+	Epic string
 	// ApprovedFlow is the flow the operator's approval was for, or "" if
 	// there was no route then. It means nothing without the approval label.
 	ApprovedFlow string
@@ -150,14 +153,38 @@ func (t Ticket) Event(id string, d Decision) event.Event {
 		"id": id, config.TicketField: t.ID, "title": t.Title,
 		"description": t.Description, "acceptance": t.Acceptance, "type": t.Type,
 		"priority": t.Priority, "labels": labels, "route": d.Rule, "council": council,
+		// "" for a ticket with none, so a template never prints "<no value>".
+		"plan": t.Label(PlanLabel), "check": t.Label(CheckLabel), "stage": t.Label(config.StageLabel), "epic": t.Epic,
 	}}
 }
+
+// Labels that Mola itself reads and writes, each followed by a value. The
+// stage's is config.StageLabel. Agents can put any of them on the tickets they
+// file, so a flow must quote the values like any other ticket text.
+const (
+	PlanLabel  = "plan:"  // the plan file the ticket came from
+	TaskLabel  = "task:"  // its key in that plan
+	CheckLabel = "check:" // the named check for its result
+)
+
+// Label returns what follows prefix in the first of t's labels that has it.
+func (t Ticket) Label(prefix string) string {
+	for _, l := range t.Labels {
+		if v, ok := strings.CutPrefix(l, prefix); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// TypeEpic groups the tickets that are part of it, and is never run itself.
+const TypeEpic = config.TypeEpic
 
 // States of a ticket with respect to routing.
 const (
 	Routed     = "routed"     // a flow will pick it up
 	Unapproved = "unapproved" // needs approval for this flow
-	Waiting    = "waiting"    // assigned, blocked or deferred
+	Waiting    = "waiting"    // assigned, blocked or deferred, or an epic
 	Unrouted   = "unrouted"   // no rule matches
 	Triaging   = "triaging"   // a rule needs the council's verdict first
 )
@@ -181,6 +208,10 @@ type Decision struct {
 // another one, because it was edited or judged again or because the routes
 // changed, it is unapproved until the operator looks again.
 func Decide(p *config.Project, t Ticket, ready bool) Decision {
+	// Before any rule, so that a council never judges one either.
+	if t.Type == TypeEpic {
+		return Decision{State: Waiting, Why: "epic: the tickets in it run, it doesn't"}
+	}
 	d := Decision{State: Unrouted, Why: "no route matches"}
 	if len(p.Routes) == 0 {
 		d.Why = "no routes in mola.yaml"

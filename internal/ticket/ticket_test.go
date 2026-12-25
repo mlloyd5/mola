@@ -163,3 +163,26 @@ func TestCompleteCloseReleaseHold(t *testing.T) {
 		t.Fatal(f.writes, f.guarded)
 	}
 }
+
+// A council never judges an epic either, so this comes before any rule.
+func TestEpicsNeverRun(t *testing.T) {
+	d := Decide(project(), Ticket{ID: "t-1", Type: "epic", Status: "open", Labels: []string{"approved", "urgent"}, ApprovedFlow: "hotfix"}, true)
+	if d.State != Waiting || d.Flow != "" || !strings.HasPrefix(d.Why, "epic") {
+		t.Errorf("%+v", d)
+	}
+}
+
+func TestEventNamesPlanFields(t *testing.T) {
+	data := Ticket{ID: "t-1", Labels: []string{"check:unit", "plan:csv", "stage:build"}, Epic: "t-0"}.Event("t-1@1", Decision{}).Data
+	for k, want := range map[string]string{"plan": "csv", "check": "unit", "stage": "build", "epic": "t-0"} {
+		if data[k] != want {
+			t.Errorf("%s = %v, want %s", k, data[k], want)
+		}
+	}
+	data = Ticket{ID: "t-1"}.Event("t-1@1", Decision{}).Data
+	for _, k := range []string{"plan", "check", "stage", "epic"} {
+		if data[k] != "" {
+			t.Errorf("without one, %s = %v", k, data[k])
+		}
+	}
+}

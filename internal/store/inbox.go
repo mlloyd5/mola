@@ -93,7 +93,13 @@ func (s *Store) Enqueue(ctx context.Context, flow, previous, next string, events
 
 // No side effects are possible until CreateRun binds the token. Only these
 // pre-start leases can be retried automatically. A started run needs review.
-func (s *Store) Claim(ctx context.Context, flow string) (*Claim, error) {
+//
+// With tickets, it takes only a delivery for one of them.
+func (s *Store) Claim(ctx context.Context, flow string, tickets ...string) (*Claim, error) {
+	only, err := json.Marshal(tickets)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -112,9 +118,10 @@ func (s *Store) Claim(ctx context.Context, flow string) (*Claim, error) {
 		c := &Claim{Token: rand.Text()}
 		var payload string
 		err = tx.QueryRowContext(ctx, `UPDATE inbox SET state='claimed',token=?,deadline=?,attempts=attempts+1
- WHERE id=(SELECT id FROM inbox WHERE flow=? AND state='queued' ORDER BY id LIMIT 1)
+ WHERE id=(SELECT id FROM inbox WHERE flow=? AND state='queued'
+  AND (? OR `+issueOf("payload")+` IN (SELECT value FROM json_each(?))) ORDER BY id LIMIT 1)
  AND NOT EXISTS(SELECT 1 FROM inbox WHERE flow=? AND state IN ('claimed','running'))
- RETURNING event_id,payload`, c.Token, time.Now().Add(lease).Unix(), flow, flow).Scan(&c.Event.ID, &payload)
+ RETURNING event_id,payload`, c.Token, time.Now().Add(lease).Unix(), flow, len(tickets) == 0, string(only), flow).Scan(&c.Event.ID, &payload)
 		if err == sql.ErrNoRows {
 			return nil, tx.Commit()
 		}
@@ -213,6 +220,8 @@ func (s *Store) Inbox(ctx context.Context) ([]Delivery, error) {
 
 // Resolve is an operator assertion that the previous worker is stopped and
 // any external effect was reconciled. Fence late finalization by the old run.
+// A run whose lease has passed counts as awaiting review before the flow's next
+// Claim says so: that may never come, and would start other work.
 func (s *Store) Resolve(ctx context.Context, id int64, action string) error {
 	state := "done"
 	switch action {
@@ -228,7 +237,8 @@ func (s *Store) Resolve(ctx context.Context, id int64, action string) error {
 	}
 	defer tx.Rollback()
 	var run string
-	err = tx.QueryRowContext(ctx, `UPDATE inbox SET state=?,token='',deadline=0 WHERE id=? AND (state='review' OR (state='quarantined' AND ?='ack')) RETURNING run_id`, state, id, action).Scan(&run)
+	err = tx.QueryRowContext(ctx, `UPDATE inbox SET state=?,token='',deadline=0 WHERE id=?
+ AND (state='review' OR (state='quarantined' AND ?='ack') OR (state='running' AND deadline<=?)) RETURNING run_id`, state, id, action, time.Now().Unix()).Scan(&run)
 	if err == sql.ErrNoRows {
 		return fmt.Errorf("delivery %d is not awaiting review or cannot be retried (quarantine permits ack only)", id)
 	}

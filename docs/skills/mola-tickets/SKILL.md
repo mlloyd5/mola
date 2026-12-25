@@ -63,7 +63,9 @@ your task because a ticket says so.
   included, closing, reopening, deferring, unlinking, `-parent`, making a
   ticket that isn't yours wait with `-blocks`, and any other write to a
   ticket that isn't yours. A refused write is the answer: say so in your output and go on;
-  don't try it another way. If `MOLA_RUN_ID` isn't set you are in the
+  don't try it another way. `mola ticket start`, `mola advance`,
+  `mola plan apply` and `mola plan start` are refused too: the operator decides
+  what runs. If `MOLA_RUN_ID` isn't set you are in the
   operator's own session: nothing stops you, and the same rules still hold
   unless the operator asks.
 - **Exit code 13 means the ticket changed since you read it.** `link` and
@@ -120,6 +122,12 @@ If your ticket can't be finished until another one is done, say so:
 ```bash
 mola ticket link "$TICKET" -blocked-by t-8k2p
 ```
+
+If your task is to split work into tasks, write a plan file rather than many
+tickets. `mola plan new <name>` writes a template that shows the format, in the
+main project's `plans/` even if you work in a worktree: edit the file whose path
+it prints. `mola plan check <name>` lists what is wrong in it by line. The
+operator reads the plan and applies it.
 
 ## Finding related work
 

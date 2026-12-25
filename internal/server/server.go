@@ -5,11 +5,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -23,56 +25,101 @@ type Server struct {
 
 // PollOnce polls fl's trigger once and runs every new event, in order.
 func (s *Server) PollOnce(ctx context.Context, fl *config.Flow, p trigger.Poller) ([]*store.Run, error) {
-	st := s.Engine.Store
 	// Drain saved work even if today's trigger is unavailable.
-	var runs []*store.Run
-	drain := func() error {
-		for {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			claim, err := st.Claim(ctx, fl.Name)
-			if err != nil || claim == nil {
-				return err
-			}
-			if c, ok := p.(trigger.Checker); ok {
-				current, why, err := c.Current(ctx, claim.Event)
-				if err != nil || !current {
-					// Nothing has started, so give the delivery back. Use a
-					// live context: shutdown must not burn a claim attempt.
-					if rerr := st.Release(context.WithoutCancel(ctx), claim, err == nil); rerr != nil {
-						return rerr
-					}
-					if err != nil {
-						return err
-					}
-					s.Log.Info("dropped queued event", "flow", fl.Name, "event", claim.Event.ID, "why", why)
-					continue
-				}
-			}
-			r, err := s.Engine.RunClaim(ctx, fl, claim)
-			if err != nil {
-				return err
-			}
-			runs = append(runs, r)
-		}
-	}
-	if err := drain(); err != nil {
-		return runs, err
-	}
-	cursor, err := st.Cursor(ctx, fl.Name)
+	runs, err := s.drain(ctx, fl, p)
 	if err != nil {
 		return runs, err
+	}
+	if err := s.enqueue(ctx, fl, p, nil); err != nil {
+		return runs, err
+	}
+	more, err := s.drain(ctx, fl, p)
+	return append(runs, more...), err
+}
+
+// PollTickets is PollOnce for only these tickets: whatever else is approved or
+// queued for fl stays where it is. A ticket that is queued but got no run is
+// behind the delivery that Store.Working returns.
+func (s *Server) PollTickets(ctx context.Context, fl *config.Flow, p *trigger.Tickets, ids []string) ([]*store.Run, error) {
+	if len(ids) == 0 {
+		return nil, nil // no filter would mean every ticket
+	}
+	if err := s.enqueue(ctx, fl, p, ids); err != nil {
+		return nil, err
+	}
+	return s.drain(ctx, fl, p, ids...)
+}
+
+// enqueue saves the trigger's new events, or only those for tickets.
+func (s *Server) enqueue(ctx context.Context, fl *config.Flow, p trigger.Poller, tickets []string) error {
+	st := s.Engine.Store
+	cursor, err := st.Cursor(ctx, fl.Name)
+	if err != nil {
+		return err
 	}
 	evs, next, err := p.Poll(ctx, cursor)
 	if err != nil {
-		return runs, err
+		return err
 	}
-	if err = st.Enqueue(ctx, fl.Name, cursor, next, evs); err != nil {
-		return runs, err
+	if tickets != nil {
+		evs = slices.DeleteFunc(evs, func(ev event.Event) bool {
+			id, _ := ev.Data[config.TicketField].(string)
+			return !slices.Contains(tickets, id)
+		})
 	}
-	err = drain()
-	return runs, err
+	return st.Enqueue(ctx, fl.Name, cursor, next, evs)
+}
+
+// drain runs what is queued for fl, in order, or only the deliveries for
+// tickets.
+func (s *Server) drain(ctx context.Context, fl *config.Flow, p trigger.Poller, tickets ...string) (runs []*store.Run, err error) {
+	st := s.Engine.Store
+	for {
+		if err := ctx.Err(); err != nil {
+			return runs, err
+		}
+		claim, err := st.Claim(ctx, fl.Name, tickets...)
+		if err != nil || claim == nil {
+			return runs, err
+		}
+		current, why, err := s.prepare(ctx, p, claim)
+		if err != nil || !current {
+			// Nothing has started, so give the delivery back. Use a
+			// live context: shutdown must not burn a claim attempt.
+			if rerr := st.Release(context.WithoutCancel(ctx), claim, err == nil); rerr != nil {
+				return runs, rerr
+			}
+			if err != nil {
+				return runs, err
+			}
+			s.Log.Info("dropped queued event", "flow", fl.Name, "event", claim.Event.ID, "why", why)
+			continue
+		}
+		r, err := s.Engine.RunClaim(ctx, fl, claim)
+		if err != nil {
+			return runs, err
+		}
+		runs = append(runs, r)
+	}
+}
+
+// prepare asks the trigger whether claim's event should still run, and adds to
+// a ticket's event the run that worked on it before.
+func (s *Server) prepare(ctx context.Context, p trigger.Poller, claim *store.Claim) (current bool, why string, err error) {
+	c, ok := p.(trigger.Checker)
+	if !ok {
+		return true, "", nil
+	}
+	if current, why, err = c.Current(ctx, claim.Event); err != nil || !current {
+		return false, why, err
+	}
+	council := ""
+	if c := s.Engine.Project.Tickets.Council; c != nil {
+		council = c.Flow
+	}
+	id, _ := claim.Event.Data[config.TicketField].(string)
+	claim.Event.Data["previous_run"], err = s.Engine.Store.PreviousRun(ctx, id, council)
+	return err == nil, "", err
 }
 
 // Serve polls all triggered flows until ctx is cancelled. Each flow runs its

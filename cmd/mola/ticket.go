@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,6 +56,9 @@ Writes print the changed ticket's revision. A text argument of - reads stdin.
 its own tickets.
 
 Operator only:
+  start <id> [-dry-run] [-yes]
+                              approve the ticket if it needs that, and run it
+                              now in the background
   export [-o file]            every ticket with its history as JSONL, by ID
   import <file|->             restore an export into a store with no tickets
   import -from-beads [-default-type T] [file|-]
@@ -130,7 +132,7 @@ func (c *ticketCmd) run(ctx context.Context, args []string) error {
 		"new": c.create, "show": c.show, "list": c.list, "ready": c.ready, "search": c.search,
 		"context": c.context, "claim": c.claim, "note": c.note, "link": c.link, "unlink": c.unlink,
 		"edit": c.edit, "label": c.label, "defer": c.deferTicket, "reopen": c.reopen,
-		"release": c.release, "close": c.close, "export": c.export, "import": c.importTickets,
+		"release": c.release, "start": c.start, "close": c.close, "export": c.export, "import": c.importTickets,
 	}
 	run := cmds[args[0]]
 	if run == nil {
@@ -1086,7 +1088,7 @@ func (c *ticketCmd) closeFiledBy(ctx context.Context, run, note string, yes bool
 		return err
 	}
 	if !yes {
-		if err := c.confirm(fmt.Sprintf("Close these %d tickets?", len(filed))); err != nil {
+		if err := c.confirm(ctx, fmt.Sprintf("Close these %d tickets?", len(filed))); err != nil {
 			return err
 		}
 	}
@@ -1104,16 +1106,8 @@ func (c *ticketCmd) closeFiledBy(ctx context.Context, run, note string, yes bool
 }
 
 // confirm asks on the terminal and returns an error unless the answer is yes.
-func (c *ticketCmd) confirm(question string) error {
-	if !c.tty {
-		return errors.New("not closing without a terminal to ask on; pass -yes")
-	}
-	fmt.Fprintf(c.errOut, "%s [y/N] ", question)
-	answer, _ := bufio.NewReader(c.in).ReadString('\n')
-	if a := strings.TrimSpace(strings.ToLower(answer)); a != "y" && a != "yes" {
-		return errors.New("nothing closed")
-	}
-	return nil
+func (c *ticketCmd) confirm(ctx context.Context, question string) error {
+	return ask(ctx, c.in, c.errOut, c.tty, question, "closing", "closed")
 }
 
 // filedSince says how many tickets the run filed after the list was shown;
