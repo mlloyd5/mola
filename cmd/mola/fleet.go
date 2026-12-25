@@ -239,6 +239,9 @@ func (s *site) readWork(ctx context.Context, eng *engine.Engine) siteWork {
 		return w
 	}
 	rows, err := workRows(ctx, eng)
+	if err == nil {
+		err = s.addEnds(ctx, eng.Store, rows)
+	}
 	if !w.noRoutes {
 		w.rows, w.err = rows, err
 	}
@@ -271,6 +274,35 @@ func (s *site) readWork(ctx context.Context, eng *engine.Engine) siteWork {
 		}
 	}
 	return w
+}
+
+// planRuns are the runs of every plan's tickets, by ticket.
+func planRuns(ctx context.Context, st *store.Store, plans []*planned) (map[string][]store.Run, error) {
+	var ids []string
+	for _, pd := range plans {
+		for _, m := range pd.tickets.Tasks {
+			ids = append(ids, m.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return st.TicketRuns(ctx, ids)
+}
+
+// addEnds notes in a few words how each finished run ended.
+func (s *site) addEnds(ctx context.Context, st *store.Store, rows []routeRow) error {
+	for i, r := range rows {
+		if !finished(r) {
+			continue
+		}
+		seen, err := s.signsOf(ctx, st, r.run)
+		if err != nil {
+			return err
+		}
+		rows[i].ended = ending(r.run, seen)
+	}
+	return nil
 }
 
 // workRows is the dry run plus tickets in progress and the runs behind them.

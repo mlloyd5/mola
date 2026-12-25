@@ -666,6 +666,71 @@ func (c *console) claim(project, id, run string) {
 	c.check(err)
 }
 
+// ended leaves a run of the flow fix that ended with a call's outcome and
+// holds the ticket.
+func (c *console) ended(project, id, run, status, outcome string) {
+	c.t.Helper()
+	ctx := c.t.Context()
+	eng, err := c.m.sites[map[string]int{"api": 0, "web": 1}[project]].engine()
+	c.check(err)
+	r := &store.Run{ID: run, Flow: "fix", Event: `{"issue":"` + id + `"}`, Status: store.StatusRunning, StartedAt: time.Now()}
+	c.check(eng.Store.CreateRun(ctx, r))
+	c.claim(project, id, run)
+	call := store.Invocation{RunID: run, Seq: 1, Branch: -1, Step: "s", Agent: "coder", Harness: "echo", Outcome: outcome, Known: true}
+	c.check(eng.Store.StartInvocation(ctx, call))
+	c.check(eng.Store.EndInvocation(ctx, call))
+	fin := time.Now()
+	r.Status, r.FinishedAt = status, &fin
+	c.check(eng.Store.FinishRun(ctx, r))
+}
+
+// The list of a question replaces the rows, so it has to say itself which
+// work is of a run that failed.
+func TestAcceptingSaysThatTheRunFailed(t *testing.T) {
+	c := newConsole(t)
+	good := c.create("web", ticketdb.New{Title: "Good", Type: "task"})
+	bad := c.create("web", ticketdb.New{Title: "Bad", Type: "task"})
+	c.refresh()
+	c.ended("web", good.ID, "run-good", store.StatusSucceeded, "ok")
+	c.ended("web", bad.ID, "run-bad", store.StatusFailed, "violation")
+	c.refresh()
+	c.choose(bad.ID)
+	c.ask("c")
+	contains(t, c.text(), "Run run-bad ended failed (violation). Accept its work anyway, and close "+bad.ID+"?")
+	c.press("esc")
+	c.press("*")
+	c.ask("c")
+	contains(t, c.text(), "accept run run-good and close", "accept FAILED run run-bad (violation) and close", "1 of the 2 runs FAILED.")
+}
+
+// The reasons on the dashboard name its own keys, and a release says whether
+// the ticket runs again.
+func TestReasonsNameKeys(t *testing.T) {
+	c := newConsole(t)
+	tk := c.create("web", ticketdb.New{Title: "One", Type: "task"})
+	c.refresh()
+	c.m.tab = tabWork
+	c.ended("web", tk.ID, "run-1", store.StatusSucceeded, "ok")
+	c.refresh()
+	c.choose(tk.ID)
+	why := c.m.rows()[c.m.pos].why("n")
+	contains(t, why, "its run finished", "c accepts it", "r lets it start again")
+	if strings.Contains(why, "mola ") {
+		t.Error(why)
+	}
+	c.ask("r")
+	contains(t, strings.Join(strings.Fields(c.text()), " "), "It is still approved for fix, so mola serve, the next poll or n runs it again.")
+	c.press("esc")
+
+	c.check(ticket.Hold(t.Context(), c.store("web").Source(), "approved", tk.ID))
+	c.refresh()
+	c.choose(tk.ID)
+	c.ask("r")
+	contains(t, c.text(), "It needs your approval before it runs again.")
+	c.yes()
+	contains(t, c.m.message, "Released "+tk.ID, "n on Work approves it for fix and starts it")
+}
+
 // A ticket whose run was asked to stop says so, and s has nothing more to do.
 func TestStoppingOnWork(t *testing.T) {
 	c := newConsole(t)

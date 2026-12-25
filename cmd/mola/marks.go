@@ -404,7 +404,11 @@ func question(items []item, skipped, unjudged int, marked bool) *prompt {
 	stopped, workers := false, map[string]bool{}
 	var also []string
 	manual := map[string]bool{} // flows that get the typed inputs
+	failed := 0
 	for _, it := range items {
+		if it.failed {
+			failed++
+		}
 		stopped = stopped || it.stopped
 		if it.worker != "" {
 			workers[it.worker] = true
@@ -438,6 +442,9 @@ func question(items []item, skipped, unjudged int, marked bool) *prompt {
 			p.ask += " Starts 1 worker, which keeps going if you quit."
 		case n > 1:
 			p.ask += fmt.Sprintf(" Starts %d workers, one per flow, that keep going if you quit.", n)
+		}
+		if failed > 0 {
+			p.ask += fmt.Sprintf(" %d of the %d runs FAILED.", failed, len(items))
 		}
 		if len(manual) > 1 {
 			also = append(also, "The same inputs go to every manual flow.")

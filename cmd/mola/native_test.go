@@ -462,8 +462,8 @@ func TestWorkListsDeferred(t *testing.T) {
 }
 
 // Imported tickets that a finished run still holds: import lists the open
-// and deferred ones, and the dashboard says that releasing a deferred one
-// doesn't make it run.
+// and deferred ones, and the dashboard says that releasing them doesn't make
+// them run: one stays deferred, and an imported approval names no flow.
 func TestImportedClaimsOnDashboard(t *testing.T) {
 	dir := nativeProject(t)
 	rec := func(id, status, assignee string) string {
@@ -480,7 +480,7 @@ func TestImportedClaimsOnDashboard(t *testing.T) {
 		c.finish(c.m.eng.Store, r, "x@1", `{}`, store.StatusSucceeded, "")
 	}
 	c.m.tab = tabWork
-	for id, want := range map[string]string{"mo-aaaa": "It stays deferred until you reopen it.", "mo-bbbb": "If still approved, it will run again."} {
+	for id, want := range map[string]string{"mo-aaaa": "It stays deferred until you reopen it.", "mo-bbbb": "It needs your approval before it runs again."} {
 		c.refresh()
 		c.choose(id)
 		i := slices.IndexFunc(c.m.screen.rows[c.m.pos].actions, func(a action) bool { return a.key == "r" })

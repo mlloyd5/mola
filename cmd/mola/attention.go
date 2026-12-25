@@ -32,6 +32,7 @@ type action struct {
 	stopped   bool   // safe only once the worker has stopped: ask that first
 	tickets   bool   // changes tickets, so the board must be read again
 	judges    bool   // depends on the ticket's text, so it must be the text last read
+	failed    bool   // accepts the work of a run that failed, which a question about several rows counts
 	run       func(context.Context) (string, error)
 	// list is what y acts on when it is too long for the question. It opens
 	// as text, and y waits until all of it has been on screen.
@@ -135,10 +136,7 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 	db := eng.Store
 	// A run whose ticket has a row, and what it left in the inbox, are shown as
 	// the ticket.
-	shown, err := s.ticketsWaiting(ctx, p, eng, w)
-	if err != nil {
-		return err
-	}
+	shown := s.ticketsWaiting(p, eng, w)
 	items, err := db.Inbox(ctx)
 	if err != nil {
 		return err
@@ -209,7 +207,7 @@ func whyEnded(r *store.Run) string {
 
 // ticketsWaiting adds the tickets that need the operator and returns the runs
 // behind them.
-func (s *snapshot) ticketsWaiting(ctx context.Context, p *site, eng *engine.Engine, w *waiting) (map[string]bool, error) {
+func (s *snapshot) ticketsWaiting(p *site, eng *engine.Engine, w *waiting) map[string]bool {
 	shown := map[string]bool{}
 	work := siteWork{}
 	if s.board != nil {
@@ -231,15 +229,11 @@ func (s *snapshot) ticketsWaiting(ctx context.Context, p *site, eng *engine.Engi
 				continue
 			}
 			shown[r.run.ID] = true
-			seen, err := p.signsOf(ctx, eng.Store, r.run)
-			if err != nil {
-				return nil, err
-			}
 			rank := rankReview
 			if st == workFailed {
 				rank = rankFailed
 			}
-			s.ticket(w.put(rank, st, p, r.Ticket+"  "+with(ending(r.run, seen), r.Title), *r.run.FinishedAt, r.reason()), p, eng, r)
+			s.ticket(w.put(rank, st, p, r.Ticket+"  "+with(r.ended, r.Title), *r.run.FinishedAt, r.reason()), p, eng, r)
 		case workUnrouted:
 			if slices.Contains(r.t.Labels, eng.Project.Tickets.ApproveLabel) {
 				s.ticket(w.put(rankUnrouted, workUnrouted, p, what, r.t.Updated, "Approved, but no rule matches. Add a route or change its type or labels, then approve it again"), p, eng, r)
@@ -262,7 +256,7 @@ func (s *snapshot) ticketsWaiting(ctx context.Context, p *site, eng *engine.Engi
 	if work.err != nil {
 		w.put(rankBroken, "broken", p, "could not read tickets", time.Time{}, eng.Store.Secrets.Redact(work.err.Error()))
 	}
-	return shown, nil
+	return shown
 }
 
 // deliveryWaiting adds a delivery that Mola won't run again by itself.
@@ -550,21 +544,18 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		} else {
 			e.cannot = append(e.cannot, noKey{"a", "accept and move on", why})
 		}
-		e.actions = append(e.actions, action{key: "c", verb: "complete", about: "accept the work and close it", tickets: true, judges: true, ask: "Accept the work and close " + t.ID + "?" + filedStayOpen(len(r.filed)),
-			does: "accept run " + r.run.ID + " and close in " + p.name + "." + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
+		e.actions = append(e.actions, action{key: "c", verb: "complete", about: "accept the work and close it", tickets: true, judges: true, failed: state == workFailed,
+			ask:  r.accept("close "+t.ID) + "?" + filedStayOpen(len(r.filed)),
+			does: r.accepting() + " and close in " + p.name + "." + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
 				return settle(ctx, "Closed "+t.ID, withSource(ctx, func(src ticket.Source) error {
 					return ticket.Complete(ctx, src, t, r.run.ID)
 				}))
 			}})
 		if strings.HasPrefix(t.Assignee, ticket.ClaimPrefix) {
-			then := " If still approved, it will run again."
-			if t.Status == ticketdb.StatusDeferred {
-				// Release clears the assignee and keeps the status.
-				then = " It stays deferred until you reopen it."
-			}
-			e.actions = append(e.actions, action{key: "r", verb: "release", about: "give it back, to run again", tickets: true, ask: "Release " + t.ID + "?" + then + filedStayOpen(len(r.filed)),
-				does: "release in " + p.name + "." + then + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
-					return settle(ctx, "Released "+t.ID, withSource(ctx, func(src ticket.Source) error {
+			then, next := released(eng.Project, r)
+			e.actions = append(e.actions, action{key: "r", verb: "release", about: "give it back, to run again", tickets: true, ask: "Release " + t.ID + "? " + then + filedStayOpen(len(r.filed)),
+				does: "release in " + p.name + ". " + then + filedStayOpen(len(r.filed)), run: func(ctx context.Context) (string, error) {
+					return settle(ctx, "Released "+t.ID+". "+next, withSource(ctx, func(src ticket.Source) error {
 						return ticket.Release(ctx, src, t)
 					}))
 				}})
@@ -598,7 +589,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	if r.startable() {
 		e.actions = append(e.actions, startTicket(eng, p, r))
 	} else {
-		e.cannot = append(e.cannot, noKey{"n", "start", operator{p: eng.Project}.held(r, r.blocked)})
+		e.cannot = append(e.cannot, noKey{"n", "start", e.held(operator{p: eng.Project}, r)})
 	}
 	if state != workRunning && state != workCut && slices.Contains(t.Labels, label) {
 		e.actions = append(e.actions, action{key: "h", verb: "hold", about: "take its approval away", tickets: true, ask: "Remove approval from " + t.ID + "? It won't start again until approved.",
@@ -618,6 +609,78 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	}
 }
 
+// held says why r can't start, naming the keys of its row where they do what
+// operator.held gives commands for.
+func (e *entry) held(o operator, r routeRow) string {
+	why := ""
+	switch r.state() {
+	case workCut:
+		why = "its run was interrupted; once its worker has stopped, "
+	case workReview:
+		why = "its run finished; "
+	case workFailed:
+		why = "its run failed; "
+	case workRunning:
+		return "run " + r.run.ID + " is working on it; t follows it"
+	default:
+		return o.held(r, r.blocked)
+	}
+	var ways []string
+	for _, a := range e.actions {
+		if what := map[string]string{"a": "accepts its work and moves it on", "c": "accepts it and closes the ticket", "r": "lets it start again", "m": "only marks the run failed"}[a.key]; what != "" {
+			ways = append(ways, a.key+" "+what)
+		}
+	}
+	return why + strings.Join(ways, ", ")
+}
+
+// accept asks whether to accept the work of r's run and do then, and says so
+// if the run failed.
+func (r routeRow) accept(then string) string {
+	if r.state() != workFailed {
+		return "Accept the work and " + then
+	}
+	how := r.run.Status
+	if words := strings.Join(r.ended, ", "); words != "" {
+		how += " (" + words + ")"
+	}
+	return "Run " + r.run.ID + " ended " + how + ". Accept its work anyway, and " + then
+}
+
+// accepting is the same for a line of a list, which hides the rows that say
+// which runs failed.
+func (r routeRow) accepting() string {
+	if r.state() != workFailed {
+		return "accept run " + r.run.ID
+	}
+	out := "accept FAILED run " + r.run.ID
+	switch words := strings.Join(r.ended, ", "); {
+	case words != "":
+		out += " (" + words + ")"
+	case r.run.Status != store.StatusFailed:
+		out += " (" + r.run.Status + ")"
+	}
+	return out
+}
+
+// released says what happens to r's ticket once its run no longer holds it,
+// and what the operator can do then.
+func released(p *config.Project, r routeRow) (then, next string) {
+	flow := r.Decision.Flow
+	switch {
+	case r.t.Status == ticketdb.StatusDeferred:
+		// Release clears the assignee and keeps the status.
+		return "It stays deferred until you reopen it.", "It is deferred: mola ticket reopen " + r.Ticket + " lets it run"
+	case r.Decision.State == ticket.Unrouted:
+		return "No route takes it now, so it won't run again.", "No route takes it: add one to mola.yaml, or change its type or labels"
+	case flow == "":
+		return "The council judges it before it can run again.", "The council judges it next; then n on Work starts it"
+	case slices.Contains(r.t.Labels, p.Tickets.ApproveLabel) && r.t.ApprovedFlow == flow:
+		return "It is still approved for " + flow + ", so mola serve, the next poll or n runs it again.", "n on Work starts it again, and so does mola serve"
+	}
+	return "It needs your approval before it runs again.", "n on Work approves it for " + flow + " and starts it"
+}
+
 // advanceTicket accepts a run's work and moves its ticket to the next stage,
 // like mola advance, or says why it can't.
 func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(context.Context, string, error) (string, error)) (action, string) {
@@ -630,13 +693,9 @@ func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(c
 		return action{}, "its run doesn't hold it: a flow has to claim its ticket for its work to be accepted"
 	}
 	path := cmp.Or(from, "no stage") + " to " + to
-	ask := "Accept the work and move " + t.ID + " from " + path + "?"
-	if state := r.run.Status; state != store.StatusSucceeded {
-		ask = "Run " + r.run.ID + " ended " + state + ". Accept its work anyway, and move " + t.ID + " from " + path + "?"
-	}
 	// It names no flow: the council may have to judge the ticket first.
-	return action{key: "a", verb: "advance", tickets: true, judges: true, ask: ask + " It waits there for your approval." + filedStayOpen(len(r.filed)),
-		about: "accept the work and move it from " + path, does: "accept run " + r.run.ID + " and move from " + path + " in " + project,
+	return action{key: "a", verb: "advance", tickets: true, judges: true, failed: r.state() == workFailed, ask: r.accept("move "+t.ID+" from "+path) + "? It waits there for your approval." + filedStayOpen(len(r.filed)),
+		about: "accept the work and move it from " + path, does: r.accepting() + " and move from " + path + " in " + project,
 		run: func(ctx context.Context) (string, error) {
 			o := operator{p: p}
 			s, err := o.tickets()
@@ -680,15 +739,16 @@ func cutShort(eng *engine.Engine, project string, r routeRow, withSource func(co
 		}
 		return []action{retry(db, project, r.flow(), r.lost), failed}
 	}
+	then, next := released(eng.Project, r)
 	return []action{{key: "r", verb: "release", stopped: true, tickets: true, about: "end its run and let the ticket start again",
-		ask: "End run " + id + " and release " + t.ID + "? If still approved, it will run again.", does: "end its run and release in " + project,
+		ask: "End run " + id + " and release " + t.ID + "? " + then, does: "end its run and release in " + project + ". " + then,
 		run: func(ctx context.Context) (string, error) {
 			// The ticket first: if it changed, its run stays to be looked at.
 			err := withSource(ctx, func(src ticket.Source) error { return ticket.Release(ctx, src, t) })
 			if err == nil {
 				err = end(ctx)
 			}
-			return "Released " + t.ID, err
+			return "Released " + t.ID + ". " + next, err
 		}}, failed}
 }
 
