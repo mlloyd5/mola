@@ -56,8 +56,10 @@ func (a ArmStats) PosteriorMean() float64 {
 
 // Options tune Choose.
 type Options struct {
-	Epsilon  float64 // exploration rate for epsilon-greedy
-	MinPulls int     // arms with fewer tries are tried first, in order
+	Epsilon float64 // exploration rate for epsilon-greedy
+	// Arms with fewer pulls, settled or pending, are tried first, in order. After
+	// n pulls without a result, an arm waits for 2^n tries of the others.
+	MinPulls int
 }
 
 // Choose picks an arm. arms must be in config order (it breaks ties). It
@@ -66,8 +68,12 @@ func Choose(strategy string, arms []ArmStats, opts Options, rng *rand.Rand) stri
 	if len(arms) == 0 {
 		return ""
 	}
+	tries := 0
 	for _, a := range arms {
-		if a.tries() < opts.MinPulls {
+		tries += a.tries()
+	}
+	for _, a := range arms {
+		if a.Pulls+a.Pending < opts.MinPulls && (a.Unsettled == 0 || tries-a.tries() >= 1<<min(a.Unsettled, 30)) {
 			return a.Arm
 		}
 	}

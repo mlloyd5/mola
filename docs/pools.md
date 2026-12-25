@@ -64,7 +64,7 @@ Your counts will differ, because the pool tries members at random to some degree
 | `reward_objective` | | For `reward: score`: the score step to use |
 | `reward_range` | `[0, 1]` | For `score`, `verified` and `improvement`: the scores that are worth 0 and 1 |
 | `cost_weight` | 0 | Reward to subtract for each dollar spent |
-| `min_pulls` | 1 | Try each member this often first, also [without a result](#runs-without-a-result), in the order of the list |
+| `min_pulls` | 1 | Try each member until it has this many results, in the order of the list. After [runs without a result](#runs-without-a-result) it waits longer for its next try |
 | `by_task` | `false` | Learn separately for each `task_class`, see [Task classes](#task-classes) |
 
 Model, limits, `access`, `env`, `timeout` and everything else belong to the members. Setting them on the pool is an error.
@@ -113,7 +113,7 @@ The reward is a number, normally from 0 to 1. Not every one makes sense everywhe
 
 - **`score` in a prompt step** takes the best score of the flow's score step. If more than one score step ran, name one in `reward_objective`. If the step didn't run, or the choice isn't clear, the run gives no result. `mola validate` warns if `reward_objective` names no score step.
 - **`score` in a branch** takes the branch's own score, whether it won or not. A failed branch gets 0.
-- **`promoted`, `verified` and `improvement`** pay 0 to losers at once. The winner's result stays open until you promote it, and doesn't count before that, not even as a try. So `min_pulls` keeps picking a member that only wins.
+- **`promoted`, `verified` and `improvement`** pay 0 to losers at once. The winner's result stays open until you promote it, and doesn't count before that, not even as a try. So `min_pulls` keeps picking a member that only wins, unless one of its runs ended without a result.
 
 `reward_range: [0, 200]` turns a score of 50 into 0.25. When lower scores are better, it is 0.75. Scores outside the range count as its nearest end. Without a range, any score above 1 is worth 1, so **set one if your scores aren't between 0 and 1**.
 
@@ -236,6 +236,8 @@ Any other run that doesn't succeed counts as a loss with `reward: run`. That inc
 
 What an `after` hook refused does count. With `reward: run` a refusal alone is no loss: the pool learns how the whole run ended, also for the attempts that were refused on the way. With the other rewards, a refused branch of a parallel step earns 0.
 
-**A run without a result still counts as a try**, unless it was a holdout run or the member waits for a promotion. `min_pulls`, `ucb` and `round_robin` go by tries, so in a prompt step a first member that times out every time doesn't keep the pool from the others. In a parallel step it can: one timeout leaves the whole run without a result, for the other members too, so a pool with such a member learns nothing. But the pool doesn't learn that the member is bad either, and `thompson` can still pick it. If `mola arms` shows no pulls for a member after several runs, look at `mola calls <run-id>`. Then fix the member, or take it out of the list.
+**A run without a result still counts as a try**, unless it was a holdout run or the member waits for a promotion. `ucb` and `round_robin` go by tries. `min_pulls` waits for results, but after one run without a result a member gets its next turn only when the others had 2 tries, then 4, 8 and so on. So a member that timed out once gets another chance, and in a prompt step one that times out every time doesn't keep the pool from the others.
+
+In a parallel step such a member can still block the pool: one timeout leaves the whole run without a result, for the other members too. Nor does a pool learn that the member is bad, so `thompson` can go on picking it. If `mola arms` shows no pulls for a member after several runs, look at `mola calls <run-id>`. Then fix the member, or take it out of the list.
 
 Mola keeps the results by the pool's name. It doesn't reinterpret old ones when you change `reward`, a member's model or the task. Use a new pool name for that.

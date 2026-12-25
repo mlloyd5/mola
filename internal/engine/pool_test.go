@@ -304,11 +304,14 @@ func TestEpsilonKeepsAWinnerThatWaits(t *testing.T) {
 	}
 }
 
-// One run without a result, here a timeout, must not shut a good member out.
+// One run without a result, here a timeout, must not shut a good member out,
+// also if another one works at times.
 func TestEpsilonGivesAnotherChanceAfterATimeout(t *testing.T) {
-	for _, order := range []string{"bad, good", "good, bad"} {
-		e, fl := setupProject(t, "harnesses:\n  bad: {command: [\"false\"]}\n  good: {command: [sh, -c, 'test -e tried || { touch tried; exec sleep 5; }']}\n"+
-			"agents:\n  bad: {harness: bad}\n  good: {harness: good, timeout: 300ms}\n  p: {pool: ["+order+"], strategy: epsilon}\n",
+	for _, c := range []struct{ order, bad string }{
+		{"bad, good", "false"}, {"good, bad", "false"}, {"good, bad", "test -e once && exit 1; touch once"},
+	} {
+		e, fl := setupProject(t, "harnesses:\n  bad: {command: [sh, -c, '"+c.bad+"']}\n  good: {command: [sh, -c, 'test -e tried || { touch tried; exec sleep 5; }']}\n"+
+			"agents:\n  bad: {harness: bad}\n  good: {harness: good, timeout: 300ms}\n  p: {pool: ["+c.order+"], strategy: epsilon}\n",
 			"steps:\n  x: {agent: p, prompt: hi}\n")
 		var arms []string
 		for range 7 {
@@ -316,7 +319,7 @@ func TestEpsilonGivesAnotherChanceAfterATimeout(t *testing.T) {
 			arms = append(arms, pulls(t, e, r.ID)[0].Arm)
 		}
 		if count(arms[4:], "good") != 3 {
-			t.Errorf("[%s]: picked %v", order, arms)
+			t.Errorf("[%s], bad runs %q: picked %v", c.order, c.bad, arms)
 		}
 	}
 }
