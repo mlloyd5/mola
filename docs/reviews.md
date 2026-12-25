@@ -134,4 +134,4 @@ Inside a run, `confirm` and `dismiss` are refused. Whoever writes or reviews the
 
 Titles, texts and output are saved with secrets replaced, and without characters that could control your terminal. Titles are cut at 300 bytes, texts at 8 KB. The whole reply, with secrets replaced, is in the run directory.
 
-Findings are part of [memory](memory.md): `mola memory search -kind finding` finds their words, and `mola memory query` has them as the view `findings`. Like everything else from a holdout run, its findings aren't in the search index, and other runs can't see them.
+Findings are part of [memory](memory.md): `mola memory search -kind finding` finds their words, and `mola memory query` has them as the view `findings`. Like everything else from a holdout run, its findings aren't in the search index, and other runs can't see them. Where `memory: off` applies, a run sees only its own findings.

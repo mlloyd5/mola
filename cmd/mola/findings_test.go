@@ -155,6 +155,14 @@ func TestFindingCommands(t *testing.T) {
 		t.Error("a run reproduces it through MOLA_PROJECT:", out, err)
 	}
 	status("3", store.FindingReproduced)
+	// With memory off, a run sees only its own.
+	t.Setenv("MOLA_MEMORY", "off")
+	finding(t, dir, "finding", "show", "3")
+	t.Setenv("MOLA_RUN_ID", "another")
+	fails(1, "memory is off", "finding", "show", "3")
+	fails(1, "memory is off", "findings", "-run", run)
+	t.Setenv("MOLA_MEMORY", "")
+	finding(t, dir, "finding", "show", "3")
 	t.Setenv("MOLA_RUN_ID", "")
 
 	if out := finding(t, dir, "finding", "dismiss", "3", "-reason", "it is\x1b[2J wrong"); out != "finding 3 is dismissed\n" {

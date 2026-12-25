@@ -56,6 +56,7 @@ type findings struct {
 	p           *config.Project
 	st          *store.Store
 	run         string // MOLA_RUN_ID, or "" for the operator
+	ownOnly     bool   // memory is off, so the run sees nothing of earlier ones
 	out, errOut io.Writer
 }
 
@@ -68,7 +69,8 @@ func openFindings(p *config.Project, scan *secret.Scanner, out, errOut io.Writer
 	if st != nil {
 		st.Secrets = scan
 	}
-	return &findings{p, st, os.Getenv("MOLA_RUN_ID"), out, errOut}, nil
+	run := os.Getenv("MOLA_RUN_ID")
+	return &findings{p: p, st: st, run: run, ownOnly: run != "" && os.Getenv("MOLA_MEMORY") == "off", out: out, errOut: errOut}, nil
 }
 
 func (c *findings) close() {
@@ -105,6 +107,9 @@ func cmdFindings(ctx context.Context, p *config.Project, scan *secret.Scanner, a
 
 func (c *findings) list(ctx context.Context, run, status string, limit int, asJSON bool) error {
 	list, reports := []store.Finding{}, []store.Report{}
+	if c.ownOnly {
+		run = cmp.Or(run, c.run)
+	}
 	if c.st == nil && run != "" {
 		return fmt.Errorf("run %q not found", run)
 	}
@@ -114,7 +119,9 @@ func (c *findings) list(ctx context.Context, run, status string, limit int, asJS
 			if err != nil {
 				return err
 			}
-			run = r.ID
+			if run = r.ID; c.ownOnly && run != c.run {
+				return errors.New("memory is off for this agent or flow (MOLA_MEMORY=off), so it can only list its own run's findings")
+			}
 			if reports, err = c.st.Reports(ctx, run); err != nil {
 				return err
 			}
@@ -198,7 +205,11 @@ func (c *findings) one(ctx context.Context, args []string, usage string) (store.
 	if c.st == nil {
 		return store.Finding{}, fmt.Errorf("there is no finding %d", id)
 	}
-	return c.st.Finding(ctx, id, c.run)
+	f, err := c.st.Finding(ctx, id, c.run)
+	if err == nil && c.ownOnly && f.RunID != c.run {
+		err = fmt.Errorf("there is no finding %d in this run, and memory is off for this agent or flow (MOLA_MEMORY=off)", id)
+	}
+	return f, err
 }
 
 func (c *findings) show(ctx context.Context, args []string) error {
