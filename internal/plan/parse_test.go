@@ -110,6 +110,13 @@ func TestParseProblems(t *testing.T) {
 		"wrong type":          {tasks("### a: b\npriority: high\n"), "line 6: \"high\" isn't a whole number"},
 		"text as settings":    {tasks("### a: b\nJust do it.\n"), "line 6: settings are name: value lines"},
 		"list as settings":    {tasks("### a: b\n- do it\n"), "line 6: settings are name: value lines"},
+		"setting after a gap": {tasks("### a: b\ntype: bug\n\nafter: c\n"), "line 8: after: is below a blank line"},
+		"gap and comment":     {tasks("### a: b\ntype: bug\n\n<!-- x -->\nafter: c\n"), "line 9: after: is below a blank line"},
+		"bad after a comment": {tasks("### a: b\ntype: bug\n<!-- x\n\ny -->\nowner: me\n"), `line 10: unknown setting "owner"`},
+		"task cut off":        {tasks("### a: b\n\n## Details\nx\n\n### c: d\nafter: a\n"), "line 10: this task would get no ticket, since the heading on line 7"},
+		"cut off by question": {tasks("### a: b\n\n## Open questions\n\n### c: d\n"), "line 9: this task would get no ticket"},
+		"done when cut off":   {tasks("### a: b\n\n## Details\nx\n\nDone when: y\n"), "line 10: warning: this goes to the epic"},
+		"task before tasks":   {head + "## Approach\n### c: d\n## Tasks\n### a: b\n", "line 5: warning: this looks like a task"},
 		"open fence":          {tasks("### a: b\n\n```\n### c: d\n"), "line 7: this code block is never closed"},
 		"open comment":        {tasks("### a: b\n\n<!-- x\n### c: d\n"), "line 7: this comment is never closed"},
 		"inline comment":      {tasks("### a: b\n\nDo it <!-- and more -->\n"), "line 7: warning: a comment inside a line"},
@@ -159,6 +166,13 @@ func TestParseText(t *testing.T) {
 		"done when in a line":  {"\nIt is done when: never.\n", "It is done when: never.", ""},
 		"last done when":       {"\nDone when: a\n\ndone when:\nb\n", "Done when: a", "b"},
 		"bold, colon outside":  {"\n**Done when**: a\n", "", "a"},
+		"italics":              {"\n*Done when:* a\n", "", "a"},
+		"italics, underscores": {"\n_Done when:_\na\n", "", "a"},
+		"bold italics":         {"\n***Done when***: a\n", "", "a"},
+		"done when, no colon":  {"\n**Done when** a\n", "**Done when** a", ""},
+		"comment, then text":   {"<!-- a -->\nDo it.\n", "Do it.", ""},
+		"setting in code":      {"type: bug\n\n```\nafter: x\n```\n", "```\nafter: x\n```", ""},
+		"setting further down": {"type: bug\n\nDo it.\n\nafter: x\n", "Do it.\n\nafter: x", ""},
 		"indented code":        {"\n    ### x: y\n", "    ### x: y", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -170,6 +184,19 @@ func TestParseText(t *testing.T) {
 				t.Errorf("description %q, acceptance %q", got.Description, got.Acceptance)
 			}
 		})
+	}
+}
+
+// A comment among the settings is only a note: those below it still count.
+func TestParseCommentAmongSettings(t *testing.T) {
+	for _, note := range []string{"<!-- wait for one -->", "<!-- wait\n\nfor one -->", "<!-- a -->\n  <!-- b -->"} {
+		pl, ps := Parse([]byte(tasks("### a: b\ntype: bug\n" + note + "\nafter:\n  - c\n<!-- and -->\n  - d\npriority: 0\n<!-- end -->\n\nDo it.\n")))
+		if len(ps) > 0 {
+			t.Fatal(ps)
+		}
+		if a := pl.Tasks[0]; !slices.Equal(a.After, []string{"c", "d"}) || a.Priority == nil || *a.Priority != 0 || a.Description != "Do it." {
+			t.Errorf("%q: %+v", note, a)
+		}
 	}
 }
 
@@ -188,7 +215,8 @@ func FuzzParse(f *testing.F) {
 		f.Fatal(err)
 	}
 	for _, s := range []string{tmpl, tasks("### a: b\nafter: [c]\n\nx\nDone when: y\n"), head + "<!--", tasks("```\n### a"), "---\n\n---", tasks("### a: b\n&a [*a]\n"),
-		tasks("### a: b\n%YAML 1.1\n---\n")} {
+		tasks("### a: b\n%YAML 1.1\n---\n"), tasks("### a: b\n\n*Done when:* x\n"), tasks("### a: b\n\n***Done when***:\n## _Done when:_\n### c: d\n"),
+		tasks("### a: b\ntype: bug\n<!-- x -->\nafter: c\n\ntype: x\n")} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {

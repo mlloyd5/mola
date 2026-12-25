@@ -105,12 +105,17 @@ func Failed(ps []Problem) bool {
 type parser struct {
 	lines    []string
 	code     []bool // inside a fenced block, its fences included
+	note     []bool // blank only because a comment was there
 	plan     *Plan
 	problems []Problem
 }
 
 func (p *parser) errorf(line int, format string, args ...any) {
 	p.problems = append(p.problems, Problem{Line: line, Text: fmt.Sprintf(format, args...)})
+}
+
+func (p *parser) warnf(line int, format string, args ...any) {
+	p.problems = append(p.problems, Problem{Line: line, Text: fmt.Sprintf(format, args...), Warning: true})
 }
 
 // Parse reads a plan file. It returns nil if the text can't be shown safely or
@@ -164,7 +169,7 @@ var (
 // that start a line: a rendered page doesn't show them, so they are the
 // author's notes and an agent mustn't get them unseen.
 func (p *parser) blocks() {
-	p.code = make([]bool, len(p.lines))
+	p.code, p.note = make([]bool, len(p.lines)), make([]bool, len(p.lines))
 	open, opened, comment := "", 0, 0
 	for i, line := range p.lines {
 		if comment == 0 {
@@ -181,6 +186,7 @@ func (p *parser) blocks() {
 				continue
 			}
 		}
+		inside := comment > 0
 		for rest := strings.TrimSpace(line); comment > 0 || strings.HasPrefix(rest, "<!--"); {
 			if comment == 0 {
 				comment, rest = i+1, rest[len("<!--"):]
@@ -193,9 +199,9 @@ func (p *parser) blocks() {
 			comment, rest = 0, strings.TrimSpace(after)
 			p.lines[i] = rest
 		}
+		p.note[i] = p.lines[i] == "" && (inside || line != "")
 		if comment == 0 && strings.Contains(p.lines[i], "<!--") {
-			p.problems = append(p.problems, Problem{Line: i + 1, Warning: true,
-				Text: "a comment inside a line goes to the agent, though a rendered page hides it; put it on its own line to leave it out"})
+			p.warnf(i+1, "a comment inside a line goes to the agent, though a rendered page hides it; put it on its own line to leave it out")
 		}
 	}
 	if open != "" {
@@ -321,10 +327,12 @@ func (p *parser) sections(start int) {
 			}
 			p.tasks(s)
 		case "open questions":
+			p.strayTasks(s, tasks > 0)
 			if p.plan.Questions == 0 {
 				p.plan.Questions = p.question(s)
 			}
 		default:
+			p.strayTasks(s, tasks > 0)
 			if body != "" && s.title != "" {
 				body = "## " + s.title + "\n\n" + body
 			}
@@ -340,6 +348,29 @@ func (p *parser) sections(start int) {
 	if len(p.plan.Tasks) == 0 && tasks == 0 {
 		p.errorf(0, "there is no ## Tasks section with a ### key: title heading for each task")
 	}
+}
+
+// strayTasks reports what looks like part of a task in s, which isn't the
+// Tasks section. After the tasks, a ## heading inside one of them cut it off,
+// and it would be lost in the epic.
+func (p *parser) strayTasks(s section, after bool) {
+	const inside = "the heading on line %d ended the tasks; use #### for headings inside a task"
+	for i := s.from; i < s.end; i++ {
+		h := p.heading(i)
+		switch task := h != nil && len(h[1]) == 3 && taskHeading(h[2]); {
+		case task && after:
+			p.errorf(i+1, "this task would get no ticket, since "+inside, s.line)
+		case task:
+			p.warnf(i+1, "this looks like a task, but only those under ## Tasks get a ticket")
+		case after && !p.code[i] && doneWhen.MatchString(p.lines[i]):
+			p.warnf(i+1, "this goes to the epic and not to a task, since "+inside, s.line)
+		}
+	}
+}
+
+func taskHeading(text string) bool {
+	key, _, ok := strings.Cut(text, ":")
+	return ok && config.PlanWord.MatchString(strings.TrimSpace(key))
 }
 
 // heading returns the match for a heading on line i, or nil.
@@ -402,7 +433,7 @@ func (p *parser) tasks(s section) {
 	if first == s.end {
 		p.errorf(s.line, "no tasks; start each with a line such as ### api: Add the export endpoint")
 	} else if p.text(s.from, first) != "" {
-		p.problems = append(p.problems, Problem{Line: s.line, Warning: true, Text: "the text between ## Tasks and the first task goes in no ticket"})
+		p.warnf(s.line, "the text between ## Tasks and the first task goes in no ticket")
 	}
 }
 
@@ -420,8 +451,7 @@ const settingNames = "type, priority, after, files, labels, check"
 
 var (
 	setting  = regexp.MustCompile(`^(type|priority|after|files|labels|check)[ \t]*:`)
-	doneWhen = regexp.MustCompile(`(?i)^(?:\*\*|__)?done when:?(?:\*\*|__)?:?[ \t]*(.*)$`)
-	hasColon = regexp.MustCompile(`(?i)^[*_]*done when(:|[*_]+:)`)
+	doneWhen = regexp.MustCompile(`(?i)^[*_]*done when[*_]*:[*_]*[ \t]*(.*)$`)
 )
 
 // task reads the task whose heading is line at, up to line end.
@@ -443,13 +473,15 @@ func (p *parser) task(title string, at, end int) {
 	if from > at+1 && from < end && !setting.MatchString(p.lines[from]) {
 		from = at + 1
 	}
+	// A comment among the settings doesn't end them: its author sees no gap.
 	body := from
-	for body < end && strings.TrimSpace(p.lines[body]) != "" {
+	for body < end && (strings.TrimSpace(p.lines[body]) != "" || body > from && p.note[body]) {
 		body++
 	}
 	var s settings
 	if body > from {
 		p.decode(from, body, &s, settingNames)
+		p.strandedSetting(body, end)
 	}
 	t.Type, t.Priority, t.Check = s.Type, s.Priority, s.Check
 	t.After = p.list(t.Line, "after", s.After, maxTasks)
@@ -457,7 +489,7 @@ func (p *parser) task(title string, at, end int) {
 	t.Labels = p.list(t.Line, "labels", s.Labels, maxList)
 	done := end
 	for i := body; i < end; i++ {
-		if !p.code[i] && hasColon.MatchString(p.lines[i]) {
+		if !p.code[i] && doneWhen.MatchString(p.lines[i]) {
 			done = i
 		}
 	}
@@ -470,6 +502,19 @@ func (p *parser) task(title string, at, end int) {
 		p.errorf(t.Line, "this task has more than %d KB of text", maxTaskText>>10)
 	}
 	p.plan.Tasks = append(p.plan.Tasks, t)
+}
+
+// strandedSetting refuses text that starts with a setting. The blank line above
+// it ended the settings, so an after: there would order nothing.
+func (p *parser) strandedSetting(from, end int) {
+	for from < end && strings.TrimSpace(p.lines[from]) == "" {
+		from++
+	}
+	if from < end && !p.code[from] {
+		if m := setting.FindStringSubmatch(p.lines[from]); m != nil {
+			p.errorf(from+1, "%s: is below a blank line, so it is text and not a setting; remove the blank line, or start the text with another word", m[1])
+		}
+	}
 }
 
 // list drops repeated entries and checks the size of the others.
