@@ -78,7 +78,7 @@ func TestPoolWarnings(t *testing.T) {
 		{"{pool: [a, b], reward: score, reward_objective: m}", nil},
 		{"{pool: [a, b], reward: score, reward_objective: nope}", []string{"agent p: reward_objective nope is no score step"}},
 		{"{pool: [a, b], reward: score, reward_objective: s}", []string{"agent p: reward_objective s is no score step"}},
-		{"{pool: [a, c, x, y], cost_weight: 1}", []string{"doesn't report what c costs, so its results never count; remove cost_weight", `what x costs, so its results never count; add "m" to prices`}},
+		{"{pool: [a, c, x, y], cost_weight: 1}", []string{"doesn't report what c costs, so its calls never give a result; remove cost_weight", `what x costs, so its calls never give a result; add "m" to prices`}},
 		{"{pool: [a, c, x, y]}", nil},
 	} {
 		p, err := project(t, "vendors: [openai]\nprices: {n: {in: 1, out: 1}}\nharnesses: {cat: {command: [cat]}}\nagents:\n  a: {harness: echo}\n  b: {harness: echo}\n  c: {harness: cat}\n  x: {harness: codex, model: m}\n  y: {harness: codex, model: n}\n  p: "+c.pool+"\n",

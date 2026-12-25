@@ -42,8 +42,8 @@ Usage:
   mola [-C dir] [-v] <command> [flags]
 
 Commands:
-  validate [-v]          load and check the project; warn about secrets in its YAML
-                         (-v lists the hooks around each agent call)
+  validate [-v]          load and check the project; warn about likely mistakes and
+                         secrets (-v lists the hooks around each agent call)
   scan                   fail if stdin contains a likely secret (never prints it)
   flows                  list flows and their triggers
   agents [name...]       what each agent may do, and what enforces it

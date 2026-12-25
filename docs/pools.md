@@ -48,7 +48,7 @@ Your counts will differ, because the pool tries members at random to some degree
 | `PENDING` | Runs still going, without a result |
 | `MEAN` | Average reward. With the default reward it is the share of runs that succeeded |
 | `POSTERIOR` | Only for `thompson`: the estimate it works with. It starts at 0.5 and moves to the mean as results come in |
-| `COST` | What the member's calls cost, also in runs that don't count. Unknown costs are missing |
+| `COST` | What the member's calls cost, also in runs without a result. Unknown costs are missing |
 
 `mola arms` without a name lists all pools. The dashboard has them on screen `9`.
 
@@ -64,7 +64,7 @@ Your counts will differ, because the pool tries members at random to some degree
 | `reward_objective` | | For `reward: score`: the score step to use |
 | `reward_range` | `[0, 1]` | For `score`, `verified` and `improvement`: the scores that are worth 0 and 1 |
 | `cost_weight` | 0 | Reward to subtract for each dollar spent |
-| `min_pulls` | 1 | Try each member this often first, in the order of the list |
+| `min_pulls` | 1 | Try each member this often first, also [without a result](#runs-without-a-result), in the order of the list |
 | `by_task` | `false` | Learn separately for each `task_class`, see [Task classes](#task-classes) |
 
 Model, limits, `access`, `env`, `timeout` and everything else belong to the members. Setting them on the pool is an error.
@@ -111,9 +111,9 @@ The reward is a number, normally from 0 to 1. Not every one makes sense everywhe
 | `verified` | The winner's measured score, scaled, once it is promoted | no | with `measure_seed: true` | no |
 | `improvement` | How much the winner's measured score beats the baseline, divided by the width of `reward_range`, once it is promoted | no | with `measure_seed: true` | no |
 
-- **`score` in a prompt step** takes the best score of the flow's score step. If more than one score step ran, name one in `reward_objective`. If the step didn't run, or the choice isn't clear, the run doesn't count. `mola validate` warns if `reward_objective` names no score step.
+- **`score` in a prompt step** takes the best score of the flow's score step. If more than one score step ran, name one in `reward_objective`. If the step didn't run, or the choice isn't clear, the run gives no result. `mola validate` warns if `reward_objective` names no score step.
 - **`score` in a branch** takes the branch's own score, whether it won or not. A failed branch gets 0.
-- **`promoted`, `verified` and `improvement`** pay 0 to losers at once. The winner's result stays open until you promote it, and doesn't count before that. If you never do, it never counts.
+- **`promoted`, `verified` and `improvement`** pay 0 to losers at once. The winner's result stays open until you promote it, and only counts as a try before that.
 
 `reward_range: [0, 200]` turns a score of 50 into 0.25. When lower scores are better, it is 0.75. Scores outside the range count as its nearest end. Without a range, any score above 1 is worth 1, so **set one if your scores aren't between 0 and 1**.
 
@@ -126,7 +126,7 @@ The reward is a number, normally from 0 to 1. Not every one makes sense everywhe
     cost_weight: 2          # $0.10 costs 0.2 of the reward
 ```
 
-The reward goes down by `cost_weight` times what the member's calls cost, and can become negative. **If the cost of a call isn't known, the result doesn't count at all.** Custom commands never report a cost, and Codex and Antigravity need [`prices`](vendors.md#prices). Leave `cost_weight` out for pools with such members. `mola validate` warns about them.
+The reward goes down by `cost_weight` times what the member's calls cost, and can become negative. **If the cost of a call isn't known, there is no result.** Custom commands never report a cost, and Codex and Antigravity need [`prices`](vendors.md#prices). Leave `cost_weight` out for pools with such members. `mola validate` warns about them.
 
 ### One result for each run
 
@@ -223,7 +223,7 @@ steps:
 
 The pool still picks a member, and calls and costs are recorded. The run doesn't count in the pool, and `mola arms` leaves its cost out too. Holdout runs are also hidden from the agents of other runs, as [Memory](memory.md#what-is-left-out) describes. A holdout flow can't have a named experiment.
 
-## What doesn't count
+## Runs without a result
 
 These leave no result, only the cost:
 
@@ -236,6 +236,6 @@ Any other run that doesn't succeed counts as a loss with `reward: run`. That inc
 
 What an `after` hook refused does count. With `reward: run` a refusal alone is no loss: the pool learns how the whole run ended, also for the attempts that were refused on the way. With the other rewards, a refused branch of a parallel step earns 0.
 
-**A run without a result still counts as a try.** `min_pulls`, `ucb` and `round_robin` go by tries, so a first member that times out every time doesn't keep the pool from the others. But the pool doesn't learn that the member is bad either, and `thompson` can still pick it. If `mola arms` shows no pulls for a member after several runs, look at `mola calls <run-id>`. Then fix the member, or take it out of the list.
+**A run without a result still counts as a try**, unless it was a holdout run. `min_pulls`, `ucb` and `round_robin` go by tries, so a first member that times out every time doesn't keep the pool from the others. But the pool doesn't learn that the member is bad either, and `thompson` can still pick it. If `mola arms` shows no pulls for a member after several runs, look at `mola calls <run-id>`. Then fix the member, or take it out of the list.
 
 Mola keeps the results by the pool's name. It doesn't reinterpret old ones when you change `reward`, a member's model or the task. Use a new pool name for that.

@@ -176,7 +176,7 @@ func (p *Project) PoolWarnings() []string {
 				st := fl.Step(a.RewardObjective)
 				return st != nil && st.Kind == KindScore
 			}) {
-				warn("reward_objective %s is no score step of a flow that uses the pool, so its runs never count; name one", a.RewardObjective)
+				warn("reward_objective %s is no score step of a flow that uses the pool, so its runs never give a result; name one", a.RewardObjective)
 			}
 		}
 		if a.CostWeight > 0 {
@@ -189,7 +189,7 @@ func (p *Project) PoolWarnings() []string {
 				if p.CostSource(member) == harness.CostPriced {
 					fix = priceFix(member)
 				}
-				warn("cost_weight needs the cost of each call, and %s doesn't report what %s costs, so its results never count; %s", member.Harness, m, fix)
+				warn("cost_weight needs the cost of each call, and %s doesn't report what %s costs, so its calls never give a result; %s", member.Harness, m, fix)
 			}
 		}
 	}

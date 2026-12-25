@@ -57,7 +57,7 @@ Go to the project, or use `mola -C <directory> <command>`.
 
 `-C` goes before the command: `mola -C <directory> run <flow>`.
 
-### `there is no directory`
+### `the directory ... doesn't exist; check -C`
 
 The directory after `-C`, in `MOLA_DIR` or in the list of [`mola projects`](cli.md#mola-projects) doesn't exist. Check the path. If you moved the project, remove the old entry with `mola projects remove NAME` and add the new one.
 
@@ -493,4 +493,4 @@ See [Exit codes](cli.md#exit-codes) on the command line page. **`mola poll` exit
 
 ## Report a problem
 
-If a message isn't here, search the [issues](https://github.com/mlloyd5/mola/issues) or open one. Add the output of `mola show <run-id>`, and read it first: it can have your code, prompts and paths in it.
+If a message isn't here, search the [issues](https://github.com/mlloyd5/mola/issues) or open one. Add the output of `mola version` and `mola show <run-id>`, and read it first: it can have your code, prompts and paths in it.
