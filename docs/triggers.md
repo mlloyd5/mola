@@ -71,6 +71,7 @@ no new events
 Use this for everything that has no trigger of its own: a chat channel, another issue tracker, a directory, a queue. Mola runs `command` with `sh` in the project directory, and reads JSON from its output: one object on each line, or one array of objects. Each object becomes an event, and its fields are `.Event.<name>` in the flow.
 
 - **`id` decides what is new.** Mola runs an ID once for each flow. Without `id`, Mola uses a hash of the whole object, so the same object runs once.
+- **Send a long number as text**, such as `"id": "12345678"`. As a number of seven digits or more, it shows as `1.2345678e+07` in `mola runs` and `.EventID`. Above 9007199254740992, two IDs can become the same, and the second doesn't run. If a trigger already sends numbers, changing them to text makes its old events new.
 - To run again when something changes, put the change into the ID, such as `<file>@<checksum>` or `<number>@<updated-at>`.
 - `null` is no event. `jq` prints it when it finds nothing.
 - If the command exits with an error, or runs longer than 5 minutes, nothing is queued and the next check tries again.

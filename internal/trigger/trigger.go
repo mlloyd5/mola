@@ -160,28 +160,39 @@ func (s *Script) Poll(ctx context.Context, cursor string) ([]event.Event, string
 			continue
 		}
 		if c, ok := it["_cursor"]; ok && len(it) == 1 {
-			next = fmt.Sprint(c)
+			// A number as the script wrote it, not as 1.766666666e+09.
+			if json.Unmarshal(c, &next) != nil {
+				next = string(c)
+			}
 			continue
 		}
-		evs = append(evs, event.Event{ID: itemID(it), Data: it})
+		data := make(map[string]any, len(it))
+		for k, raw := range it {
+			var v any
+			if err := json.Unmarshal(raw, &v); err != nil {
+				return nil, cursor, fmt.Errorf("trigger script output: %w", err)
+			}
+			data[k] = v
+		}
+		evs = append(evs, event.Event{ID: itemID(data), Data: data})
 	}
 	return evs, next, nil
 }
 
-func parseItems(out string) ([]map[string]any, error) {
+func parseItems(out string) ([]map[string]json.RawMessage, error) {
 	out = strings.TrimSpace(out)
 	if out == "" {
 		return nil, nil
 	}
 	if strings.HasPrefix(out, "[") {
-		var arr []map[string]any
+		var arr []map[string]json.RawMessage
 		err := json.Unmarshal([]byte(out), &arr)
 		return arr, err
 	}
-	var items []map[string]any
+	var items []map[string]json.RawMessage
 	dec := json.NewDecoder(strings.NewReader(out))
 	for dec.More() {
-		var m map[string]any
+		var m map[string]json.RawMessage
 		if err := dec.Decode(&m); err != nil {
 			return nil, err
 		}

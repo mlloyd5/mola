@@ -99,3 +99,16 @@ func TestScriptTriggerNull(t *testing.T) {
 		}
 	}
 }
+
+// A script compares its cursor, and MOLA_CURSOR=1.766666666e+09 is no number
+// to a shell.
+func TestScriptTriggerCursor(t *testing.T) {
+	for printed, want := range map[string]string{`1766666666`: "1766666666", `1766666666123456789`: "1766666666123456789", `"a\"b"`: `a"b`, `""`: ""} {
+		s := &Script{Command: "cat <<'EOF'\n{\"id\": 12345678}\n{\"_cursor\": " + printed + "}\nEOF", Dir: t.TempDir()}
+		evs, cur, err := s.Poll(context.Background(), "7")
+		// The ID stays as it was, or old events would count as new.
+		if err != nil || cur != want || len(evs) != 1 || evs[0].ID != "1.2345678e+07" || evs[0].Data["id"] != 12345678.0 {
+			t.Errorf("%s: %+v, cursor %q, %v", printed, evs, cur, err)
+		}
+	}
+}
