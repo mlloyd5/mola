@@ -29,8 +29,8 @@ var views = []view{
 	{
 		name: "notes", tickets: true, time: "at",
 		about:   "what people and runs wrote on tickets: what was tried, learned and left",
-		columns: "ticket_id,at,run_id,text,writer",
-		query: `SELECT ticket_id,at,run_id,json_extract(data,'$.note'),writer
+		columns: "ticket_id,revision,at,run_id,text,writer",
+		query: `SELECT ticket_id,revision,at,run_id,json_extract(data,'$.note'),writer
  FROM {views}events WHERE json_type(data,'$.note')='text' AND json_extract(data,'$.note')!=''`,
 	},
 	{

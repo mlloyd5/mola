@@ -18,8 +18,13 @@ var Kinds = []string{"output", "error", "prompt", "ticket", "note"}
 // the flow's words, the event's and earlier outputs.
 var Writers = []string{"operator", "run", "mixed"}
 
-// maxWords is well under the 500 parts SQLite allows in a compound SELECT.
+// maxWords limits a search of tickets for every word, which has a SELECT for
+// each. It is well under the 500 that SQLite allows in a compound one.
 const maxWords = 100
+
+// maxAny keeps an -any search for a long text, such as a whole task, to a few
+// seconds in a large index. The time grows with the words.
+const maxAny = 500
 
 // Search says what to look for. Empty fields don't filter.
 type Search struct {
@@ -32,6 +37,15 @@ type Search struct {
 	Flow   string
 	Not    string // a run to leave out: the one that asks
 	Limit  int    // hits of each kind
+}
+
+// Unused counts the different words an -any search leaves out: those after the
+// first maxAny.
+func (s Search) Unused() int {
+	if !s.Any {
+		return 0
+	}
+	return max(0, len(ticketdb.Quoted(s.Words))-maxAny)
 }
 
 // Hit is one text that holds the words, and where it came from.
@@ -48,7 +62,8 @@ type Hit struct {
 	// Score is bm25, higher is better. The two indexes rate their own texts,
 	// so a ticket's score says nothing about an output's.
 	Score float64 `json:"score"`
-	Text  string  `json:"text"` // the words around the match
+	Text  string  `json:"text"` // the words around the match, of any length
+	Match int     `json:"-"`    // where in Text the first match starts
 
 	row int64
 }
@@ -66,12 +81,13 @@ func (m *Memory) Search(ctx context.Context, s Search) ([]Group, error) {
 	if len(words) == 0 {
 		return nil, errors.New("nothing to search for: give at least one word with a letter or digit")
 	}
-	if len(words) > maxWords {
-		return nil, fmt.Errorf("a search takes at most %d different words, not %d", maxWords, len(words))
-	}
+	words = words[:len(words)-s.Unused()]
 	kinds := s.Kinds
 	if len(kinds) == 0 {
 		kinds = Kinds
+	}
+	if !s.Any && len(words) > maxWords && slices.Contains(kinds, "ticket") {
+		return nil, fmt.Errorf("a search for every word takes at most %d different words, not %d: use fewer, or -any", maxWords, len(words))
 	}
 	var out []Group
 	for _, kind := range Kinds {
@@ -99,19 +115,17 @@ func (m *Memory) group(ctx context.Context, s Search, kind string, words []strin
 		return g, err
 	}
 	defer rows.Close()
-	// Two fields of a ticket are one hit, and so are two rows for one note.
+	// Two fields of a ticket are one hit. The index doesn't say which note a
+	// row is from, so two notes with the same text each match both rows.
 	seen := map[string]bool{}
 	for rows.Next() {
 		var h Hit
-		var branch int
-		if err := rows.Scan(&h.row, &h.Score, &h.RunID, &h.Seq, &branch, &h.Step, &h.Flow, &h.Ticket, &h.Title, &h.At, &h.Writer); err != nil {
+		var branch, revision int
+		if err := rows.Scan(&h.row, &h.Score, &h.RunID, &h.Seq, &branch, &h.Step, &h.Flow, &h.Ticket, &h.Title, &h.At, &h.Writer, &revision); err != nil {
 			return g, err
 		}
 		if kind == "ticket" || kind == "note" {
-			key := h.Ticket
-			if kind == "note" {
-				key += " " + h.At
-			}
+			key := fmt.Sprint(h.Ticket, " ", revision)
 			if seen[key] {
 				continue
 			}
@@ -135,14 +149,21 @@ func (m *Memory) group(ctx context.Context, s Search, kind string, words []strin
 	if kind == "ticket" || kind == "note" {
 		index, column = "ticket_search", "2"
 	}
-	for i, h := range g.Hits {
-		err := m.conn.QueryRowContext(ctx, "SELECT snippet("+index+","+column+",'','','…',32) FROM "+index+" WHERE "+index+" MATCH ? AND rowid=?", match, h.row).Scan(&g.Hits[i].Text)
+	for i := range g.Hits {
+		h := &g.Hits[i]
+		err := m.conn.QueryRowContext(ctx, "SELECT snippet("+index+","+column+",?,'','…',32) FROM "+index+" WHERE "+index+" MATCH ? AND rowid=?", mark, match, h.row).Scan(&h.Text)
 		if err != nil {
 			return g, err
 		}
+		h.Match = max(0, strings.Index(h.Text, mark))
+		h.Text = strings.ReplaceAll(h.Text, mark, "")
 	}
 	return g, nil
 }
+
+// mark is what SQLite puts before a match. Unicode assigns it no character, so
+// that programs can use it for this.
+const mark = "\uFDD0"
 
 // statement builds SQL with its arguments beside it.
 type statement struct {
@@ -174,7 +195,7 @@ func (s Search) sql(kind, match string, words []string) statement {
 	}
 	switch kind {
 	case "ticket":
-		q.add(`SELECT s.rowid,s.rank,'',0,-1,'','',t.ticket_id,t.title,t.updated_at,t.writer
+		q.add(`SELECT s.rowid,s.rank,'',0,-1,'','',t.ticket_id,t.title,t.updated_at,t.writer,0
  FROM ticket_search s CROSS JOIN tickets t ON t.ticket_id=s.ticket_id
  WHERE s.ticket_search MATCH ? AND s.field!='note'`, match)
 		if !s.Any {
@@ -193,7 +214,7 @@ func (s Search) sql(kind, match string, words []string) statement {
 		q.filter("t.ticket_id IN (SELECT ticket_id FROM runs WHERE flow=?)", s.Flow)
 		q.filter("t.writer=?", s.Writer)
 	case "note":
-		q.add(`SELECT s.rowid,s.rank,n.run_id,0,-1,'',coalesce((SELECT flow FROM runs r WHERE r.run_id=n.run_id),''),n.ticket_id,t.title,n.at,n.writer
+		q.add(`SELECT s.rowid,s.rank,n.run_id,0,-1,'',coalesce((SELECT flow FROM runs r WHERE r.run_id=n.run_id),''),n.ticket_id,t.title,n.at,n.writer,n.revision
  FROM ticket_search s CROSS JOIN notes n ON n.ticket_id=s.ticket_id AND n.text=s.body CROSS JOIN tickets t ON t.ticket_id=n.ticket_id
  WHERE s.ticket_search MATCH ? AND s.field='note'`, match)
 		q.filter("n.at>=?", since)
@@ -206,7 +227,7 @@ func (s Search) sql(kind, match string, words []string) statement {
 		if kind == "prompt" {
 			writer = "mixed"
 		}
-		q.add(`SELECT s.rowid,s.rank,s.run_id,s.seq,s.branch,s.step,r.flow,r.ticket_id,'',s.at,?
+		q.add(`SELECT s.rowid,s.rank,s.run_id,s.seq,s.branch,s.step,r.flow,r.ticket_id,'',s.at,?,0
  FROM run_search s CROSS JOIN runs r ON r.run_id=s.run_id
  WHERE s.run_search MATCH ? AND s.kind=?`, writer, match, kind)
 		q.filter("s.at>=?", since)

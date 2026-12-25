@@ -137,6 +137,51 @@ func TestHoldoutRunsAreHiddenFromRuns(t *testing.T) {
 	}
 }
 
+// Several notes in one second are common in a script, and a Beads import gives
+// notes without a time the ticket's.
+func TestNotesOfTheSameSecond(t *testing.T) {
+	p := populated(t)
+	ts, err := ticketdb.Open(p.Tickets, ticketdb.Options{})
+	check(t, err)
+	defer ts.Close()
+	for _, text := range []string{"zebra one", "zebra two", "zebra two"} {
+		_, err := ts.Note(t.Context(), ticketdb.Operator, p.idea, text)
+		check(t, err)
+	}
+	groups, err := open(t, p.Options).Search(t.Context(), Search{Words: "zebra", Kinds: []string{"note"}, Limit: 5})
+	check(t, err)
+	var got []string
+	for _, h := range groups[0].Hits {
+		got = append(got, h.Text)
+	}
+	slices.Sort(got)
+	if groups[0].Total != 3 || !slices.Equal(got, []string{"zebra one", "zebra two", "zebra two"}) {
+		t.Error(groups[0].Total, got)
+	}
+}
+
+func TestSearchForManyWords(t *testing.T) {
+	m := open(t, populated(t).Options)
+	var many strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&many, "word%d ", i)
+	}
+	long := Search{Words: "parser " + many.String() + "tokenizer", Any: true, Limit: 5}
+	groups, err := m.Search(t.Context(), long)
+	if err != nil || groups[0].Total != 1 || groups[3].Total != 1 || groups[4].Total != 0 {
+		t.Error("want what the first words find:", groups, err)
+	}
+	if n := long.Unused(); n != 5002-maxAny {
+		t.Error("unused words:", n)
+	}
+	if _, err := m.Search(t.Context(), Search{Words: many.String(), Limit: 5}); err == nil || !strings.Contains(err.Error(), "-any") {
+		t.Error("want a way to search for all of them:", err)
+	}
+	if _, err := m.Search(t.Context(), Search{Words: many.String(), Kinds: []string{"error"}, Limit: 5}); err != nil {
+		t.Error("only a search of tickets needs the limit:", err)
+	}
+}
+
 func TestQueryRefusesEverythingElse(t *testing.T) {
 	p := populated(t)
 	before, err := os.ReadFile(p.Runs)

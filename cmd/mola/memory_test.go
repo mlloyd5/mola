@@ -3,12 +3,14 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mlloyd5/mola/internal/memory"
 	"github.com/mlloyd5/mola/internal/store"
@@ -84,6 +86,60 @@ func TestMemoryExample(t *testing.T) {
 	b, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(b), "over the limit of 10") || !strings.Contains(string(b), "size is within the limit") {
 		t.Errorf("%v\n%s", err, b)
+	}
+}
+
+// A task that comes from an issue is often longer than a search for every word
+// may be.
+func TestMemoryExampleWithALongTask(t *testing.T) {
+	dir := memoryProject(t)
+	if _, err := mola(t, "", "-C", dir, "run", "check", "-set", "size=12"); err == nil {
+		t.Fatal("the check should fail")
+	}
+	task := "Why does the size check fail?"
+	for i := range 600 {
+		task += fmt.Sprintf(" word%d", i)
+	}
+	if _, err := mola(t, "", "-C", dir, "run", "task", "-set", "task="+task); err != nil {
+		t.Fatal(err)
+	}
+	if out := recall(t, dir, "query", "SELECT output FROM steps WHERE step='recall'"); !strings.Contains(out, "over the limit of 10") {
+		t.Error(out)
+	}
+}
+
+// A hex dump is one word of any length.
+func TestMemorySearchCutsLongHits(t *testing.T) {
+	dir := memoryProject(t)
+	if _, err := mola(t, "", "-C", dir, "run", "check", "-set", "size=8"); err != nil {
+		t.Fatal(err)
+	}
+	run := decode[queryOutput](t, recall(t, dir, "query", "-json", "SELECT run_id FROM runs")).Rows[0]["run_id"].(string)
+	st, err := store.Open(filepath.Join(dir, ".mola", "mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	long := strings.Repeat("é0", 10000)
+	for i, output := range []string{"needle " + long, long + " needle", long + " needle " + long, "short needle"} {
+		if err := st.AddStep(t.Context(), &store.StepRecord{RunID: run, Seq: 10 + i, Step: "s", Output: output}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type output struct {
+		Groups []memory.Group `json:"groups"`
+	}
+	hits := decode[output](t, recall(t, dir, "search", "needle", "-json", "-kind", "output")).Groups[0].Hits
+	if len(hits) != 4 {
+		t.Fatal(hits)
+	}
+	for _, h := range hits {
+		if n := utf8.RuneCountInString(h.Text); n > maxHit+2 || !strings.Contains(h.Text, "needle") || !utf8.ValidString(h.Text) {
+			t.Errorf("seq %d: %d characters: %s", h.Seq, n, h.Text)
+		}
+		if start, end := strings.HasPrefix(h.Text, "…"), strings.HasSuffix(h.Text, "…"); start != (h.Seq == 11 || h.Seq == 12) || end != (h.Seq == 10 || h.Seq == 12) {
+			t.Errorf("seq %d: the cuts aren't marked: %s", h.Seq, h.Text)
+		}
 	}
 }
 

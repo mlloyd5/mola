@@ -18,7 +18,7 @@ The usual way through is from coarse to fine: search for a few words, count and 
 
 ## Search
 
-`mola memory search <words>` finds texts that hold every word, or any of them with `-any`. Words are matched by their stem, and a name such as `TestTimeout` is one word, so `timeout` doesn't find it. The results come in five kinds, each with its best 5 hits (`-limit`) and the total:
+`mola memory search <words>` finds texts that hold every word, or any of them with `-any`, which uses the first 500 different words of a long text. Words are matched by their stem, and a name such as `TestTimeout` is one word, so `timeout` doesn't find it. The results come in five kinds, each with its best 5 hits (`-limit`) and the total:
 
 | Kind | What is searched |
 |---|---|
@@ -28,7 +28,7 @@ The usual way through is from coarse to fine: search for a few words, count and 
 | `ticket` | Titles, descriptions and acceptance |
 | `note` | Notes on tickets |
 
-Each hit shows its run, step, flow, ticket, time and writer, so you can judge how recent and how trustworthy it is. The score is SQLite's bm25, higher is better. Tickets and notes are in a separate index, so don't compare their scores with the others'.
+Each hit shows its run, step, flow, ticket, time and writer, so you can judge how recent and how trustworthy it is. The score is SQLite's bm25, higher is better. Tickets and notes are in a separate index, so don't compare their scores with the others'. Each hit shows up to 32 words around the match, and at most 500 characters.
 
 `-kind`, `-flow`, `-ticket`, `-since YYYY-MM-DD` and `-writer` narrow the search, and `-json` prints it for a program. Only the first 65,536 characters of a text are indexed, and nothing after the line that starts search results. Otherwise a flow that puts them in a prompt would find its own earlier searches. A step's texts can be found once it has ended. The first search after an upgrade adds the runs from before it. One that was killed is added when it has been silent for a day.
 

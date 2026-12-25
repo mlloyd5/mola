@@ -29,7 +29,7 @@ the parts you need with query.
 
   describe                    the tables, their columns and sizes, and examples
   search <words> [flags]      texts holding every word, best first, by kind
-      -any                    one of the words is enough
+      -any                    one of the words is enough (uses the first 500)
       -kind K                 output, error, prompt, ticket or note (repeatable)
       -since 2026-12-31       recorded on or after that day
       -ticket ID              about that ticket
@@ -205,6 +205,9 @@ func (c *memoryCmd) search(ctx context.Context, args []string) error {
 		return err
 	}
 	s.Kinds = kinds
+	if n := s.Unused(); n > 0 {
+		fmt.Fprintf(c.errOut, "too long to search for all of it: the last %s aren't used\n", count(n, "different word"))
+	}
 	return c.open(ctx, true, func(m *memory.Memory) error {
 		groups, err := m.Search(ctx, s)
 		if err != nil {
@@ -212,7 +215,7 @@ func (c *memoryCmd) search(ctx context.Context, args []string) error {
 		}
 		for _, g := range groups {
 			for i, h := range g.Hits {
-				g.Hits[i].Title, g.Hits[i].Text = c.secrets.Redact(h.Title), c.secrets.Redact(h.Text)
+				g.Hits[i].Title, g.Hits[i].Text = c.secrets.Redact(h.Title), c.clip(h)
 			}
 		}
 		if *asJSON {
@@ -224,6 +227,29 @@ func (c *memoryCmd) search(ctx context.Context, args []string) error {
 		c.printGroups(groups, s.Any)
 		return nil
 	})
+}
+
+// maxHit bounds the text of a hit, in characters. It has at most 32 words, but
+// a hex dump is one word of any length.
+const maxHit = 500
+
+// clip is the text of a hit with secrets replaced, cut around the match. Half
+// a secret isn't recognized, so the cut comes last.
+func (c *memoryCmd) clip(h memory.Hit) string {
+	text := []rune(c.secrets.Redact(h.Text))
+	if len(text) <= maxHit {
+		return string(text)
+	}
+	match := utf8.RuneCountInString(c.secrets.Redact(h.Text[:h.Match]))
+	from := max(0, min(match-maxHit/4, len(text)-maxHit))
+	out := string(text[from : from+maxHit])
+	if from > 0 {
+		out = "…" + out
+	}
+	if from+maxHit < len(text) {
+		out += "…"
+	}
+	return out
 }
 
 // text joins the words of a query, or reads it from stdin for a single -.
