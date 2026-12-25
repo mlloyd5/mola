@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -169,7 +170,7 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 		put(0, "broken", p, "could not read tickets", "", eng.Store.Secrets.Redact(work.err.Error()))
 	}
 
-	failures, err := db.Failures(ctx, s.at.Add(-failureAge), failureLimit)
+	failures, err := db.Failures(ctx, s.at.Add(-failureAge), failureLimit, s.councilRun(p, eng))
 	if err != nil {
 		return err
 	}
@@ -216,6 +217,33 @@ func (s *snapshot) attentionFor(ctx context.Context, p *site, eng *engine.Engine
 		e.actions = []action{promote(eng, &c), dismiss(db, store.DismissAttempt, c.Attempt)}
 	}
 	return nil
+}
+
+// councilRun tells which failed runs are the council's and need no look of
+// their own. A ticket it gave no verdict on is judged again by itself, or has a
+// row once Mola stops trying; one that is closed needs no verdict. That leaves
+// a run that failed on a ticket with a verdict, such as one judged again.
+func (s *snapshot) councilRun(p *site, eng *engine.Engine) func(store.Run) bool {
+	c := eng.Project.Tickets.Council
+	if c == nil || s.board == nil {
+		return nil
+	}
+	work, read := s.board.sites[p]
+	if !read || work.err != nil {
+		return nil // nothing else would show them
+	}
+	judged := map[string]bool{}
+	for _, r := range work.rows {
+		judged[r.Ticket] = r.t.Council.Fields != nil
+	}
+	return func(r store.Run) bool {
+		var ev struct{ Issue string }
+		// A saved event can be a redaction marker.
+		if r.Flow != c.Flow || json.Unmarshal([]byte(r.Event), &ev) != nil || ev.Issue == "" {
+			return false
+		}
+		return !judged[ev.Issue]
+	}
 }
 
 // closeTicket closes a ticket nobody should work on, with an optional reason.

@@ -302,7 +302,7 @@ func TestCouncilSplitIsNotAFailure(t *testing.T) {
 	c.create("a")
 	c.votes("easy", "medium", "hard")
 	c.triage(1)
-	failures, err := c.srv.Engine.Store.Failures(t.Context(), time.Now().Add(-time.Hour), 10)
+	failures, err := c.srv.Engine.Store.Failures(t.Context(), time.Now().Add(-time.Hour), 10, nil)
 	if err != nil || len(failures) != 0 {
 		t.Fatal(failures, err)
 	}

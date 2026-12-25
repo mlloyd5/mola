@@ -372,6 +372,55 @@ func TestTriageCountsWhatItJudged(t *testing.T) {
 	}
 }
 
+// A ticket the council gave no verdict on needs the operator once Mola stops
+// trying, and then once, not once for each run.
+func TestAttentionShowsCouncilFailuresOnce(t *testing.T) {
+	dir, answer := councilDir(t)
+	id := ok(t, dir, "", "new", "Judge me")
+	c := nativeConsole(t, dir)
+	kinds := func(want ...string) {
+		t.Helper()
+		c.refresh()
+		var got []string
+		for _, r := range c.m.screen.rows {
+			got = append(got, strings.Fields(r.label)[0])
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v\n%s", got, want, c.text())
+		}
+	}
+	fail := func(args ...string) {
+		t.Helper()
+		answer("down")
+		if _, err := mola(t, "", append([]string{"-C", dir, "triage"}, args...)...); err == nil {
+			t.Fatal("judged with its agents down")
+		}
+	}
+	fail()
+	kinds() // it tries again by itself
+	fail()
+	fail()
+	kinds("council")
+	c.press("x")
+	c.update(c.press("enter")())
+	if got := show(t, dir, id); got.Status != "closed" {
+		t.Fatal(got.Status, c.m.message)
+	}
+	kinds()
+
+	// A ticket with a verdict has no council row, so a failed second look
+	// at it is listed as a run.
+	id = ok(t, dir, "", "new", "Judge me again")
+	answer("easy")
+	if _, err := mola(t, "", "-C", dir, "triage"); err != nil {
+		t.Fatal(err)
+	}
+	fail("-force", id)
+	kinds("failed", "approval")
+	ok(t, dir, "", "close", id)
+	kinds()
+}
+
 // The council's flow is never polled, so n runs mola triage.
 func TestFlowsRunsTheCouncil(t *testing.T) {
 	t.Setenv("MOLA_TEST_MAIN", "1")

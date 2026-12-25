@@ -221,7 +221,7 @@ What needs you, across the current project and every project in `mola projects`.
 
 Rows appear in that order, with `interrupted` and `quarantined` together, and `unrouted` and `council` too. A ticket whose run failed appears once, as `failed`, with the decisions for a `review` ticket. Tickets that still have the approval label also offer `h` hold.
 
-A failed run disappears by itself once a later run of the same flow for the same event, ticket or schedule is running or has succeeded. Winners that failed verification aren't listed.
+A failed run disappears by itself once a later run of the same flow for the same event, ticket or schedule is running or has succeeded. Failed runs of the council aren't listed for a ticket that has no verdict: `serve` tries it again, or it has a `council` row once Mola stops trying. Closing the ticket removes that row too. Winners that failed verification aren't listed.
 
 **Before you choose** `retry`, `ack` or `mark failed`, stop the old worker and check what it already did. Mola can't check either for you. `mark failed` works only for runs started by hand; a triggered run moves to `interrupted` when its flow is next polled.
 
