@@ -132,7 +132,7 @@ level=ERROR msg="poll failed" flow=tick err="config changed since mola started; 
 | `claude: exec: "claude": executable file not found in $PATH` | The CLI isn't installed, or not on the `PATH` that Mola was started with | Run `mola doctor` |
 | `timed out` | The step took longer than its `timeout`, 30 minutes unless you set one | Look at what the step left behind, then set a longer `timeout` |
 | `interrupt signal received` | You pressed `Ctrl-C` | Start the run again |
-| `stopped by operator` | Somebody pressed `s` on the dashboard | If it had a ticket, decide about that on the Attention screen |
+| `stopped by operator` | Somebody used `mola stop`, or `s` on the dashboard | If it had a ticket, decide about that on the Attention screen |
 
 A run doesn't undo anything when it fails. Look at your checkout before you start it again.
 
@@ -358,7 +358,7 @@ The command wants an answer and can't ask for one, as in a script. Look at the l
 
 ### `is for the operator, not a run`
 
-`MOLA_RUN_ID` is set, so Mola takes the command to come from a run. Runs can't approve, start, advance or close. If you see this in your own terminal, you probably started the shell from inside a run: `unset MOLA_RUN_ID`.
+`MOLA_RUN_ID` is set, so Mola takes the command to come from a run. Runs can't approve, start, advance or close tickets, accept or clean up what was done, or stop other runs. If you see this in your own terminal, you probably started the shell from inside a run: `unset MOLA_RUN_ID`.
 
 ### `no route sends it tickets`
 

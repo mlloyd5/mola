@@ -26,6 +26,7 @@ mola [-C dir] [-v] <command> [flags]
 | [`triage`](#mola-triage) | Has the council judge tickets | calls agents | no | yes |
 | [`ui`](#mola-ui) | The dashboard | what you decide there | yes | needs a terminal |
 | [`status`](#mola-status) | Runs at work | no | no | yes |
+| [`stop`](#mola-stop) | Stops a run in the background | the run | no | no |
 | [`runs`](#mola-runs) | Past runs | no | no | yes |
 | [`show`](#mola-show) | One run and its steps | no | no | yes |
 | [`calls`](#mola-calls) | The agent calls of a run | no | no | yes |
@@ -43,17 +44,17 @@ mola [-C dir] [-v] <command> [flags]
 | [`finding`](#mola-finding) | Reads and decides one finding | its status | no | not `confirm`, `dismiss` |
 | [`memory`](#mola-memory) | Searches what was recorded | no | no | yes |
 | [`experiments`](#mola-experiments) | Candidates and baselines | no | no | yes |
-| [`promote`](#mola-promote) | Accepts a winner | the baseline | no | yes |
-| [`rollback`](#mola-rollback) | Goes back to an older baseline | the baseline | no | yes |
-| [`cleanup`](#mola-cleanup) | Removes worktrees that lost | with `--apply` | no | yes |
+| [`promote`](#mola-promote) | Accepts a winner | the baseline | no | no |
+| [`rollback`](#mola-rollback) | Goes back to an older baseline | the baseline | no | no |
+| [`cleanup`](#mola-cleanup) | Removes worktrees that lost | with `--apply` | no | not with `--apply` |
 | [`handoff`](#mola-handoff) | A run's result as an event | no | no | yes |
 | [`arms`](#mola-arms) | What pools have learned | no | no | yes |
-| [`inbox`](#mola-inbox) | Events that wait or were cut off | `ack`, `retry` | no | yes |
-| [`reconcile`](#mola-reconcile) | Ends a run that lost its worker | the run's status | no | yes |
+| [`inbox`](#mola-inbox) | Events that wait or were cut off | `ack`, `retry` | no | not `ack`, `retry` |
+| [`reconcile`](#mola-reconcile) | Ends a run that lost its worker | the run's status | no | no |
 | [`purge`](#mola-purge) | Deletes saved prompts | deletes text | yes | no |
 | [`version`](#mola-version) | Which build of Mola this is | no | no | yes |
 
-"Yes" for a run only means that Mola doesn't refuse. If an agent shouldn't be able to `promote` or to start runs, don't let it run `mola` freely: list what it needs in [`commands`](agent-limits.md#access).
+"Yes" for a run only means that Mola doesn't refuse. If an agent shouldn't be able to start runs, don't let it run `mola` freely: list what it needs in [`commands`](agent-limits.md#access).
 
 ## Run and watch
 
@@ -153,9 +154,21 @@ FLOW  STATE    RUN                     STEP  KIND   VISIT  STEP TIME  DONE  COST
 f     running  20261225-093336-c9482c  1:s   shell  1      1s         0     $0.0000  1s
 ```
 
-No command stops a run that works in the background, such as one from `mola ticket start` or `mola plan start`. Open `mola ui`, select it on Live and press `s`, see [Start and stop work](dashboard.md#start-and-stop-work).
-
 `DONE` and `COST` count only finished steps. A state of `stale` means that the run gave no sign of life for 30 seconds: its worker crashed, or the computer slept. [mola status](dashboard.md#mola-status) explains the other states.
+
+### mola stop
+
+```text
+mola stop <run-id>
+```
+
+Stops one run that works in the background, such as one from `mola ticket start`, `mola plan start` or `mola serve`, and nothing else its worker does. `s` on the [dashboard](dashboard.md#start-and-stop-work) does the same. The start of a run's ID is enough.
+
+```text
+asked run 20261225-093336-c9482c to stop; it does within 10s
+```
+
+The run ends as `failed`, with the error `stopped by operator`. Files that its agent changed stay as they are, and its ticket, if it has one, waits on the dashboard's Attention screen. The command doesn't wait for the end: `mola status` shows the run as `stopping` until then. It exits with 1 if the run has ended, hasn't begun its first step, or lost its worker.
 
 ### mola runs
 
@@ -305,7 +318,7 @@ Three commands are only for you, not for a run:
 
 | Command | Flags | What it does |
 |---|---|---|
-| `mola ticket start <id>` | `-dry-run`, `-yes` | Shows what would run and starts it in the background; to stop it, see [mola status](#mola-status). Asks if the ticket isn't approved yet, and approves it. **Calls agents** |
+| `mola ticket start <id>` | `-dry-run`, `-yes` | Shows what would run and starts it in the background; to stop it, use [mola stop](#mola-stop). Asks if the ticket isn't approved yet, and approves it. **Calls agents** |
 | `mola ticket export` | `-o file` | Writes all tickets with their history, one JSON object for each line |
 | `mola ticket import <file>` | `-from-beads`, `-default-type` | Restores an export into a project without tickets. `-from-beads` reads [Beads tickets](moving-from-beads.md) instead |
 
@@ -571,7 +584,7 @@ For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory he
 
 ## Inside a run
 
-Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`.
+Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `stop`, `promote`, `rollback`, `cleanup --apply`, `reconcile`, `inbox ack`, `inbox retry`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`. `run`, `poll`, `serve` and `triage` work, since a step may start other runs.
 
 A run may read every ticket. It may file new ones, without approval, claim the one it was started for, add notes, and release its own. It can't approve, edit or close tickets. It doesn't see other runs of flows with `holdout: true`.
 

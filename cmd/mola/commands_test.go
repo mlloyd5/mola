@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
@@ -78,7 +79,7 @@ func TestHelpSucceeds(t *testing.T) {
 	dir := flowProject(t)
 	broken := ticketProject(t, "agents: 1\n") // also of a project that doesn't load
 	commands := strings.Fields("validate scan flows agents doctor route ticket plan advance projects run poll serve triage ui " +
-		"status runs show experiments reconcile cleanup handoff calls memory findings finding purge inbox rollback promote arms version")
+		"status stop runs show experiments reconcile cleanup handoff calls memory findings finding purge inbox rollback promote arms version")
 	for _, cmd := range commands {
 		for _, h := range []string{"-h", "--help"} {
 			for _, dir := range []string{dir, broken, t.TempDir()} {
@@ -98,7 +99,7 @@ func TestHelpSucceeds(t *testing.T) {
 
 func TestUnexpectedArguments(t *testing.T) {
 	dir := flowProject(t)
-	for _, cmd := range []string{"validate", "scan", "flows", "runs", "run good", "poll good", "serve", "ui", "status", "show x",
+	for _, cmd := range []string{"validate", "scan", "flows", "runs", "run good", "poll good", "serve", "ui", "status", "show x", "stop x",
 		"calls x", "handoff x", "reconcile x", "cleanup x", "inbox ack 1", "rollback a seed", "promote x 1", "arms a", "route t", "triage t",
 		"experiments x", "purge -prompts", "version"} {
 		args := append([]string{"-C", dir}, strings.Fields(cmd)...)
@@ -133,6 +134,69 @@ func TestVersion(t *testing.T) {
 }
 
 // An agent must not accept its own work, or clear away what it did.
+func TestOperatorCommandsRefuseARun(t *testing.T) {
+	dir := flowProject(t)
+	t.Setenv("MOLA_RUN_ID", "r1")
+	for _, cmd := range []string{"promote x 1", "rollback a seed", "cleanup x --apply", "reconcile x", "inbox ack 1", "inbox retry 1", "stop x"} {
+		if _, err := mola(t, "", append([]string{"-C", dir}, strings.Fields(cmd)...)...); err == nil || !strings.Contains(err.Error(), "is for the operator") {
+			t.Errorf("mola %s: %v", cmd, err)
+		}
+	}
+	for _, args := range [][]string{{"inbox"}, {"run", "good"}} {
+		if _, err := mola(t, "", append([]string{"-C", dir}, args...)...); err != nil {
+			t.Errorf("mola %v: %v", args, err)
+		}
+	}
+	if _, err := mola(t, "", "-C", dir, "cleanup", "x"); err == nil || strings.Contains(err.Error(), "operator") {
+		t.Error("preview:", err)
+	}
+}
+
+func TestStop(t *testing.T) {
+	dir := flowProject(t)
+	st, err := store.Open(filepath.Join(dir, ".mola", "mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := t.Context()
+	start := func(id string, at time.Time, step bool) {
+		t.Helper()
+		if err := st.CreateRun(ctx, &store.Run{ID: id, Flow: "good", EventID: id, Event: "{}", Status: store.StatusRunning, StartedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+		if step {
+			if err := st.StartStep(ctx, id, 1, "s", config.KindShell, 1, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	start("working-1", time.Now(), true)
+	start("new-1", time.Now(), false)
+	start("lost-1", time.Now().Add(-time.Hour), true)
+	start("ended-1", time.Now(), true)
+	done := time.Now()
+	if err := st.FinishRun(ctx, &store.Run{ID: "ended-1", Status: store.StatusSucceeded, FinishedAt: &done}); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"new": "first step", "lost": "mola reconcile lost-1", "ended": "isn't running", "none": "not found"} {
+		if _, err := mola(t, "", "-C", dir, "stop", id); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+	for _, want := range []string{"asked run working-1 to stop", "already"} {
+		if out, err := mola(t, "", "-C", dir, "stop", "work"); err != nil || !strings.Contains(out, want) {
+			t.Errorf("%q: %q %v", want, out, err)
+		}
+	}
+	if stop, err := st.Heartbeat(ctx, "working-1"); err != nil || !stop {
+		t.Errorf("its worker doesn't hear of it: %v", err)
+	}
+	if stop, err := st.Heartbeat(ctx, "lost-1"); err != nil || stop {
+		t.Errorf("asked a silent worker: %v", err)
+	}
+}
+
 func TestFlagsOnEitherSide(t *testing.T) {
 	dir := flowProject(t)
 	out, err := mola(t, "", "-C", dir, "run", "-set", "a=b", "good", "-id", "x")

@@ -66,6 +66,7 @@ Commands:
   triage [-force] [ticket] run the ticket council on tickets waiting for it, or on one
   ui                     interactive local mission control
   status [-watch] [-json] show active runs, current steps and elapsed time
+  stop <run-id>          stop a run in the background (id prefix ok)
   runs [-flow f] [-n N]  list recent runs
   show <run-id>          show a run and its steps (id prefix ok)
   experiments            list named experiments and accepted baselines as JSON
@@ -356,9 +357,14 @@ func run(args []string) (result error) {
 			return nil
 		}
 		return err
+	case "stop":
+		return cmdStop(ctx, st, cargs, os.Stdout)
 	case "reconcile":
 		pos, err := plainArgs(cargs, 1, 1, "reconcile <full-run-id>")
 		if err != nil {
+			return err
+		}
+		if err := operatorOnly("reconcile"); err != nil {
 			return err
 		}
 		return st.ReconcileManual(ctx, pos[0])
@@ -371,6 +377,11 @@ func run(args []string) (result error) {
 		}
 		if err := wantArgs(pos, 1, 1, "cleanup <run-id> [--apply]"); err != nil {
 			return err
+		}
+		if *apply {
+			if err := operatorOnly("cleanup --apply"); err != nil {
+				return err
+			}
 		}
 		results, err := eng.Cleanup(ctx, pos[0], *apply)
 		if err != nil {
@@ -402,6 +413,9 @@ func run(args []string) (result error) {
 		}
 		if len(pos) != 2 || pos[0] != "ack" && pos[0] != "retry" {
 			return fmt.Errorf("usage: mola %s", usage)
+		}
+		if err := operatorOnly("inbox " + pos[0]); err != nil {
+			return err
 		}
 		id, err := strconv.ParseInt(pos[1], 10, 64)
 		if err != nil {
@@ -482,10 +496,16 @@ func run(args []string) (result error) {
 		if err != nil {
 			return err
 		}
+		if err := operatorOnly("rollback"); err != nil {
+			return err
+		}
 		return eng.Rollback(ctx, pos[0], pos[1])
 	case "promote":
 		pos, err := plainArgs(cargs, 2, 2, "promote <run-id> <seq>")
 		if err != nil {
+			return err
+		}
+		if err := operatorOnly("promote"); err != nil {
 			return err
 		}
 		seq, err := strconv.Atoi(pos[1])

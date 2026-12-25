@@ -1051,7 +1051,7 @@ func (c *ticketCmd) atWork(ctx context.Context, id, holder string) error {
 	if _, end, err := giveUp(ctx, st, run); err != nil || end != "" {
 		return err // its worker is gone
 	}
-	return fmt.Errorf("run %s is still working on %s; stop it first (s on the dashboard), or give the ticket away anyway with -force", holder, id)
+	return fmt.Errorf("run %s is still working on %s; stop it first (mola stop %s), or give the ticket away anyway with -force", holder, id, holder)
 }
 
 // decide is write for what ends the work on a ticket, given the run that holds
