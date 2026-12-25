@@ -8,7 +8,7 @@ mola memory search parser timeout           # full-text search, best hits by kin
 mola memory query "SELECT flow, status, count(*) FROM runs GROUP BY flow, status"
 ```
 
-Agents learn to use it from the skill in [skills/mola-memory/SKILL.md](skills/mola-memory/SKILL.md). Install it the way you install [mola-tickets](../README.md#try-native-tickets): copy the directory into your harness's skills directory and commit it.
+Agents learn to use it from the skill in [skills/mola-memory/SKILL.md](skills/mola-memory/SKILL.md). Install it the way you install [mola-tickets](../README.md#try-native-tickets): copy the directory into your harness's skills directory and commit it. An agent with [`access: edit`](agent-limits.md) also needs `commands: ["mola memory *", "mola ticket *"]` in `mola.yaml`, and `mola` on its `PATH`, since `"$MOLA_BIN" memory …` doesn't match that pattern. One with `read` or `none` has [no shell](#agents-without-a-shell).
 
 ## Why it works this way
 

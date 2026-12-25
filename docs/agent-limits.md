@@ -95,6 +95,8 @@ Mola can't see who changed a file, which is why the message says "by the agent o
 
 Run agents that write in worktrees (`parallel` with `worktree: true`), and give a long call a checkout that nobody else is using. In a parallel step without worktrees, `validate` refuses to combine a checked agent with another one that can write in the same place: anywhere in the checkout for `none` and `read`, otherwise in the same workdir or one inside the other.
 
+`mola ticket` and `mola memory` change nothing that is compared. `mola plan new` does: in a worktree it still writes to `plans/` in the project's own checkout, so if a checked agent runs it there, its call ends as `violation`. Let the agent [write a draft](plans.md#the-file) that a later step saves.
+
 Mola's state directory, `.claude/worktrees/` and other worktrees of the same repository, the stash, branches named `mola/…` and remote-tracking branches are left out, since Mola, other sessions and background fetches change those.
 
 ### What isn't compared

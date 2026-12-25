@@ -434,6 +434,14 @@ An agent whose harness runs it in a sandbox needs write access to the state dire
 
 Agents that work on tickets should load the skill in [docs/skills/mola-tickets/SKILL.md](docs/skills/mola-tickets/SKILL.md): copy the `mola-tickets` directory into your harness's skills directory (for Claude Code, `.claude/skills/`) and commit it, since steps that run in a workspace get a `git worktree` checkout with only tracked files; or install it per user (`~/.claude/skills/`). It covers reading `mola ticket context`, noting what was learned, filing work found along the way and what a run may not do.
 
+An agent with [`access: edit`](docs/agent-limits.md) runs only the commands you list, so give it these too:
+
+```yaml
+commands: ["mola ticket *", "mola memory *", "go test *"]
+```
+
+The patterns are compared with the text of a command, so `mola` must be on the `PATH` of the terminal or service that runs Mola: `"$MOLA_BIN" ticket …` doesn't match them. With `access: read` or `none` an agent has no shell. Let a step before it run `mola ticket context` and put the output in its prompt.
+
 ### Search what earlier runs recorded
 
 `mola memory search <words>` searches outputs, errors, prompts, tickets, notes and review findings, and `mola memory query "<SELECT ...>"` runs a read-only SQL query over them. Agents can use both to find out what was already tried. See [docs/memory.md](docs/memory.md), the offline example in `examples/memory/` and the skill in [docs/skills/mola-memory/SKILL.md](docs/skills/mola-memory/SKILL.md).
