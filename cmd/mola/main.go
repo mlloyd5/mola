@@ -298,7 +298,7 @@ func run(args []string) (result error) {
 	eng := &engine.Engine{Project: proj, Store: st, Log: log}
 	srv := &server.Server{Engine: eng, Log: log}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := commandContext(cmd)
 	defer stop()
 
 	switch cmd {
@@ -762,6 +762,22 @@ func openState(p *config.Project, viewing bool) (st *store.Store, temp bool, err
 	}
 	st, err = store.Open(filepath.Join(p.Settings.StateDir, "mola.db"))
 	return st, false, err
+}
+
+// commandContext ends when a signal stops cmd.
+//
+// For the dashboard, Ctrl-C is a key. It is a signal only while an editor that
+// leaves the terminal alone is open, such as code --wait, and then it is meant
+// for the editor. The signal is caught and dropped: workers and editors would
+// inherit it if it were ignored.
+func commandContext(cmd string) (context.Context, context.CancelFunc) {
+	if cmd != "ui" {
+		return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	}
+	dropped := make(chan os.Signal, 1)
+	signal.Notify(dropped, os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	return ctx, func() { cancel(); signal.Stop(dropped) }
 }
 
 // noDatabase reports whether p has never run, so has no local state yet.

@@ -2,9 +2,12 @@ package main
 
 import (
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/store"
 )
@@ -71,5 +74,34 @@ echo '{"type":"step_finish","part":{"reason":"stop","cost":0.5}}'
 	stats, err := db.ArmStats(t.Context(), "assistant", []string{"p", "o"})
 	if err != nil || stats[0].CostUSD != 0.5 || stats[1].CostUSD != 1 || stats[0].Pulls != 2 || stats[1].Pulls != 2 {
 		t.Fatalf("stats=%+v err=%v", stats, err)
+	}
+}
+
+// Ctrl-C in an editor that shares the terminal with the dashboard is for the
+// editor. Elsewhere it stops the command.
+func TestCtrlCDoesNotStopTheDashboard(t *testing.T) {
+	ours := make(chan os.Signal, 1) // so that it can't stop the tests either
+	signal.Notify(ours, os.Interrupt)
+	defer signal.Stop(ours)
+	for cmd, stops := range map[string]bool{"ui": false, "serve": true} {
+		ctx, stop := commandContext(cmd)
+		if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		<-ours
+		// Every handler gets the signal at once, but the context ends a moment
+		// later.
+		wait := 100 * time.Millisecond
+		if stops {
+			wait = time.Minute
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+		if (ctx.Err() != nil) != stops {
+			t.Errorf("mola %s: %v", cmd, ctx.Err())
+		}
+		stop()
 	}
 }
