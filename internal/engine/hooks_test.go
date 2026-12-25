@@ -98,6 +98,8 @@ func TestHookOutcomes(t *testing.T) {
 		{"after", "exit 1", "refused 1", "exit 1, with no output"},
 		{"after", "grep x no-such-file", "broken 2", "exit 2. If 2 means the check failed, write `grep x no-such-file || exit 1`."},
 		{"after", "exit 2", "broken 2", "exit 2. If 2 means the check failed, make the command exit with 1 instead."},
+		{"after", "sh ./no-exit-check.sh 2>/dev/null || (exit 2)", "broken 2", "make the command exit with 1 instead."},
+		{"after", "grep x no-exit.sh", "broken 2", "write `grep x no-exit.sh || exit 1`."},
 		{"after", "no-such-tool", "broken 127", "is it installed and executable"},
 		{"after", "sleep 30", "broken -1", "after hook h is broken: stopped at its 300ms timeout"},
 	} {

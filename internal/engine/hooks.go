@@ -206,8 +206,8 @@ func (h *callHooks) verdict(ctx context.Context, u config.HookUse, check string,
 	return store.HookBroken, r.ExitCode, and(fmt.Sprintf("exit %d. If %d means the check failed, %s.", r.ExitCode, r.ExitCode, fix))
 }
 
-// exits finds a command that has an exit of its own.
-var exits = regexp.MustCompile(`\bexit\b`)
+// exits finds a command that has an exit of its own, not one in a file's name.
+var exits = regexp.MustCompile(`(^|[^\w./-])exit($|[^\w./-])`)
 
 // maxReason is how much of a hook's output is kept. The end says the most.
 const maxReason = 4 << 10
