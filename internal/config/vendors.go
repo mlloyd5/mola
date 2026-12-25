@@ -10,11 +10,16 @@ import (
 	"github.com/mlloyd5/mola/internal/harness"
 )
 
+// cacheWriteRate is what OpenAI charges for tokens that are written to the
+// cache, relative to other input. Older models charge nothing extra.
+const cacheWriteRate = 1.25
+
 // defaultVendors may receive code and prompts if mola.yaml doesn't say.
 var defaultVendors = []string{"anthropic"}
 
 // Price is what a model costs, in USD per million tokens. Only the first two
-// are required: a provider without a rate for its cache charges the input's.
+// are required. Without the others an estimate should be too high rather than
+// too low, so reading the cache costs what input does, and writing it more.
 type Price struct {
 	In         *float64 `yaml:"in"`
 	Out        *float64 `yaml:"out"`
@@ -110,13 +115,14 @@ func (p *Project) Price(a Agent) *harness.Price {
 	if !ok || p.CostSource(a) != harness.CostPriced {
 		return nil
 	}
-	or := func(v *float64) float64 {
-		if v == nil {
-			return *price.In
-		}
-		return *v
+	out := &harness.Price{In: *price.In, Out: *price.Out, CacheRead: *price.In, CacheWrite: *price.In * cacheWriteRate}
+	if price.CacheRead != nil {
+		out.CacheRead = *price.CacheRead
 	}
-	return &harness.Price{In: *price.In, Out: *price.Out, CacheRead: or(price.CacheRead), CacheWrite: or(price.CacheWrite)}
+	if price.CacheWrite != nil {
+		out.CacheWrite = *price.CacheWrite
+	}
+	return out
 }
 
 // Unpriced reports whether nobody will know what the agent's calls cost.

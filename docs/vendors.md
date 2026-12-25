@@ -6,7 +6,7 @@ Agents can run on CLIs from different companies. This page covers which companie
 vendors: [anthropic, openai]     # who may receive code and prompts; default: [anthropic]
 
 prices:                          # USD per million tokens
-  gpt-6.2-sol: {in: 1.25, out: 10, cache_read: 0.125}   # an example: look up the real price
+  gpt-6.2-sol: {in: 2, out: 10, cache_read: 0.2, cache_write: 2.5}   # an example: look up the real prices
 
 agents:
   builder: {harness: claude-code, access: edit}
@@ -42,7 +42,7 @@ The check goes by harness. It can't see that `env` or `args` point a CLI at anot
 
 Claude Code, Pi and OpenCode report what a call costs. Codex reports only tokens, so Mola estimates the cost from `prices`. There is no built-in price list. The key is the agent's `model`, spelled the same way, and once `prices` is set every Codex agent needs a `model`.
 
-- `in` and `out` are required. `cache_read` and `cache_write` default to the price of `in`, so leaving out a discount makes the estimate too high, not too low.
+- `in` and `out` are required. Without `cache_read`, tokens read from the cache cost as much as `in`, so leaving out the discount makes the estimate too high. Without `cache_write`, tokens written to it cost 1.25 times `in`. That is OpenAI's rate since GPT-5.6 for its default cache lifetime; the 12-hour one costs 2.5 times `in`. Set the real price if your model has another.
 - Every input token is charged once: as read from the cache, written to it, or ordinary. Reasoning tokens are part of the output.
 - `mola calls` marks an estimate with `"cost_estimated": true`. It counts towards limits and pool rewards like a reported cost.
 - An estimate can be wrong: Codex can switch to another model, long contexts and service tiers have their own prices, and a ChatGPT plan isn't billed by token. If a turn fails, Codex doesn't say what it used, so the cost of that call stays unknown.

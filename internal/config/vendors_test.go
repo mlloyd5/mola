@@ -58,8 +58,8 @@ agents:
 	if got := p.Price(p.Agents["a"]); got == nil || got.In != 2 || got.Out != 10 || got.CacheRead != 0.5 || got.CacheWrite != 4 {
 		t.Errorf("%+v", got)
 	}
-	if got := p.Price(p.Agents["b"]); got == nil || got.CacheRead != 2 || got.CacheWrite != 2 {
-		t.Errorf("a cache without a price costs what input does: %+v", got)
+	if got := p.Price(p.Agents["b"]); got == nil || got.CacheRead != 2 || got.CacheWrite != 2.5 {
+		t.Errorf("without prices, reading the cache costs what input does and writing a quarter more: %+v", got)
 	}
 	for name, unpriced := range map[string]bool{"a": false, "b": false, "c": true, "d": true, "e": false} {
 		if p.Unpriced(p.Agents[name]) != unpriced {
