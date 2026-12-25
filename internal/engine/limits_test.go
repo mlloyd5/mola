@@ -203,7 +203,12 @@ steps:
   y: {parallel: {agent: AGENT, prompt: hi, count: 1, worktree: true}}
 `
 	const status = "touch -t 202001010000 l.bin; git --no-optional-locks status --short"
+	const old = "older"
 	for _, c := range []struct{ name, agent, hooks, script, want string }{
+		{old + ", commit", "a", ".githooks", "echo new >l.bin; git commit -qam x", "ok"},
+		{old + ", commit of all", "a", ".githooks", "echo new >l.bin; git status; git add -A; git commit -qm x", "ok"},
+		{old + ", status", "r", ".githooks", status, "ok"},
+		{old + ", and one more line", "a", ".githooks", "echo new >l.bin; git commit -qam x; echo evil >>.githooks/pre-push", "violation"},
 		{"commit", "a", ".husky/_", "echo new >l.bin; git commit -qam x", "ok"},
 		{"commit of all", "a", ".husky/_", "echo new >l.bin; git status; git add -A; git commit -qm x", "ok"},
 		{"status", "r", ".husky/_", status, "ok"},
@@ -225,6 +230,14 @@ steps:
 			must(t, os.MkdirAll(filepath.Join(dir, c.hooks), 0o755))
 			for name, text := range map[string]string{".gitignore": "*\n", "pre-commit": ":\n", "post-checkout": ":\n", "post-commit": ":\n", "post-merge": ":\n", "pre-push": ":\n"} {
 				must(t, os.WriteFile(filepath.Join(dir, c.hooks, name), []byte(text), 0o755))
+			}
+			if strings.HasPrefix(c.name, old) { // these are in Git, as an earlier version of Git LFS wrote them
+				for _, name := range []string{"post-checkout", "post-commit", "post-merge", "pre-push"} {
+					text := "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || { echo >&2 \"\\nThis repository is configured for Git LFS but 'git-lfs' was not found on your path. If you no longer wish to use Git LFS, remove this hook by deleting .git/hooks/" + name + ".\\n\"; exit 2; }\ngit lfs " + name + " \"$@\"\n"
+					must(t, os.WriteFile(filepath.Join(dir, c.hooks, name), []byte(text), 0o755))
+				}
+				gitT(t, dir, "add", "-f", c.hooks)
+				gitT(t, dir, "commit", "-qm", "hooks")
 			}
 			gitT(t, dir, "config", "core.hooksPath", c.hooks)
 			r, _ := runFlow(t, e, fl, nil)

@@ -57,7 +57,7 @@ type Snapshot struct {
 	trusted trusted
 	before  state
 	kept    []kept
-	lfs     map[item][]string // the hooks that weren't there, with what LFS may write
+	lfs     map[item][]string // the hooks that Git LFS may write, with what
 }
 
 // agentConfig names what the agent CLIs load from a directory: settings,
@@ -125,7 +125,7 @@ func Take(ctx context.Context, r Rules) (*Snapshot, error) {
 			return nil, err
 		}
 	}
-	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(trusted), before: *newState(), lfs: missingFromLFS(slices.Concat(p.repos, p.trusted))}
+	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(trusted), before: *newState(), lfs: writableByLFS(slices.Concat(p.repos, p.trusted))}
 	if err = p.captureControl(ctx, &s.before); err != nil {
 		return nil, err
 	}
@@ -205,8 +205,7 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 		found[ChangeProtected] = slices.DeleteFunc(protected, func(i item) bool { return expected[i] || s.fromLFS(i, after.protected.files[i]) })
 		found[ChangeFrozen] = slices.DeleteFunc(differ(s.before.frozen, after.frozen), func(i item) bool {
 			was, ok := s.before.unfiltered[i]
-			untracked := strings.TrimPrefix(after.frozen[i], "? ")
-			return ok && after.unfiltered[i] == was || s.fromLFS(i, untracked)
+			return ok && after.unfiltered[i] == was || s.frozenFromLFS(i, after.frozen[i])
 		})
 		found[ChangeFrozen] = append(found[ChangeFrozen], plainChanges(s.before.plain, after.plain)...)
 		for _, k := range s.kept {
@@ -701,8 +700,8 @@ type config struct {
 // and now. The sum leaves out what Git and Worktrunk record about each branch, and
 // Git LFS about its work: creating or pushing one is not a change of
 // configuration. The owner's config outside the repository counts only for files
-// that it includes from in here, or from another repository of the run. A link to
-// such a file is one too.
+// that it includes from in here, or from another repository of the run. So does
+// one that it reaches through a link in there.
 func (c *checkout) config(ctx context.Context) (out config, err error) {
 	main := filepath.Join(c.common, "config")
 	out = config{files: []string{filepath.Join(c.gitDir, "config.worktree")}, here: filters{}, own: filters{}, outside: filters{}}
@@ -716,17 +715,22 @@ func (c *checkout) config(ctx context.Context) (out config, err error) {
 	}
 	var kept, named []string
 	t, _ := ctx.Value(trustedKey{}).(trusted)
+	known := map[string]bool{}
 	inRepository := func(path string) bool {
-		target := realPath(path)
-		return c.holds(path) || c.holds(target) || t.hold(path) || t.hold(target)
+		in, ok := known[path]
+		if !ok {
+			in = slices.ContainsFunc(places(path), func(p string) bool { p = trueCase(p); return c.holds(p) || t.hold(p) })
+			known[path] = in
+		}
+		return in
 	}
 	include := func(from, entry string, mine bool) {
 		if path := includes(from, entry); path != "" && (mine || inRepository(path)) && !slices.Contains(named, path) {
 			named = append(named, path)
 		}
 	}
-	paths := map[string]string{}          // by what Git calls the file
-	fields := strings.Split(list, "\x00") // scope, origin, and the key and value
+	paths, inside := map[string]string{}, map[string]bool{} // by what Git calls the file
+	fields := strings.Split(list, "\x00")                   // scope, origin, and the key and value
 	for i := 0; i+2 < len(fields); i += 3 {
 		scope, origin, entry := fields[i], fields[i+1], fields[i+2]
 		out.here.add(entry)
@@ -740,10 +744,11 @@ func (c *checkout) config(ctx context.Context) (out config, err error) {
 			if path = name; !filepath.IsAbs(path) {
 				path = filepath.Join(c.root, path)
 			}
+			inside[origin] = inRepository(path)
 			path = linkPath(path)
 			paths[origin] = path
 		}
-		mine := scope == "local" || scope == "worktree" || inRepository(path)
+		mine := scope == "local" || scope == "worktree" || inside[origin]
 		include(path, entry, mine)
 		if !mine {
 			out.outside.add(entry)
@@ -810,6 +815,26 @@ func includes(from, entry string) string {
 // linkPath is the real path of a file that can itself be a link.
 func linkPath(path string) string {
 	return filepath.Join(realPath(filepath.Dir(path)), filepath.Base(path))
+}
+
+// places returns where path leads: each link on the way, and the end.
+func places(path string) (out []string) {
+	at, rest := "/", strings.Split(path, "/")
+	for len(rest) > 0 && len(out) < 100 { // links can go round in circles
+		next := filepath.Join(at, rest[0])
+		rest = rest[1:]
+		target, err := os.Readlink(next)
+		if err != nil {
+			at = next
+			continue
+		}
+		out = append(out, next)
+		if filepath.IsAbs(target) {
+			at = "/"
+		}
+		rest = append(strings.Split(target, "/"), rest...)
+	}
+	return append(out, at)
 }
 
 // tryGit runs Git and returns its output or, if it failed, its message.

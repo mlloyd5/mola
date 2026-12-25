@@ -401,6 +401,11 @@ func TestHooksOfLFS(t *testing.T) {
 		run(t, dir, "add", "-f", name)
 		run(t, dir, "commit", "-qm", "x")
 	}
+	old := func(dir string) {
+		lfs(dir)
+		write(t, dir, name, lfsHook("pre-push")[2])
+		commit(dir)
+	}
 	for kind, rules := range map[string]func(string) Rules{"control": func(dir string) Rules { return protectRules(dir) }, "protected": func(dir string) Rules {
 		r := protectRules(dir, ".husky/**")
 		r.Control = nil
@@ -423,11 +428,23 @@ func TestHooksOfLFS(t *testing.T) {
 				}
 			}, kind + " .husky/_/post-merge"},
 			{kind + ", in place of another", func(dir string) { path(dir); write(t, dir, name, "x\n") }, lfs, kind + " " + name},
+			{kind + ", in place of an older one", func(dir string) { path(dir); old(dir) }, func(dir string) { lfs(dir); commit(dir) }, ""},
+			{kind + ", in place of an empty one", func(dir string) { path(dir); write(t, dir, name, "\n") }, lfs, ""},
+			{kind + ", an older one with one more line", func(dir string) { path(dir); old(dir) }, func(dir string) {
+				write(t, dir, name, readFile(t, dir+"/"+name)+"x\n")
+			}, kind + " " + name},
+			{kind + ", an older one removed", func(dir string) { path(dir); old(dir) }, func(dir string) { run(t, dir, "rm", "-qf", name) }, kind + " " + name},
 		})
 	}
 	testGaps(t, frozenRules, []gap{
 		{"frozen, new", path, lfs, ""},
 		{"frozen, staged", path, func(dir string) { lfs(dir); run(t, dir, "add", name) }, "frozen " + name},
+		{"frozen, in place of an older one", func(dir string) { path(dir); old(dir) }, lfs, ""},
+		{"frozen, in place of an older one, staged", func(dir string) { path(dir); old(dir) }, func(dir string) { lfs(dir); run(t, dir, "add", name) }, "frozen " + name},
+		{"frozen, in place of an older one, and hidden", func(dir string) { path(dir); old(dir) }, func(dir string) {
+			lfs(dir)
+			run(t, dir, "update-index", "--assume-unchanged", name)
+		}, "frozen " + name},
 	})
 }
 

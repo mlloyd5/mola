@@ -94,7 +94,8 @@ func (c *checkout) filters(ctx context.Context) (config, error) {
 
 // changed returns the keys whose setting in c isn't trusted or is gone, or isn't
 // as it was before the first agent with limits, also if the new value is one that
-// was known from elsewhere. before has the settings from then.
+// was known from elsewhere. Where there was none, the owner may add one to their
+// own config. before has the settings from then.
 func (c *checkout) changed(ctx context.Context) (keys map[string]bool, before filters, err error) {
 	t, _ := ctx.Value(trustedKey{}).(trusted)
 	now, err := c.filters(ctx)
@@ -115,8 +116,9 @@ func (c *checkout) changed(ctx context.Context) (keys map[string]bool, before fi
 	compare := t[c.root] != nil && t[ours+c.root] == nil
 	keys = map[string]bool{}
 	for key := range all {
-		here := now.here.of(key)
-		if strings.HasPrefix(key, "hook.") || !trusts(key, here) || (len(here) == 0 || compare) && !slices.Equal(here, before.of(key)) {
+		here, was := now.here.of(key), before.of(key)
+		added := len(was) == 0 && !slices.ContainsFunc(here, func(v string) bool { return !slices.Contains(now.outside[key], v) })
+		if strings.HasPrefix(key, "hook.") || !trusts(key, here) || (len(here) == 0 || compare && !added) && !slices.Equal(here, was) {
 			keys[key] = true
 		}
 	}
