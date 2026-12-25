@@ -67,14 +67,14 @@ Mola records the workspace after any [`before` hooks](hooks.md) and before the c
 
 - **Everything** that Git doesn't ignore, for `none` and `read`, and for any agent in a [review](reviews.md) step: the commit, branch, branches and tags, index and files of the workdir's checkout and of each attached repo. In a worktree that Mola created, of the project or of an attached repo, other branches and tags are left out, since every worktree of a repository shares them.
 - **Outside the workdir**, for `edit`: the files of attached repos without `write: true`. If the agent works in a worktree that Mola created, also the commit, branch and files of the project's own checkout. An attached repo can be a directory inside the workdir's repository: the agent may then commit, but not change those files.
-- **Control files**, for every level: `mola.yaml`, `flows/`, each `prompt_file`, the scripts that [hooks and checks](hooks.md#if-the-files-change) run, Git hooks, Git config with every file that it can include, also under a condition that isn't met, `.lfsconfig`, `.git/info/exclude` and `.git/info/attributes`, what tells Git where the repository is (the `.git` file of a worktree, `commondir`), and what agent CLIs load from a repository: `.claude/`, `.codex/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `.mcp.json`. Mola looks for the last group in the project directory and from the workdir up to the top of its checkout. Hooks and Git settings of attached read-only repos count too. If `core.hooksPath` names a directory in the repository, that is where the hooks are. See [Hooks that an install creates](#hooks-that-an-install-creates).
+- **Control files**, for every level: `mola.yaml`, `flows/`, each `prompt_file`, the scripts that [hooks and checks](hooks.md#if-the-files-change) run, Git hooks, Git config with every file that it can include, also under a condition that isn't met, `.lfsconfig`, `.git/info/exclude` and `.git/info/attributes`, what tells Git where the repository is (the `.git` file of a worktree, `commondir`), and what agent CLIs load from a repository: `.claude/`, `.codex/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `.mcp.json`. Mola looks for the last group in the project directory and from the workdir up to the top of its checkout. Hooks and Git settings of attached read-only repos count too. If `core.hooksPath` names a directory in the repository, that is where the hooks are, and with Husky's `.husky/_` the files directly in `.husky` count as well. A branch whose config sets another `core.hooksPath` changes the hooks too, so switching to it is reported as `core.hooksPath`. See [Hooks that an install creates](#hooks-that-an-install-creates).
 - **`protect`** patterns, with or without `access`: every matching file, including new ones. A file that Git ignores, such as `.env`, counts if it was there before the call. A new one doesn't, so an agent can install dependencies that come with their own tests. What Git ignores is decided by the rules from before the call. Patterns are [Git globs](https://git-scm.com/docs/gitglossary#Documentation/gitglossary.txt-glob): `*` stays inside a directory, `**/` matches any depth. They also apply inside each repo the agent may write.
 
 For control files and `protect`, a symlink counts together with what it leads to: a script that a Git hook links to, or a linked skills directory. A link to a directory that contains the link itself isn't followed. If the call makes, removes or redirects a link, only the link counts, unless the file it leads to was already being compared and changed too. So an ignored file outside the worktree, such as the project's own `.env`, isn't covered when an agent edits it through a link it has just made.
 
 Submodules, and other repositories inside a checkout, are compared like the rest of it. Checking out a submodule at its recorded commit doesn't break `protect`. The first `git submodule init` in a repository writes to Git config, though, so with `access` run it yourself first. An agent may delete such a repository or clone it again: only matching files that are then missing or different count. In a directory that Git ignores, such as `.build/`, only the files on disk are compared, not that repository's index and commits. If Git refuses to open one, for example because another user owns it, no checked call starts, and the message says how to allow it with `safe.directory`. One whose `.git` leads Git to another directory is an error too.
 
-Mola runs Git without the agent's limits, so it leaves out what a repository's config could make Git run. File monitors and hooks don't run, and nothing is fetched. Mola's Git also doesn't inherit variables whose names say that they hold a credential, such as `OPENAI_API_KEY` or `GITHUB_TOKEN`. The same goes for saving a patch and for looking at a worktree afterwards. See [Filters](#filters), [Partial clones](#partial-clones) and [New worktrees](#new-worktrees).
+Mola runs Git without the agent's limits, so when it compares, it leaves out what a repository's config could make Git run. File monitors and hooks don't run, and nothing is fetched. Mola's Git also doesn't inherit variables whose names say that they hold a credential, such as `OPENAI_API_KEY` or `GITHUB_TOKEN`. The same goes for saving a patch and for looking at a worktree afterwards. See [Filters](#filters), [Partial clones](#partial-clones) and [New worktrees](#new-worktrees).
 
 Commits and the index count. An agent that stages or commits a changed test and then restores the file has still changed it. Staging or committing a protected file as it already was is fine, unless Git ignores it, so one step can write tests and the next can commit them.
 
@@ -82,9 +82,24 @@ If something changed that shouldn't have, the call ends as `violation`, its step
 
 ### Filters
 
-A `clean` filter, such as Git LFS uses, always runs if it is in your own Git config. One in the config of a repository runs only in that repository, and only if it was there before the first agent with limits started: one with `access` or `protect`, or a reviewer. So the [`before` hooks](hooks.md) of that agent can set one up. Later hooks and shell steps can't. The same goes for the attached repos and workdirs of later steps. If Mola can't tell yet where a step will work, for example because its `workdir` is the output of a script, that repository has no filters. Extensions of Git LFS (`lfs.extension.…`) and `lfs.storage` are treated the same way.
+Git runs filters, such as those of Git LFS, when it compares files and when it checks them out. Once an agent with limits has started (one with `access` or `protect`, or a reviewer), Mola's own Git runs only the filters that it knew before:
 
-A filter that appears later is turned off, one that changed runs as it was before, and one that only a submodule or another repository inside the checkout has is off too. Where a filter is off, Mola compares the files as they are on disk. A patch would have the wrong content then, so `checkpoint: tracked` fails if a changed file needs that filter. Set the filter up before the flow, or in a `before` hook of its first agent, and run it again.
+- those in your own Git config, always
+- those in the config of the project, the repos in `mola.yaml` and the workdirs of all steps, as they were just before that agent started. So its [`before` hooks](hooks.md) can still set one up.
+
+A filter that changes or disappears later runs as it was. One that is new is off, and so is one in a repository that Mola got to know late, for example because a `workdir` is the output of an earlier step, or because the repository is a submodule. The same goes for what Git LFS can start or go by in a repository's config: extensions, transfer agents, `core.sshCommand`, `credential.helper`, `lfs.storage` and `lfs.fetchexclude`.
+
+Where a filter is off, Mola compares files as they are on disk. If it needs the filter, it stops and names the file and the filter:
+
+- A [new worktree](#new-worktrees) isn't created if a file in it needs one.
+- A call with `protect` doesn't start if a matching file needs one and isn't as it was staged.
+- `checkpoint: tracked` fails if a changed file needs one.
+
+Set the filter up before the flow, or in a `before` hook of the first agent with limits. If Mola got to know the repository late, list it under `repos:` in `mola.yaml`.
+
+Mola trusts the command, not the program. **If a filter is a script in the repository, list it in `protect`** or keep it somewhere else: otherwise an agent can edit the script, and Mola's Git runs it.
+
+The first LFS file in a repository makes Git LFS install its Git hooks, which ends the call as `violation`. If an agent may add one, run `git lfs install --local` before the flow.
 
 Mola saves which filters it trusted with each parallel candidate, so `mola cleanup` uses the same ones. A candidate from an older version has no such record, and the filters of its repository stay off. A worktree can then seem changed although it isn't, and Mola keeps it. The message says how to check it and remove it yourself.
 
@@ -94,15 +109,11 @@ A partial clone works as long as it has what is checked out. If an object is mis
 
 ### New worktrees
 
-When Mola creates a worktree, Git runs your repository's own hooks and filters, such as `post-checkout`. With Git LFS, that can download files from the server that the repository names. If a relative `core.hooksPath` is set, the hooks are those on disk in the checkout that the worktree is made from, or in the project's if that is itself a worktree that Mola made.
+Until an agent with limits starts, Mola creates worktrees as Git does, with your hooks and filters. **After that, it creates them with Git hooks off** and only the [filters](#filters) it knew before, for the rest of the run. An agent could have put its own there.
 
-An agent may have changed all that. So once an agent with limits has started, Mola creates no more worktrees of a repository in that run, and a step that needs one fails with the reason, if:
+If a new worktree needs something that your `post-checkout` hook does, put it in a [`before` hook](hooks.md) of the step. That runs in every worktree, before the agent.
 
-- a call changed control files, also only in the index or a commit, or moved the commit or a branch of a checkout that had to stay as it was. This stops worktrees of all repositories that the call could reach.
-- its Git config, hooks, `.lfsconfig`, `.git/info/exclude` or `.git/info/attributes`, or what tells Git where it is, are no longer as they were before that agent. This also holds if the agent has only `protect`, and if a shell step, a hook, an agent without limits or you changed them.
-- Mola sees it for the first time, for example because an agent or a shell step made it.
-
-Install dependencies and set up repositories before the flow, or before its first agent with limits. A new run doesn't know what happened in this one: undo a wrong change first.
+Git fetches nothing for such a worktree, so a [partial clone](#partial-clones) needs all files of the commit that it starts from. Git LFS can still download files. If an agent has changed `.lfsconfig` in that commit, LFS asks the server named there, and leaves out the files that it excludes. That file is a control file, so changing it ends a call with `access` as `violation`.
 
 ### Hooks that an install creates
 
@@ -129,7 +140,8 @@ Mola's state directory, `.claude/worktrees/` and other worktrees of the same rep
 - The files of a submodule that isn't checked out. A new commit recorded for it counts only if a pattern matches the submodule's own path.
 - Anything outside the directories above, branches and tags that an agent makes from a worktree that Mola created, and commits an `edit` agent makes on a branch that isn't checked out when the call ends.
 - Git config that another agent of the same repository swaps and puts back while Mola compares. In a parallel step, such an agent could make Mola's Git run a filter of its own.
-- With only `protect`: control files. A server that the agent commits to `.lfsconfig` can then be asked for files when Mola creates the next worktree from that commit.
+- With only `protect`: control files. That includes [`.lfsconfig`](#new-worktrees).
+- Scripts that a Git hook or a [filter](#filters) starts, apart from Husky's. List them in `protect`.
 - What a process does after the call. Mola [ends what the agent left running](calls.md#how-mola-stops-a-call) before it compares, but can't find a process that moved to its own process group, such as one started with `setsid`. It can still change a file later.
 - Mola's databases. Agents write to them legitimately, through `mola ticket`.
 - Everything but control files, if the workdir isn't in a Git repository. `mola validate` says so. `protect` needs Git, and without it the call doesn't start.

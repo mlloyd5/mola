@@ -52,3 +52,20 @@ dashboard's existing scrollable question. The ones that changed the design:
 - Advance is a `release` event with extra data. A new event kind would need a `tickets.db` schema change.
 - `mola memory query` uses SQLite's authorizer. Offering only views doesn't stop a query from reading the tables.
 - Antigravity runs a repository's hooks without a trust check, so the adapter refuses to start where such a folder exists.
+
+## New worktrees after an agent with limits
+
+In a run, once an agent with limits has started, Mola makes worktrees with Git
+hooks off and runs only filters that it knew before that agent. If a file needs
+a filter that is off, the worktree isn't made and the message says what helps.
+
+Creating a worktree runs Git outside the agent's limits, and Git can take a
+hook from many places: the Git directory, a commit, an include that only
+worktrees use, a file that Husky starts. With hooks off there is no list of
+places to keep complete. What a project needs in a new worktree goes in Mola's
+own `before` hooks.
+
+Before this, Mola recorded config and hooks before the first such agent and
+refused to make a worktree if anything differed, but each review found another
+place to plant a hook, and the refusals stopped ordinary flows, such as one
+that installs dependencies after planning.

@@ -152,7 +152,9 @@ It can't warn about a script whose name comes from elsewhere, such as a variable
 
 Mola doesn't follow what a script or command uses in turn: a `Makefile` or config file that it finds itself, modules, the tests. An agent can make `make test` pass by editing the `Makefile`. List such files under [`protect`](agent-limits.md#fields).
 
-What a `before` hook changes, including commits, isn't held against the agent. Mola records the workspace after those hooks and before the call. Git filters, hooks and config are different: only what the hooks of the first agent with limits set up counts for the run. See [Filters](agent-limits.md#filters) and [New worktrees](agent-limits.md#new-worktrees).
+What a `before` hook changes, including commits, isn't held against the agent. Mola records the workspace after those hooks and before the call. Git filters are different: Mola runs only those that were there when the first agent with limits started, after its `before` hooks. See [Filters](agent-limits.md#filters).
+
+After that agent, Mola creates worktrees with Git hooks off. So what a project needs in a new worktree, such as an install or a link to `.env`, belongs in a `before` hook, not in `post-checkout`. See [New worktrees](agent-limits.md#new-worktrees).
 
 ## Checks that a ticket chooses
 
