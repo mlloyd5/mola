@@ -25,7 +25,7 @@ go build -o mola ./cmd/mola
 ./mola -C examples/starter ui
 ```
 
-Press **5** for Runs, then **Enter** to inspect a run. For a noninteractive summary, use `./mola -C examples/starter runs`.
+Press **6** for Runs, then **Enter** to inspect a run. For a noninteractive summary, use `./mola -C examples/starter runs`.
 
 ## Monitoring active flows
 

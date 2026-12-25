@@ -17,7 +17,7 @@ go build -o mola ./cmd/mola
 ./mola -C examples/starter flows
 ```
 
-`-C` selects a **project**: a directory containing `mola.yaml` and `flows/`. Put it **before** the command. The starter should validate with 13 agents and 8 flows. Each project keeps its own history in `.mola/` by default.
+`-C` selects a **project**: a directory containing `mola.yaml` and `flows/`. Put it **before** the command. The starter should validate with 13 agents and 9 flows. Each project keeps its own history in `.mola/` by default.
 
 The examples below use `./mola` from the repository root. To also make `mola` available from other directories, install it somewhere on your `PATH`:
 
@@ -35,16 +35,19 @@ In one terminal at the repository root, run:
 ./mola -C examples/starter ui
 ```
 
-Leave it open and run the next section in a second terminal at the **same repository root**. It opens on Attention, which lists anything that needs you, so an empty screen is normal. The examples often finish between refreshes; press **5** to find them in Runs.
+Leave it open and run the next section in a second terminal at the **same repository root**. It opens on Attention, which lists anything that needs you, so an empty screen is normal. The examples often finish between refreshes; press **6** to find them in Runs.
 
 | Key | View | What to look for |
 |---|---|---|
-| `1` | Live | Active steps, agents, branches, elapsed time and costs |
-| `2` | Flows | Steps, routing decisions and loops |
-| `3` | Runs | Recent results; press `Enter` for a timeline |
-| `4` | Inbox | Queued events and interrupted work awaiting review |
-| `5` | Experiments | Baselines, candidates and patches for named experiments |
-| `6` | Pools | Agent selection counts, rewards and reported costs |
+| `1` | Attention | What needs you: tickets to approve or check, failed runs and winners |
+| `2` | Work | Every ticket, and what it waits for |
+| `3` | Plans | Each plan with its tasks |
+| `4` | Live | Active steps, agents, branches, elapsed time and costs |
+| `5` | Flows | Steps, routing decisions and loops |
+| `6` | Runs | Recent results; press `Enter` for a timeline |
+| `7` | Inbox | Queued events and interrupted work awaiting review |
+| `8` | Experiments | Baselines, candidates and patches for named experiments |
+| `9` | Pools | Agent selection counts, rewards and reported costs |
 
 Use ↑/↓ to select a row, `Esc` to go back and `q` to quit. Closing the viewer doesn't stop a worker running in another terminal. For a noninteractive view, use `./mola -C examples/starter status -watch`.
 
@@ -109,7 +112,7 @@ first_id=${first%% *}
 ./mola -C "$demo" experiments "$first_id"
 ```
 
-Look for `"winner": true` in the JSON. The winning score is **2**, but the baseline hasn't changed. **Winning and promotion are separate decisions.** To inspect the diff first, open `./mola -C "$demo" ui`, press **7**, select the winner, press `d`, then `Esc` and `q`. The UI you opened for `examples/starter` won't show this separate project.
+Look for `"winner": true` in the JSON. The winning score is **2**, but the baseline hasn't changed. **Winning and promotion are separate decisions.** To inspect the diff first, open `./mola -C "$demo" ui`, press **8**, select the winner, press `d`, then `Esc` and `q`. The UI you opened for `examples/starter` won't show this separate project.
 
 Promote the winner and run a second competition:
 
