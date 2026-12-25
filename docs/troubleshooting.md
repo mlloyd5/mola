@@ -124,6 +124,7 @@ level=ERROR msg="poll failed" flow=tick err="config changed since mola started; 
 | `bad character U+002D '-'` | A step ID with a dash can't be used as `.Steps.my-step` | Write `index .Steps "my-step"` |
 | `workdir: the template ... gave an empty path` | The step's or agent's `workdir` came out empty, so there is nowhere to work. `.WinnerWorkdir` is empty after `select: all` or a missed `quorum` | Send that case to another step with `else`, or use a field that is always there |
 | `unknown repo "lib"` | `.Repos.lib` isn't under `repos` in `mola.yaml`. `validate` doesn't notice this | Add the repository |
+| `the directory ... doesn't exist` | The `workdir` of the step or its agent isn't there. A relative one starts at the project | Correct it, or create the directory in an earlier step |
 | `claude: exec: "claude": executable file not found in $PATH` | The CLI isn't installed, or not on the `PATH` that Mola was started with | Run `mola doctor` |
 | `timed out` | The step took longer than its `timeout`, 30 minutes unless you set one | Look at what the step left behind, then set a longer `timeout` |
 | `interrupt signal received` | You pressed `Ctrl-C` | Start the run again |

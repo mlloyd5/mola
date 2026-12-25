@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -98,6 +99,14 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	if errors.As(err, &ee) {
 		res.ExitCode = ee.ExitCode()
 		return res, nil
+	}
+	if err != nil && cmd.Process == nil && c.Dir != "" {
+		// The system's error would blame the program.
+		if info, statErr := os.Stat(c.Dir); errors.Is(statErr, os.ErrNotExist) {
+			return res, fmt.Errorf("the directory %s doesn't exist", c.Dir)
+		} else if statErr == nil && !info.IsDir() {
+			return res, fmt.Errorf("%s is not a directory", c.Dir)
+		}
 	}
 	return res, err
 }

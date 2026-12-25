@@ -234,3 +234,11 @@ func TestLargeEventRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingWorkdirIsNamed(t *testing.T) {
+	e, fl := setupProject(t, "harnesses: {cat: {command: [cat]}}\nagents: {a: {harness: cat, workdir: gone}}\n", "steps:\n  s: {agent: a, prompt: hi}\n")
+	r, _ := runFlow(t, e, fl, nil)
+	if want := "the directory " + filepath.Join(e.Project.Dir, "gone") + " doesn't exist"; !strings.Contains(r.Error, want) {
+		t.Fatal(r.Error)
+	}
+}
