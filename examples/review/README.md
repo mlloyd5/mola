@@ -43,7 +43,7 @@ agents:
     limits: {usd: 2}
 ```
 
-- `access: read` keeps a reviewer from changing files. Mola compares the workspace after each review in any case, and doesn't count one that changed something. See [Limits on agents](../../docs/agent-limits.md).
+- `access: read` keeps a reviewer from changing files. Mola compares the workspace after each review, and doesn't count one that changed something. It needs Git for that: in a directory outside a repository, like the copy above, it notices only changes to [control files](../../docs/agent-limits.md#what-mola-compares), and `mola validate` warns about it. See [Limits on agents](../../docs/agent-limits.md).
 - Reviewers from two companies are less likely to miss the same thing. **Mola's `codex` adapter has never run against the real CLI**, only against stand-ins that print what its documentation describes. Try it alone first with `mola doctor -live security`, which makes real calls. See [Vendors](../../docs/vendors.md).
 - The prover needs `mola` on its `PATH`. `mola finding reproduce` runs any shell command it is given, so allowing it means that this agent can run anything as you. If you don't want that, take the step out of the flow and reproduce findings by hand.
 
