@@ -1,0 +1,135 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
+)
+
+// preview describes what one run of flow does: its limits, then a line for
+// each step with who does it. The lines are safe to print.
+func preview(p *config.Project, flow string) []string {
+	fl := p.Flows[flow]
+	if fl == nil {
+		return nil
+	}
+	lines := []string{fmt.Sprintf("%s: %s, %s", flow, plural(len(fl.Steps), "step"), limitText(fl.Limits))}
+	width := 0
+	for _, st := range fl.Steps {
+		width = max(width, len([]rune(displayName(st.ID))))
+	}
+	scan := p.Secrets()
+	for _, st := range fl.Steps {
+		for i, what := range stepText(p, st) {
+			id := displayName(st.ID)
+			if i > 0 {
+				id = ""
+			}
+			lines = append(lines, fmt.Sprintf("  %-*s  %s", width, id, displayName(scan.Redact(what))))
+		}
+	}
+	return lines
+}
+
+func limitText(l config.Limits) string {
+	var stops, most []string
+	if l.MaxCostUSD > 0 {
+		stops = append(stops, fmt.Sprintf("$%.2f", l.MaxCostUSD))
+	}
+	if l.MaxDuration > 0 {
+		stops = append(stops, short(l.MaxDuration.D()))
+	}
+	if l.MaxSteps > 0 {
+		stops = append(stops, plural(l.MaxSteps, "step visit"))
+	}
+	text := "no limits on a run"
+	if len(stops) > 0 {
+		text = "a run stops at " + strings.Join(stops, " or ")
+	}
+	if l.MaxCostUSD == 0 && len(stops) > 0 {
+		text += " (no cost limit)"
+	}
+	if l.MaxObjectiveRuns > 0 {
+		most = append(most, plural(l.MaxObjectiveRuns, "run"))
+	}
+	if l.MaxObjectiveCost > 0 {
+		most = append(most, fmt.Sprintf("$%.2f", l.MaxObjectiveCost))
+	}
+	if len(most) > 0 {
+		text += ", at most " + strings.Join(most, " and ") + " for the same " + displayName(strings.Join(l.ObjectiveFields, " and "))
+	}
+	return text
+}
+
+// short leaves out the zero parts at the end: 30m, not 30m0s.
+func short(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+// stepText is who or what does a step, a line for each kind of agent.
+func stepText(p *config.Project, st *config.Step) []string {
+	command := func(kind, text string) []string {
+		return []string{fmt.Sprintf("%s: %s (%s)", kind, truncate(strings.Join(strings.Fields(text), " "), 60), short(engine.StepTimeout(st, config.Agent{})))}
+	}
+	switch {
+	case st.Parallel != nil:
+		return parallelText(p, st)
+	case st.Agent != "":
+		return agentText(p, st, st.Agent, "")
+	case st.Shell != "":
+		return command("shell", st.Shell)
+	case st.Gate != "":
+		return command("gate", st.Gate)
+	}
+	return command("score", st.Score)
+}
+
+// parallelText counts the branches of each agent.
+func parallelText(p *config.Project, st *config.Step) []string {
+	var names []string
+	count := map[string]int{}
+	pa := st.Parallel
+	for _, b := range pa.Resolved() {
+		if count[b.Agent]++; count[b.Agent] == 1 {
+			names = append(names, b.Agent)
+		}
+	}
+	var out []string
+	for _, name := range names {
+		out = append(out, agentText(p, st, name, fmt.Sprintf("%d at once, ", count[name]))...)
+	}
+	if pa.Judge != "" {
+		out = append(out, agentText(p, st, pa.Judge, "judge, ")...)
+	}
+	return out
+}
+
+func agentText(p *config.Project, st *config.Step, name, before string) []string {
+	a := p.Agents[name]
+	if a.IsPool() {
+		out := []string{fmt.Sprintf("%sagent %s, one of:", before, name)}
+		for _, arm := range a.Pool {
+			out = append(out, "  "+agentText(p, st, arm, "")[0])
+		}
+		return out
+	}
+	model := a.Model
+	_, custom := p.Harnesses[a.Harness]
+	switch {
+	case a.Harness == "echo" && !custom:
+		model = "no model call"
+	case model == "":
+		model = "its default model"
+	}
+	return []string{fmt.Sprintf("%sagent %s: %s, %s (%s)", before, name, a.Harness, model, short(engine.StepTimeout(st, a)))}
+}

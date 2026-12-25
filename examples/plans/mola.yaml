@@ -1,0 +1,17 @@
+# Plans whose tasks become tickets, built and then reviewed. No API key and no
+# model calls: echo agents only repeat their prompt.
+agents:
+  planner: {harness: echo}
+  builder: {harness: echo}
+  reviewer: {harness: echo}
+
+# mola advance <id> accepts a run's work and moves the ticket's label from
+# stage:build to stage:review.
+tickets: {prefix: demo, approve_label: approved, stages: [build, review]}
+
+# Tried in order; the first match wins. Check with `mola route`.
+routes:
+  - match: {labels: ["stage:review"]}
+    flow: review
+  - match: {type: [bug, feature, task, chore]}
+    flow: build

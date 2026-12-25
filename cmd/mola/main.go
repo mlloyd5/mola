@@ -47,11 +47,15 @@ Commands:
   route [-json] [-all]   dry run: where each open ticket would go, and why
   route <ticket>         show how every routing rule judged one ticket
   ticket <command>       native tickets: new, show, list, ready, search, context,
-                         claim, note, link, edit, label, close... (mola ticket help)
+                         claim, note, link, edit, label, start, close... (mola ticket help)
+  plan <command>         work through a plan file: new, check, apply, status,
+                         start (mola plan help)
+  advance <ticket>       accept a run's work and send its ticket to the next stage
   projects [add|remove]  list the projects covered by route -all
   run <flow>             run a flow once (-event file.json | -data '{...}' | -set k=v)
     -pin pool=agent      force a configured pool member for this run (repeatable)
   poll <flow>            poll the flow's trigger once and run new events
+    -ticket ID           run only this ticket (repeatable)
   serve                  poll all triggered flows forever
   triage [-force] [ticket] run the ticket council on tickets waiting for it, or on one
   ui                     interactive local mission control
@@ -76,10 +80,10 @@ Commands:
   promote <run-id> <seq> verify and accept the winning patch for a step visit
   arms [-class NAME] [pool] show agent pool (bandit) statistics
 
-The project dir defaults to $MOLA_DIR or the current directory; mola ticket and
-mola memory use $MOLA_PROJECT first, which runs set for their steps, and refuse
-a directory with no mola.yaml. $MOLA_PROJECTS, with an S, is the path of the
-projects.yaml that projects reads.
+The project dir defaults to $MOLA_DIR or the current directory; mola ticket,
+plan, advance and memory use $MOLA_PROJECT first, which runs set for their
+steps, and refuse a directory with no mola.yaml. $MOLA_PROJECTS, with an S, is
+the path of the projects.yaml that projects reads.
 `
 
 // noEvents is what poll prints when there was nothing to run. The dashboard
@@ -158,7 +162,9 @@ func run(args []string) (result error) {
 	// A worker in a worktree or another workdir must reach the scheduler's
 	// tickets and runs, not a new store beside the worktree's copy of
 	// mola.yaml.
-	help := map[string]func([]string, io.Writer) (bool, error){"ticket": ticketHelp, "memory": memoryHelp}[cmd]
+	help := map[string]func([]string, io.Writer) (bool, error){
+		"ticket": ticketHelp, "plan": planHelp, "advance": advanceHelp, "memory": memoryHelp,
+	}[cmd]
 	if p := os.Getenv("MOLA_PROJECT"); help != nil && p != "" && !flagSet(global, "C") {
 		*dir = p
 	}
@@ -229,6 +235,15 @@ func run(args []string) (result error) {
 		defer stop()
 		return cmdMemory(ctx, proj, scan, cargs, os.Stdin, os.Stdout, os.Stderr)
 	}
+	if cmd == "plan" || cmd == "advance" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		o := newOperator(proj, os.Stdin, os.Stdout, os.Stderr)
+		if cmd == "plan" {
+			return cmdPlan(ctx, o, cargs)
+		}
+		return cmdAdvance(ctx, o, cargs)
+	}
 	if cmd == "route" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -252,41 +267,7 @@ func run(args []string) (result error) {
 	case "run":
 		return cmdRun(ctx, eng, cargs)
 	case "poll":
-		fs := newFlags("poll")
-		if err := fs.Parse(cargs); err != nil {
-			return err
-		}
-		fl, err := flowArg(proj, fs.Args())
-		if err != nil {
-			return err
-		}
-		var src ticket.Source
-		if fl.Trigger.Type == config.TriggerTicket {
-			if src, err = ticketdb.SourceFor(proj); err != nil {
-				return err
-			}
-			defer src.Close()
-		}
-		p, err := trigger.For(proj, fl, src, server.Verdicts(st))
-		if err != nil {
-			return err
-		}
-		if fl.Trigger.Type == config.TriggerCouncil {
-			return fmt.Errorf("flow %s judges tickets for routes; use mola triage", fl.Name)
-		}
-		if p == nil {
-			return fmt.Errorf("flow %s has a manual trigger; use mola run", fl.Name)
-		}
-		runs, err := srv.PollOnce(ctx, fl, p)
-		for _, r := range runs {
-			printRunLine(r)
-		}
-		if len(runs) > 0 {
-			fmt.Println(tally(runs))
-		} else if err == nil {
-			fmt.Println(noEvents)
-		}
-		return err
+		return cmdPoll(ctx, srv, cargs)
 	case "triage":
 		return cmdTriage(ctx, srv, cargs, os.Stdout)
 	case "serve":
@@ -763,7 +744,7 @@ func isProject(dir string) error {
 		if abs, aerr := filepath.Abs(dir); aerr == nil {
 			dir = abs
 		}
-		return fmt.Errorf("%q has no mola.yaml; run mola in the project directory or pass -C <project dir>", dir)
+		return fmt.Errorf("%q has no mola.yaml; run this in the project directory or pass -C <project dir>", dir)
 	}
 	return err
 }
