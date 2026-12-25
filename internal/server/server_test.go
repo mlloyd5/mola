@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -135,6 +136,35 @@ func TestPollErrorGoesWhenARunStarts(t *testing.T) {
 		t.Error("while it runs:", got)
 	}
 	check(os.WriteFile(filepath.Join(root, "go"), nil, 0o600))
+}
+
+// While its files differ from what serve loaded, a flow with hooks can't run,
+// whatever the poll says. So the reason stays where it is.
+func TestPollErrorStaysWhileTheConfigHasChanged(t *testing.T) {
+	root := t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(os.Mkdir(filepath.Join(root, "flows"), 0o700))
+	check(os.WriteFile(filepath.Join(root, "mola.yaml"), []byte("agents: {test: {harness: echo}}"), 0o600))
+	check(os.WriteFile(filepath.Join(root, "flows/f.yaml"), []byte("steps:\n  s: {agent: test, prompt: hi, after: [{name: h, run: 'true'}]}"), 0o600))
+	p, err := config.Load(root)
+	check(err)
+	st, err := store.Open(filepath.Join(root, "db"))
+	check(err)
+	defer st.Close()
+	log := slog.New(slog.DiscardHandler)
+	s := Server{Engine: &engine.Engine{Project: p, Store: st, Log: log}, Log: log}
+	check(os.WriteFile(filepath.Join(root, "flows/f.yaml"), []byte("steps: {}"), 0o600))
+	for range 2 { // the event is new, and then it waits
+		_, err := s.poll(t.Context(), p.Flows["f"], once{}, func() { t.Error("said that it works") })
+		if err == nil || !strings.Contains(err.Error(), "config changed since mola started") {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestRestartDrainsBeforePolling(t *testing.T) {

@@ -100,7 +100,7 @@ func TestOperatorStop(t *testing.T) {
 		}
 		asked <- errors.New("the run never started")
 	}()
-	r, err := e.RunClaim(ctx, fl, claim)
+	r, err := e.RunClaim(ctx, fl, claim, nil)
 	must(t, err)
 	must(t, <-asked)
 	if r.Status != store.StatusFailed || r.Error != "stopped by operator" || r.Steps != 1 {

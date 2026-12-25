@@ -395,7 +395,7 @@ func TestRefusedStartKeepsTheEvent(t *testing.T) {
 		if claim == nil {
 			t.Fatal("the event is gone")
 		}
-		if _, err := e.RunClaim(ctx, fl, claim); !errors.Is(err, errConfigChanged) {
+		if _, err := e.RunClaim(ctx, fl, claim, nil); !errors.Is(err, errConfigChanged) {
 			t.Fatal(err)
 		}
 	}

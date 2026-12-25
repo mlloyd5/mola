@@ -128,22 +128,24 @@ type runState struct {
 
 // Run executes flow for ev and returns the finished run record.
 func (e *Engine) Run(ctx context.Context, fl *config.Flow, ev event.Event) (*store.Run, error) {
-	r, _, err := e.run(ctx, fl, ev, "")
+	r, _, err := e.run(ctx, fl, ev, "", nil)
 	return r, err
 }
 
 // RunStep is Run that also returns the last state of one step, or nil if the
 // step never ran.
 func (e *Engine) RunStep(ctx context.Context, fl *config.Flow, ev event.Event, step string) (*store.Run, *StepState, error) {
-	r, c, err := e.run(ctx, fl, ev, "")
+	r, c, err := e.run(ctx, fl, ev, "", nil)
 	if c == nil {
 		return r, nil, err
 	}
 	return r, c.Steps[step], err
 }
 
-func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim) (*store.Run, error) {
-	r, _, err := e.run(ctx, fl, c.Event, c.Token)
+// RunClaim runs fl for a queued event. It calls started, which can be nil, once
+// nothing can refuse the run any more.
+func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim, started func()) (*store.Run, error) {
+	r, _, err := e.run(ctx, fl, c.Event, c.Token, started)
 	if errors.Is(err, errConfigChanged) {
 		// Nothing has started. Keep the event for the restarted Mola.
 		err = errors.Join(err, e.Store.Release(context.WithoutCancel(ctx), c, false))
@@ -151,7 +153,7 @@ func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim) 
 	return r, err
 }
 
-func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token string) (*store.Run, *Context, error) {
+func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token string, started func()) (*store.Run, *Context, error) {
 	if ev.Data == nil {
 		ev.Data = map[string]any{}
 	}
@@ -177,6 +179,9 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	}
 	if err := e.Store.StartRun(ctx, run, token); err != nil {
 		return nil, nil, err
+	}
+	if started != nil {
+		started()
 	}
 	log := e.Log.With("flow", fl.Name, "run", run.ID)
 	log.Info("run started", "event", ev.ID)
