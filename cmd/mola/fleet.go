@@ -120,9 +120,10 @@ func (s *site) refresh() {
 	path := filepath.Join(p.Settings.StateDir, "mola.db")
 	_, err = os.Stat(path)
 	temp := errors.Is(err, os.ErrNotExist)
-	if temp && s.eng != nil {
+	if temp && s.eng != nil && s.err == nil {
 		return
 	}
+	// After a failure the engine still has the project as it was before.
 	if temp {
 		path = ":memory:"
 	}

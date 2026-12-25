@@ -656,3 +656,25 @@ func TestLongMessageWraps(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A project without a database reads mola.yaml each time, so it recovers from
+// one that was saved half-written, with what the file says now.
+func TestBrokenProjectWithoutADatabaseRecovers(t *testing.T) {
+	c := newConsole(t)
+	c.m.tab = tabWork
+	c.refresh()
+	c.write("web/mola.yaml", "routes: [")
+	contains(t, c.refresh(), "project does not load")
+	c.write("web/mola.yaml", "tickets: {prefix: w}\nroutes: [{match: {type: [bug]}, flow: fix}]")
+	c.create("web", ticketdb.New{Title: "One", Type: "task"})
+	got := c.refresh()
+	contains(t, got, "web   ·   1 ticket", "unrouted")
+	if strings.Contains(got, "does not load") {
+		t.Error(got)
+	}
+	eng, _ := c.m.sites[1].engine()
+	c.refresh()
+	if again, _ := c.m.sites[1].engine(); again != eng {
+		t.Error("the project is opened again on every refresh")
+	}
+}
