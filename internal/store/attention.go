@@ -34,7 +34,7 @@ const reconciled = "interrupted; reconciled by operator"
 func (s *Store) Failures(ctx context.Context, since time.Time, limit int, skip func(Run) bool) ([]Run, error) {
 	// Saved events can be redaction markers, so check before reading the
 	// ticket from them.
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.flow,r.event_id,r.event,r.status,r.error,r.cost_usd,r.steps,r.started_at,r.finished_at
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+`
  FROM runs r WHERE r.status IN ('failed','limit') AND r.started_at>=? AND r.error!=?
  AND NOT EXISTS(SELECT 1 FROM dismissals d WHERE d.kind='run' AND d.id=r.id)
  AND NOT EXISTS(SELECT 1 FROM inbox i WHERE i.run_id=r.id AND i.state='review')

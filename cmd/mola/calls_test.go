@@ -113,7 +113,7 @@ func TestShowPrintsSafeText(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Stdout.Close()
-	if err := cmdShow(ctx, st, "r"); err != nil {
+	if err := cmdShow(ctx, st, "r", os.Stdout); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(os.Stdout.Name())

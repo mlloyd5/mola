@@ -49,6 +49,7 @@ type Run struct {
 	Status     string
 	Error      string
 	CostUSD    float64
+	CostKnown  bool // every call has ended and reported its cost; only set on runs that were read
 	Steps      int
 	StartedAt  time.Time
 	FinishedAt *time.Time
@@ -331,7 +332,7 @@ func (s *Store) AddStep(ctx context.Context, st *StepRecord, candidates ...Candi
 
 // ListRuns returns the most recent runs, optionally filtered by flow.
 func (s *Store) ListRuns(ctx context.Context, flow string, limit int) ([]Run, error) {
-	q := `SELECT id, flow, event_id, event, status, error, cost_usd, steps, started_at, finished_at FROM runs`
+	q := `SELECT ` + runColumns + ` FROM runs r`
 	var args []any
 	if flow != "" {
 		q += ` WHERE flow = ?`
@@ -366,8 +367,8 @@ func (s *Store) RunFlow(ctx context.Context, id string) (flow string, err error)
 
 // LookupRun resolves a full id or unique prefix without loading step outputs.
 func (s *Store) LookupRun(ctx context.Context, id string) (*Run, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, flow, event_id, event, status, error, cost_usd, steps, started_at, finished_at
-		FROM runs WHERE substr(id,1,length(?))=? LIMIT 2`, id, id)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runColumns+`
+		FROM runs r WHERE substr(id,1,length(?))=? LIMIT 2`, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -438,11 +439,15 @@ func (s *Store) GetRun(ctx context.Context, id string) (*Run, []StepRecord, erro
 
 type scanner interface{ Scan(...any) error }
 
+// runColumns are what scanRun reads from runs r.
+const runColumns = `r.id,r.flow,r.event_id,r.event,r.status,r.error,r.cost_usd,r.steps,r.started_at,r.finished_at,
+ NOT EXISTS(SELECT 1 FROM invocations i WHERE i.run_id=r.id AND NOT i.cost_known)`
+
 func scanRun(sc scanner) (*Run, error) {
 	var r Run
 	var start string
 	var fin sql.NullString
-	if err := sc.Scan(&r.ID, &r.Flow, &r.EventID, &r.Event, &r.Status, &r.Error, &r.CostUSD, &r.Steps, &start, &fin); err != nil {
+	if err := sc.Scan(&r.ID, &r.Flow, &r.EventID, &r.Event, &r.Status, &r.Error, &r.CostUSD, &r.Steps, &start, &fin, &r.CostKnown); err != nil {
 		return nil, err
 	}
 	r.StartedAt, _ = time.Parse(ts, start)

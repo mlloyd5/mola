@@ -568,7 +568,7 @@ func TestMarksAreClearedByKeys(t *testing.T) {
 	}
 
 	// Another project's flows aren't the ones that were marked.
-	c.press("4")
+	c.press("5")
 	c.refresh()
 	c.press("*")
 	c.marks(1)
@@ -759,7 +759,70 @@ func TestMarkHintFitsNarrowTerminal(t *testing.T) {
 	c.create("web", ticketdb.New{Title: "Ready", Type: "bug", Labels: []string{"approved"}})
 	c.refresh()
 	c.choose("Ready")
-	if got := c.text(); !strings.Contains(got, " h hold   n run now   x close   enter read   space/* mark  ") {
+	if got := c.text(); !strings.Contains(got, " n start   h hold   x close   enter read   space/* mark  ") {
 		t.Fatal(got)
 	}
+}
+
+// A start that fails on the selected row marks nothing, or the next key would
+// act on that row wherever the cursor has gone.
+func TestFailedStartMarksNothing(t *testing.T) {
+	b, c := onPlans(t)
+	b.write("plans/z.md", threeTasks)
+	b.ok("plan", "apply", "x", "-yes")
+	b.ok("plan", "apply", "z", "-yes")
+	fakeLaunch(t, func(*config.Project, []string) *worker { return nil })
+	x := b.ids("x")
+	for _, row := range []string{"x  applied", x["a"]} {
+		c.refresh()
+		c.choose(row)
+		c.ask("n")
+		c.yes()
+		contains(t, c.m.message, "no room for a log")
+		c.marks(0)
+		if c.m.lost {
+			t.Error("a mark that was never made is said to be dropped")
+		}
+		c.choose("z  applied")
+		if c.ask("n"); c.m.confirm == nil || !strings.Contains(c.m.confirm.list[0], b.ids("z")["a"]) {
+			t.Fatalf("n on z:\n%s", c.text())
+		}
+		c.press("esc")
+	}
+	// The ticket changes under the question.
+	c.choose(x["b"])
+	c.ask("n")
+	b.ok("ticket", "edit", x["b"], "-title", "Other")
+	c.yes()
+	if c.marks(0); c.m.lost {
+		t.Error(c.m.message)
+	}
+}
+
+// Space on a heading marks the rows that can be seen under it and take a
+// decision, and marks that a filter hides later are counted.
+func TestSpaceOnAHeadingMarksWhatIsShown(t *testing.T) {
+	b, c := onPlans(t)
+	b.ok("plan", "apply", "x", "-yes")
+	ids := b.ids("x")
+	b.ok("ticket", "close", ids["a"])
+	c.refresh()
+	c.mark("x  applied")
+	c.marks(2) // a is closed
+	c.press("esc")
+
+	c.press("/")
+	c.typeText("last")
+	c.press("enter")
+	c.m.selectRow(1)
+	c.space()
+	c.marks(1)
+	contains(t, c.text(), " 1 marked: ")
+	c.press("/")
+	c.update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	c.typeText("bug")
+	c.press("enter")
+	contains(t, c.text(), "1 marked (1 hidden)")
+	c.press("?")
+	contains(t, c.text(), "1 of them hidden by the filter")
 }

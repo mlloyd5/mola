@@ -40,9 +40,13 @@ type Activity struct {
 	Kind          string    `json:"kind,omitempty"`
 	Visit         int       `json:"visit,omitempty"`
 	StepStartedAt time.Time `json:"step_started_at,omitzero"`
+	Heartbeat     time.Time `json:"-"` // the worker's last sign of life, if any
 }
 
 const HeartbeatInterval = 10 * time.Second
+
+// Stopping is the state of a run that was asked to stop and hasn't yet.
+const Stopping = "stopping"
 
 func (s *Store) StartStep(ctx context.Context, id string, seq int, step, kind string, visit int, started time.Time) error {
 	// Update rather than replace the row, or a stop requested during the last
@@ -116,7 +120,7 @@ func (s *Store) RequestStop(ctx context.Context, id string) error {
 func (s *Store) Active(ctx context.Context) ([]Activity, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id,r.flow,r.started_at,r.steps,r.cost_usd,
 		coalesce(a.seq,0),coalesce(a.step,''),coalesce(a.kind,''),coalesce(a.visit,0),
-		coalesce(a.started_at,''),coalesce(a.heartbeat,0)
+		coalesce(a.started_at,''),coalesce(a.heartbeat,0),coalesce(a.stop_requested,0)
 		FROM runs r LEFT JOIN run_activity a ON a.run_id=r.id
 		WHERE r.status='running' ORDER BY r.started_at,r.id`)
 	if err != nil {
@@ -128,16 +132,22 @@ func (s *Store) Active(ctx context.Context) ([]Activity, error) {
 		var a Activity
 		var start, stepStart string
 		var heartbeat int64
-		if err := rows.Scan(&a.RunID, &a.Flow, &start, &a.Completed, &a.CostUSD, &a.Seq, &a.Step, &a.Kind, &a.Visit, &stepStart, &heartbeat); err != nil {
+		var stop bool
+		if err := rows.Scan(&a.RunID, &a.Flow, &start, &a.Completed, &a.CostUSD, &a.Seq, &a.Step, &a.Kind, &a.Visit, &stepStart, &heartbeat, &stop); err != nil {
 			return nil, err
 		}
 		a.StartedAt, _ = time.Parse(ts, start)
 		a.StepStartedAt, _ = time.Parse(ts, stepStart)
+		if heartbeat != 0 {
+			a.Heartbeat = time.Unix(heartbeat, 0)
+		}
 		switch {
 		case heartbeat == 0:
 			a.State = "unverified"
 		case time.Since(time.Unix(heartbeat, 0)) > 3*HeartbeatInterval:
 			a.State = "stale"
+		case stop:
+			a.State = Stopping // asked to, and its worker will hear of it
 		case a.Seq <= a.Completed:
 			a.State = "finishing"
 		default:

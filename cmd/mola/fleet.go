@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/plan"
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
@@ -29,6 +31,42 @@ type site struct {
 	eng  *engine.Engine
 	err  error
 	temp bool // no database yet: viewing a project must not create one
+
+	files map[string]planFile // plans as last read, by name
+	signs map[string]signs    // what finished runs left to notice, by run
+}
+
+// planFile is a plan as it was checked, and the file it was read from.
+type planFile struct {
+	info     os.FileInfo
+	plan     *plan.Plan
+	problems []plan.Problem
+}
+
+// loadPlan is plan.Load, but checks a file again only after it has changed:
+// the dashboard asks every second.
+func (s *site) loadPlan(p *config.Project, name string) (*plan.Plan, []plan.Problem, error) {
+	// Before reading, so that a change in between is seen the next time.
+	info, err := os.Stat(filepath.Join(p.Dir, filepath.FromSlash(plan.Rel(name))))
+	if err != nil {
+		return plan.Load(p, name) // which says why
+	}
+	s.mu.Lock()
+	f, ok := s.files[name]
+	s.mu.Unlock()
+	if ok && os.SameFile(f.info, info) && f.info.Size() == info.Size() && f.info.ModTime().Equal(info.ModTime()) {
+		return f.plan, f.problems, nil
+	}
+	pl, ps, err := plan.Load(p, name)
+	if err == nil {
+		s.mu.Lock()
+		if s.files == nil {
+			s.files = map[string]planFile{}
+		}
+		s.files[name] = planFile{info, pl, ps}
+		s.mu.Unlock()
+	}
+	return pl, ps, err
 }
 
 // openSites lists the current project and every project in the user's list.
@@ -83,9 +121,10 @@ func (s *site) refresh() {
 	path := filepath.Join(p.Settings.StateDir, "mola.db")
 	_, err = os.Stat(path)
 	temp := errors.Is(err, os.ErrNotExist)
-	if temp && s.eng != nil {
+	if temp && s.eng != nil && s.err == nil {
 		return
 	}
+	// After a failure the engine still has the project as it was before.
 	if temp {
 		path = ":memory:"
 	}
@@ -132,6 +171,9 @@ type siteWork struct {
 	noRoutes bool
 	at       time.Time // taken before reading, so a later one saw more
 	err      error
+	plans    []*planned
+	planErr  error                     // why there are none
+	active   map[string]store.Activity // unfinished runs, by ID
 }
 
 // merge is b with v's reading of each project that v read later. Readings can
@@ -176,10 +218,7 @@ func loadBoard(ctx context.Context, sites []*site) *board {
 			if err != nil {
 				return // reported from the site itself
 			}
-			w := siteWork{noRoutes: len(eng.Project.Routes) == 0, at: time.Now()}
-			if !w.noRoutes {
-				w.rows, w.err = workRows(ctx, eng)
-			}
+			w := s.readWork(ctx, eng)
 			mu.Lock()
 			b.sites[s] = w
 			mu.Unlock()
@@ -188,6 +227,84 @@ func loadBoard(ctx context.Context, sites []*site) *board {
 	wg.Wait()
 	b.at = time.Now()
 	return b
+}
+
+// readWork reads the project's plans and tickets. The plans come first: a
+// ticket of theirs that the second reading lacks was closed in between.
+func (s *site) readWork(ctx context.Context, eng *engine.Engine) siteWork {
+	w := siteWork{noRoutes: len(eng.Project.Routes) == 0, at: time.Now()}
+	o := operator{p: eng.Project}
+	w.plans, w.planErr = o.readPlans(ctx, func(name string) (*plan.Plan, []plan.Problem, error) { return s.loadPlan(eng.Project, name) })
+	applied := slices.ContainsFunc(w.plans, func(pd *planned) bool { return pd.tickets.Epic != nil })
+	if w.noRoutes && !applied {
+		return w
+	}
+	rows, err := workRows(ctx, eng)
+	if err == nil {
+		err = s.addEnds(ctx, eng.Store, rows)
+	}
+	if !w.noRoutes {
+		w.rows, w.err = rows, err
+	}
+	if active, err := eng.Store.Active(ctx); err == nil { // only for time, cost and s
+		w.active = map[string]store.Activity{}
+		for _, a := range active {
+			w.active[a.RunID] = a
+		}
+	}
+	for i, r := range rows {
+		rows[i].stopping = r.run != nil && w.active[r.run.ID].State == store.Stopping
+	}
+	for _, pd := range w.plans {
+		for i := range rows {
+			if key, ours := pd.keys[rows[i].Ticket]; ours {
+				rows[i].blocked = pd.blocked[key]
+			}
+		}
+	}
+	work := byTicket(rows)
+	runs, ranErr := planRuns(ctx, eng.Store, w.plans)
+	for _, pd := range w.plans {
+		pd.work, pd.runs = work, runs
+		if pd.err == nil {
+			pd.err = cmp.Or(err, ranErr)
+		}
+		for key, m := range pd.tickets.Tasks {
+			if r, open := work[m.ID]; open && pd.err == nil {
+				pd.checks[key], pd.err = checkResult(ctx, eng.Store, m.Labels, r)
+			}
+		}
+	}
+	return w
+}
+
+// planRuns are the runs of every plan's tickets, by ticket.
+func planRuns(ctx context.Context, st *store.Store, plans []*planned) (map[string][]store.Run, error) {
+	var ids []string
+	for _, pd := range plans {
+		for _, m := range pd.tickets.Tasks {
+			ids = append(ids, m.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return st.TicketRuns(ctx, ids)
+}
+
+// addEnds notes in a few words how each finished run ended.
+func (s *site) addEnds(ctx context.Context, st *store.Store, rows []routeRow) error {
+	for i, r := range rows {
+		if !finished(r) {
+			continue
+		}
+		seen, err := s.signsOf(ctx, st, r.run)
+		if err != nil {
+			return err
+		}
+		rows[i].ended = ending(r.run, seen)
+	}
+	return nil
 }
 
 // workRows is the dry run plus tickets in progress and the runs behind them.
@@ -200,6 +317,9 @@ func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
 		return nil, err
 	}
 	addRuns(ctx, eng.Store, rows)
+	if err := addLost(ctx, eng.Store, rows); err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(rows, func(a, b routeRow) int {
 		return slices.Index(workStates, a.state()) - slices.Index(workStates, b.state())
 	})
@@ -253,11 +373,12 @@ func finished(r routeRow) bool { return r.run != nil && r.run.FinishedAt != nil 
 
 // States on the Work screen, in display order.
 const (
-	workReview     = "review"  // a run finished; judge its result
-	workFailed     = "failed"  // a run failed and the ticket is still held
-	workRunning    = "running" // a run is in progress
-	workQueued     = "queued"  // in the flow's inbox
-	workRouted     = "routed"  // the flow will pick it up
+	workCut        = "interrupted" // its run lost its worker
+	workReview     = "review"      // a run finished; judge its result
+	workFailed     = "failed"      // a run failed and the ticket is still held
+	workRunning    = "running"     // a run is in progress
+	workQueued     = "queued"      // in the flow's inbox
+	workRouted     = "routed"      // the flow will pick it up
 	workUnrouted   = "unrouted"
 	workTriaging   = "triaging" // the council is to judge it first
 	workUnapproved = "unapproved"
@@ -265,10 +386,12 @@ const (
 	workWaiting    = "waiting"
 )
 
-var workStates = []string{workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
+var workStates = []string{workCut, workReview, workFailed, workRunning, workQueued, workRouted, workUnrouted, workTriaging, workUnapproved, workInProgress, workWaiting}
 
 func (r routeRow) state() string {
 	switch {
+	case r.run != nil && r.giveUp != "":
+		return workCut
 	case r.run != nil && r.run.Status == store.StatusRunning:
 		return workRunning
 	case r.run != nil && r.run.Status == store.StatusSucceeded:
@@ -293,6 +416,14 @@ func (r routeRow) state() string {
 	return workWaiting
 }
 
+// word is the state as a list shows it.
+func (r routeRow) word() string {
+	if r.stopping && r.state() == workRunning {
+		return store.Stopping
+	}
+	return r.state()
+}
+
 // flow is where the ticket is, or would go.
 func (r routeRow) flow() string {
 	if r.run != nil {
@@ -301,14 +432,47 @@ func (r routeRow) flow() string {
 	return r.Decision.Flow
 }
 
+// to names the ticket's flow for a list, or is "".
+func (r routeRow) to() string {
+	if f := r.flow(); f != "" {
+		return "→ " + f
+	}
+	return ""
+}
+
+// spent is the time and cost of r's run, or "".
+func (w siteWork) spent(r routeRow, at time.Time) string {
+	if r.run == nil {
+		return ""
+	}
+	cost := r.run.CostUSD
+	if a, ok := w.active[r.run.ID]; ok {
+		cost = a.CostUSD
+	}
+	return spent(clock(took(r.run, at)), cost, r.run.CostKnown)
+}
+
+// took is how long a run took, or has taken by at if it hasn't finished.
+func took(r *store.Run, at time.Time) time.Duration {
+	if r.FinishedAt != nil {
+		at = *r.FinishedAt
+	}
+	return at.Sub(r.StartedAt)
+}
+
 // reason explains the state in one line.
 func (r routeRow) reason() string {
 	switch r.state() {
+	case workCut:
+		return "run " + r.run.ID + " lost its worker; make sure that it stopped and check what it did"
 	case workReview:
 		return "run " + r.run.ID + " finished; check its work"
 	case workFailed:
-		return "run " + r.run.ID + " " + r.run.Status + ": " + r.run.Error
+		return whyEnded(r.run)
 	case workRunning:
+		if r.stopping {
+			return "run " + r.run.ID + " was asked to stop, and does within " + store.HeartbeatInterval.String()
+		}
 		return "run " + r.run.ID
 	case workInProgress:
 		return "assigned to " + r.t.Assignee

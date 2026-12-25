@@ -56,7 +56,7 @@ func newConsole(t *testing.T) *console {
 			s.Close()
 		}
 	})
-	c.m = dashboard{ctx: t.Context(), eng: eng, sites: sites, width: 110, height: 24}
+	c.m = dashboard{ctx: t.Context(), eng: eng, sites: sites, width: 100, height: 24}
 	return c
 }
 
@@ -130,10 +130,18 @@ func (c *console) press(key string) tea.Cmd {
 	return c.update(msg)
 }
 
+// ask presses key and waits for its question if that has to be read first.
+func (c *console) ask(key string) {
+	c.t.Helper()
+	if cmd := c.press(key); cmd != nil && c.m.waiting {
+		c.update(cmd())
+	}
+}
+
 // decide presses key, confirms it, and applies the result.
 func (c *console) decide(key string) {
 	c.t.Helper()
-	if c.press(key) != nil || c.m.confirm == nil {
+	if c.ask(key); c.m.confirm == nil {
 		c.t.Fatalf("%s did not ask for confirmation:\n%s", key, c.text())
 	}
 	cmd := c.press("y")
@@ -527,9 +535,12 @@ func TestWorkClosesMarkedTickets(t *testing.T) {
 
 func (c *console) decideBatch(key string) tea.Cmd {
 	c.t.Helper()
-	c.press(key)
+	c.ask(key)
 	if c.m.confirm == nil {
 		c.t.Fatalf("%s did not ask:\n%s", key, c.text())
+	}
+	for c.m.confirm.list != nil && !c.m.textEnd() {
+		c.press("j")
 	}
 	cmd := c.press("y")
 	if cmd == nil {
@@ -643,5 +654,181 @@ func TestLongMessageWraps(t *testing.T) {
 	c.m.message = strings.Repeat("reason ", 90)
 	if got := c.text(); strings.Count(got, "reason") > 3*9 || !strings.Contains(got, "…") {
 		t.Fatal(got)
+	}
+}
+
+// claim approves a ticket and gives it to a run, as the flow fix would.
+func (c *console) claim(project, id, run string) {
+	c.t.Helper()
+	ctx, s := c.t.Context(), c.store(project)
+	c.check(s.Source().Approve(ctx, id, "fix", ticket.Guard{}))
+	_, err := s.Claim(ctx, ticketdb.Actor{Run: run}, id, c.get(project, id).Common().Revision)
+	c.check(err)
+}
+
+// ended leaves a run of the flow fix that ended with a call's outcome and
+// holds the ticket.
+func (c *console) ended(project, id, run, status, outcome string) {
+	c.t.Helper()
+	ctx := c.t.Context()
+	eng, err := c.m.sites[map[string]int{"api": 0, "web": 1}[project]].engine()
+	c.check(err)
+	r := &store.Run{ID: run, Flow: "fix", Event: `{"issue":"` + id + `"}`, Status: store.StatusRunning, StartedAt: time.Now()}
+	c.check(eng.Store.CreateRun(ctx, r))
+	c.claim(project, id, run)
+	call := store.Invocation{RunID: run, Seq: 1, Branch: -1, Step: "s", Agent: "coder", Harness: "echo", Outcome: outcome, Known: true}
+	c.check(eng.Store.StartInvocation(ctx, call))
+	c.check(eng.Store.EndInvocation(ctx, call))
+	fin := time.Now()
+	r.Status, r.FinishedAt = status, &fin
+	c.check(eng.Store.FinishRun(ctx, r))
+}
+
+// The list of a question replaces the rows, so it has to say itself which
+// work is of a run that failed.
+func TestAcceptingSaysThatTheRunFailed(t *testing.T) {
+	c := newConsole(t)
+	good := c.create("web", ticketdb.New{Title: "Good", Type: "task"})
+	bad := c.create("web", ticketdb.New{Title: "Bad", Type: "task"})
+	c.refresh()
+	c.ended("web", good.ID, "run-good", store.StatusSucceeded, "ok")
+	c.ended("web", bad.ID, "run-bad", store.StatusFailed, "violation")
+	c.refresh()
+	c.choose(bad.ID)
+	c.ask("c")
+	contains(t, c.text(), "Run run-bad ended failed (violation). Accept its work anyway, and close "+bad.ID+"?")
+	c.press("esc")
+	c.press("*")
+	c.ask("c")
+	contains(t, c.text(), "accept run run-good and close", "accept FAILED run run-bad (violation) and close", "1 of the 2 runs FAILED.")
+}
+
+// The reasons on the dashboard name its own keys, and a release says whether
+// the ticket runs again.
+func TestReasonsNameKeys(t *testing.T) {
+	c := newConsole(t)
+	tk := c.create("web", ticketdb.New{Title: "One", Type: "task"})
+	c.refresh()
+	c.m.tab = tabWork
+	c.ended("web", tk.ID, "run-1", store.StatusSucceeded, "ok")
+	c.refresh()
+	c.choose(tk.ID)
+	why := c.m.rows()[c.m.pos].why("n")
+	contains(t, why, "its run finished", "c accepts it", "r lets it start again")
+	if strings.Contains(why, "mola ") {
+		t.Error(why)
+	}
+	c.ask("r")
+	contains(t, strings.Join(strings.Fields(c.text()), " "), "It is still approved for fix, so mola serve, the next poll or n runs it again.")
+	c.press("esc")
+
+	c.check(ticket.Hold(t.Context(), c.store("web").Source(), "approved", tk.ID))
+	c.refresh()
+	c.choose(tk.ID)
+	c.ask("r")
+	contains(t, c.text(), "It needs your approval before it runs again.")
+	c.yes()
+	contains(t, c.m.message, "Released "+tk.ID, "n on Work approves it for fix and starts it")
+}
+
+// Screens with nothing on them say what would put something there.
+func TestEmptyProjectsSayWhatToDo(t *testing.T) {
+	c := newConsole(t)
+	c.write("web/mola.yaml", "agents: {}")
+	c.check(os.Remove(filepath.Join(c.root, "web/flows/fix.yaml")))
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("api")
+	contains(t, c.text(), "0 tickets", `mola ticket new "TITLE"`)
+	c.choose("web")
+	contains(t, c.text(), "no routes in mola.yaml", "Add one, such as routes:")
+
+	c.write("api/plans/csv.md", threeTasks)
+	c.m.tab = tabAttention
+	contains(t, c.refresh(), "Nothing needs you. The plan csv isn't applied yet: 3 opens Plans")
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("api")
+	contains(t, c.text(), "3 Plans makes tickets of csv")
+
+	// a does nothing for a plan with errors, so nothing says that it does.
+	c.write("api/plans/csv.md", strings.Replace(threeTasks, "after: [a, b]", "after: [a, nowhere]", 1))
+	c.m.tab = tabAttention
+	c.refresh()
+	contains(t, c.text(), "csv can't become tickets yet: 3 Plans shows the errors")
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("api")
+	if strings.Contains(c.text(), "tickets of csv") {
+		t.Error(c.text())
+	}
+}
+
+// What reviewers found stands at the top of the run's text, not as JSON.
+func TestFindingsOnTheDashboard(t *testing.T) {
+	c := newConsole(t)
+	ctx, db := t.Context(), c.m.eng.Store
+	c.check(db.CreateRun(ctx, &store.Run{ID: "run-1", Flow: "fix", Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}))
+	_, err := db.AddReports(ctx, "run-1", 1, "look", []store.Report{
+		{Branch: 0, Agent: "ada", Complete: true, Verdict: "needs-attention", Summary: "read it", Findings: []store.Finding{
+			{Severity: "high", Title: "Loses a cent", File: "share.sh", Status: store.FindingCandidate},
+			{Severity: "low", Title: "Made up", File: "none.sh", Status: store.FindingInvalid}}},
+		{Branch: 1, Agent: "bob", Detail: "timed out"}})
+	c.check(err)
+	c.check(db.AddStep(ctx, &store.StepRecord{RunID: "run-1", Seq: 1, Step: "look", Kind: "parallel", Status: "ok", Output: `{"json":1}`, StartedAt: time.Now(), FinishedAt: time.Now()}))
+	did, err := readWork(ctx, db, "run-1")
+	c.check(err)
+	if got := readSigns(did).words; !slices.Equal(got, []string{"1 finding"}) {
+		t.Error(got)
+	}
+	lines, err := evidence(ctx, db, "run-1")
+	c.check(err)
+	top, _, _ := strings.Cut(strings.Join(lines, "\n"), "Steps")
+	contains(t, top, "Reviews", "b0 ada · needs-attention · 2 findings", "b1 bob · incomplete", "high · candidate · share.sh · Loses a cent", "mola finding show")
+	if all := strings.Join(lines, "\n"); strings.Contains(all, `{"json"`) {
+		t.Error(all)
+	}
+}
+
+// A ticket whose run was asked to stop says so, and s has nothing more to do.
+func TestStoppingOnWork(t *testing.T) {
+	c := newConsole(t)
+	tk := c.create("api", ticketdb.New{Title: "One", Type: "task"})
+	ctx, db := t.Context(), c.m.eng.Store
+	c.check(db.CreateRun(ctx, &store.Run{ID: "run-1", Flow: "fix", Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}))
+	c.check(db.StartStep(ctx, "run-1", 1, "s", "shell", 1, time.Now()))
+	c.claim("api", tk.ID, "run-1")
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("running")
+	c.decide("s")
+	c.refresh()
+	c.choose("stopping")
+	c.press("s")
+	if c.m.confirm != nil || !strings.Contains(c.m.message, "asked to already") {
+		t.Errorf("s said %q", c.m.message)
+	}
+	contains(t, strings.Join(c.m.rows()[c.m.pos].text, "\n"), "stopping: run run-1 was asked to stop")
+}
+
+// A project without a database reads mola.yaml each time, so it recovers from
+// one that was saved half-written, with what the file says now.
+func TestBrokenProjectWithoutADatabaseRecovers(t *testing.T) {
+	c := newConsole(t)
+	c.m.tab = tabWork
+	c.refresh()
+	c.write("web/mola.yaml", "routes: [")
+	contains(t, c.refresh(), "project does not load")
+	c.write("web/mola.yaml", "tickets: {prefix: w}\nroutes: [{match: {type: [bug]}, flow: fix}]")
+	c.create("web", ticketdb.New{Title: "One", Type: "task"})
+	got := c.refresh()
+	contains(t, got, "web   ·   1 ticket", "unrouted")
+	if strings.Contains(got, "does not load") {
+		t.Error(got)
+	}
+	eng, _ := c.m.sites[1].engine()
+	c.refresh()
+	if again, _ := c.m.sites[1].engine(); again != eng {
+		t.Error("the project is opened again on every refresh")
 	}
 }

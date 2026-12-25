@@ -124,3 +124,48 @@ func TestInterrupted(t *testing.T) {
 	is("old", 0, false)
 	is("none", 0, false)
 }
+
+// A run's cost is known once each of its calls has reported one, and a
+// ticket's runs are all that name it.
+func TestTicketRunsAndTheirCost(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(filepath.Join(t.TempDir(), "mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Now()
+	for i, r := range []Run{{ID: "r1", Event: `{"issue":"a"}`}, {ID: "r2", Event: `{"issue":"a"}`}, {ID: "r3", Event: "marker"}, {ID: "r4", Event: `{"issue":"other"}`}} {
+		r.Flow, r.Status, r.StartedAt = "f", StatusRunning, at.Add(time.Duration(i)*time.Second)
+		check(s.CreateRun(ctx, &r))
+	}
+	known := func(run string) bool {
+		t.Helper()
+		r, err := s.LookupRun(ctx, run)
+		check(err)
+		return r.CostKnown
+	}
+	call := Invocation{RunID: "r1", Seq: 1, Step: "s", Agent: "a", Harness: "h", Outcome: "ok", Known: true}
+	check(s.StartInvocation(ctx, call))
+	if known("r1") || !known("r2") {
+		t.Error("the cost of a call under way is known, or no call's isn't")
+	}
+	check(s.EndInvocation(ctx, call))
+	if !known("r1") {
+		t.Error("a reported cost isn't known")
+	}
+	call.Seq, call.Known = 2, false
+	check(s.StartInvocation(ctx, call))
+	check(s.EndInvocation(ctx, call))
+	runs, err := s.TicketRuns(ctx, []string{"a", "b"})
+	check(err)
+	if got := runs["a"]; len(runs) != 1 || len(got) != 2 || got[0].ID != "r1" || got[1].ID != "r2" || got[0].CostKnown || !got[1].CostKnown {
+		t.Errorf("%+v", runs)
+	}
+}

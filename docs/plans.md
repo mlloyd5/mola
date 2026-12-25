@@ -92,7 +92,7 @@ The tickets have the labels `plan:<name>`, `task:<key>` and `check:<name>`. Only
 
 ## Starting
 
-`mola plan start <name>` lists every task that isn't closed: the flow it goes to, or why it can't start. For each of those flows, with `-all` also those of the tasks that start later, it shows the limits, the steps, and which agent, harness and model runs them. If you agree, it approves the tickets and starts one background worker for each flow, which runs only those tickets, one after another. The worker keeps going when you close the terminal; its log is in `.mola/logs`, and `mola status -watch` or `mola ui` shows it.
+`mola plan start <name>` lists every task that isn't closed: the flow it goes to, or why it can't start. For each of those flows, with `-all` also those of the tasks that start later, it shows the limits, the steps, and which agent, harness and model runs them. If you agree, it approves the tickets and starts one background worker for each flow, which runs only those tickets, one after another. The worker keeps going when you close the terminal; its log is in `.mola/logs`, and `mola status -watch` or `mola ui` shows it. The dashboard's [Plans](tui.md#3-plans) screen applies, starts and follows plans too, with the same questions.
 
 - `mola plan start <name> <task>...` starts only the tasks you name.
 - `-all` also approves the tasks that wait for others. A running `mola serve` starts each once nothing blocks it. Without it, run `mola plan start` again when a task is done.
@@ -102,7 +102,7 @@ A task that waits for others starts when their tickets are **closed**: a finishe
 
 A flow runs one ticket at a time. If it is busy, the ticket stays in its queue, and the worker's log says behind which run. `mola serve` runs it after that; without `serve`, start it again.
 
-If a worker dies, its run counts as working for up to a minute. After that `plan status` shows the task as `interrupted`, with the commands that end the run and let the ticket start again. `ticket start` and `advance` name them too. Make sure first that nothing the run started is still going.
+If a worker dies, its run counts as working for up to a minute. After that `plan status` shows the task as `interrupted`, with the commands that end the run and let the ticket start again. `ticket start` and `advance` name them too, and `r` and `m` do the same on the [dashboard](tui.md#3-plans). Make sure first that nothing the run started is still going.
 
 For a ticket outside any plan, `mola ticket start <id>` does the same. It asks only if the ticket isn't approved yet. `mola poll <flow> -ticket <id>` is what the workers run.
 
