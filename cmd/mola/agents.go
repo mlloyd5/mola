@@ -218,7 +218,7 @@ func warnLimits(ctx context.Context, p *config.Project) error {
 	warnings := append(p.SharedWorkdirWarnings(), p.UnpricedWarnings()...)
 	for _, u := range p.Uses() {
 		a := p.Agents[u.Agent]
-		if !a.Checked() || u.Dir == "" || u.Worktree {
+		if !a.Checked() && !u.Review || u.Dir == "" || u.Worktree {
 			continue
 		}
 		if _, err := os.Stat(u.Dir); err != nil {

@@ -227,13 +227,17 @@ func (p *Project) reviewers(st *Step) []string {
 }
 
 // ReviewWarnings lists reviewers whose CLI could be told not to change files,
-// but isn't. Mola still notices a change afterwards and drops the review.
+// but isn't. Mola still notices a change afterwards and drops the review. It
+// also lists reviews in worktrees, which start from the last commit.
 func (p *Project) ReviewWarnings() []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(p.Flows)) {
 		for _, st := range p.Flows[name].Steps {
 			if st.Output != OutputReview {
 				continue
+			}
+			if st.Parallel != nil && st.Parallel.Worktree {
+				out = append(out, fmt.Sprintf("%s: step %s: with worktree: true the reviewers see only what is committed; if the change under review isn't, leave worktree out", name, st.ID))
 			}
 			for _, r := range p.reviewers(st) {
 				if a := p.Agents[r]; !a.ReadOnly() && p.Vendor(a) != "" {

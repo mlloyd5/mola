@@ -138,3 +138,14 @@ func TestReviewSteps(t *testing.T) {
 		}
 	}
 }
+
+// A worktree has only what is committed, so what is to review may be missing.
+func TestReviewInWorktreesWarns(t *testing.T) {
+	p, err := project(t, reviewProject, map[string]string{"f": "steps: {look: {parallel: {agent: reader, count: 2, prompt: x, worktree: true}, output: review, review_input: d.patch}}\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.ReviewWarnings(); len(got) != 1 || !strings.Contains(got[0], "f: step look: with worktree: true the reviewers see only what is committed") {
+		t.Errorf("%q", got)
+	}
+}

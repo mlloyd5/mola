@@ -91,7 +91,7 @@ func TestValidateWarnsAboutLimits(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"mola.yaml":    "agents:\n  r: {harness: echo, access: read}\n  p: {harness: echo, protect: [x]}\n  free: {harness: echo}\n",
-		"flows/f.yaml": "steps:\n  a: {agent: r, prompt: hi}\n  b: {agent: p, prompt: hi}\n  c: {agent: free, prompt: hi}\n  d: {agent: r, prompt: hi, workdir: '{{ .Event.dir }}'}\n",
+		"flows/f.yaml": "steps:\n  a: {agent: r, prompt: hi}\n  b: {agent: p, prompt: hi}\n  c: {agent: free, prompt: hi}\n  d: {agent: r, prompt: hi, workdir: '{{ .Event.dir }}'}\n  e: {agent: free, prompt: hi, output: review, review_input: x}\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
@@ -102,7 +102,7 @@ func TestValidateWarnsAboutLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if strings.Count(stderr, "warning:") != 2 || !strings.Contains(stderr, "f/a (r) works outside Git") || !strings.Contains(stderr, "only the control files") ||
+	if strings.Count(stderr, "warning:") != 3 || !strings.Contains(stderr, "f/e (free) works outside Git") || !strings.Contains(stderr, "f/a (r) works outside Git") || !strings.Contains(stderr, "only the control files") ||
 		!strings.Contains(stderr, "f/b (p) works outside Git") || !strings.Contains(stderr, "its calls will fail") {
 		t.Fatal(stderr)
 	}

@@ -284,6 +284,7 @@ type Use struct {
 	Flow, Step, Agent string
 	Dir               string // empty if the workdir depends on the run
 	Worktree          bool   // in a new worktree of Dir
+	Review            bool   // as a reviewer, which must not change anything
 }
 
 // Uses lists where flows run agents.
@@ -297,7 +298,7 @@ func (p *Project) Uses() []Use {
 					if wd == "" {
 						wd = p.Agents[m].Workdir
 					}
-					out = append(out, Use{name, st.ID, m, p.literalDir(wd), worktree})
+					out = append(out, Use{name, st.ID, m, p.literalDir(wd), worktree, st.Output == OutputReview})
 				}
 			}
 			switch {
