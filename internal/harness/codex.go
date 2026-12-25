@@ -361,6 +361,12 @@ func (o codexOption) covers(names []string) bool {
 	})
 }
 
+// contains reports whether the option sets a table that has one of names in it.
+// Codex then drops what Mola set there.
+func (o codexOption) contains(names []string) bool {
+	return o.setting && slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, o.name+".") })
+}
+
 func (o codexOption) String() string {
 	if o.setting {
 		return "-c " + o.name
@@ -387,7 +393,7 @@ func (Codex) Conflict(p Policy, args []string, _ map[string]string) error {
 	}
 	if p.Isolate {
 		rules = append(rules, rule{"isolate", []string{"--trust", "--profile", "projects", "project_doc_max_bytes",
-			"features.hooks", "features.codex_hooks", "features.apps", "skills.include_instructions"}})
+			"features.hooks", "features.codex_hooks", "features.apps", "features.connectors", "skills.include_instructions"}})
 	}
 	if p.Effort != "" {
 		rules = append(rules, rule{"effort", []string{"--effort", "model_reasoning_effort"}})
@@ -396,6 +402,9 @@ func (Codex) Conflict(p Policy, args []string, _ map[string]string) error {
 		for _, r := range rules {
 			if o.covers(r.names) {
 				return fmt.Errorf("%s in args contradicts the agent's limits; remove it and use %s", o, r.use)
+			}
+			if o.contains(r.names) {
+				return fmt.Errorf("%s in args replaces that whole table, including what %s sets; set single keys instead, as in %s.NAME=VALUE", o, r.use, o)
 			}
 		}
 	}
