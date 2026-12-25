@@ -190,7 +190,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	log.Info("run started", "event", ev.ID)
 
 	rs := &runState{taskClass: fl.TaskClass, memory: fl.Memory, flow: fl, again: map[string]again{}, retried: map[[2]string]int{},
-		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: ev.Data, EventID: ev.ID,
+		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: readable(ev.Data).(map[string]any), EventID: ev.ID,
 			Vars: fl.Vars, Steps: map[string]*StepState{}, Repos: e.repoPaths()},
 		noImprov: map[string]int{},
 	}
@@ -224,7 +224,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 			}
 		}
 	}()
-	runErr := e.admit(runCtx, fl, rs.ctx)
+	runErr := e.admit(runCtx, fl, run.ID, ev.Data)
 	status := store.StatusFailed
 	if runErr == nil {
 		status, runErr = e.loop(runCtx, fl, rs, run, log)
@@ -329,7 +329,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 				err = fmt.Errorf("step %s: output is not JSON: %w", st.ID, perr)
 				rec.Status, rec.Error = "error", err.Error()
 			}
-			state.JSON = v
+			state.JSON = readable(v)
 		}
 		if res.score != nil {
 			state.Score = *res.score

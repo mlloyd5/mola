@@ -177,9 +177,10 @@ A finding has `.ID`, `.Severity`, `.Title`, `.File`, `.LineStart`, `.LineEnd`, `
 | `env` | `{{ env "HOME" }}` | An environment variable of Mola's own, or nothing |
 
 - `default` keeps `false` and `0`.
-- `truncate` counts bytes, so it can cut a letter such as `é` in half.
+- `truncate` counts characters, not bytes.
 - `trim`, `lower`, `upper` and `base` want text. A number or a missing field fails the step. Write `{{ lower (default "" .Event.kind) }}`.
-- **A number of seven digits or more prints as `1.2345678e+07`.** Write `{{ json .Event.number }}` or `{{ printf "%.0f" .Event.number }}`.
+- Whole numbers from an event or from `output: json` print with all their digits. **A number above 9007199254740992 has lost some**, and prints as `1.2345678901234568e+18`. Have the trigger send such an ID as text.
+- A score of seven digits or more prints as `1.2345678e+07`. Write `{{ printf "%.0f" .Steps.measure.Score }}`.
 - Numbers from an event have decimals inside, so `{{ eq .Event.number 7 }}` is an error. Compare with `7.0`, or in the shell.
 
 ## Missing values

@@ -3,10 +3,44 @@ package engine
 import (
 	"bytes"
 	"fmt"
+	"math"
+	"strconv"
 	"text/template"
 
 	"github.com/mlloyd5/mola/internal/config"
 )
+
+// whole is a whole number from JSON that prints as its digits: as a plain
+// float64, an ID of seven digits prints as 1.2345678e+07. Comparisons, printf's
+// number verbs and json treat it as the float64 it is.
+type whole float64
+
+func (w whole) String() string { return strconv.FormatFloat(float64(w), 'f', -1, 64) }
+
+// readable returns a copy of decoded JSON for templates, with every number
+// that would print with an exponent as a whole. Above 1<<53 a float64 no longer
+// has every digit, so those stay as they are.
+func readable(v any) any {
+	switch v := v.(type) {
+	case float64:
+		if n := math.Abs(v); n >= 1e6 && n <= 1<<53 && v == math.Trunc(v) {
+			return whole(v)
+		}
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			out[i] = readable(x)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			out[k] = readable(x)
+		}
+		return out
+	}
+	return v
+}
 
 func parseTemplate(name, src string) (*template.Template, error) {
 	return template.New(name).Funcs(config.TemplateFuncs).Option("missingkey=zero").Parse(src)

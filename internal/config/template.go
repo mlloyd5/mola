@@ -36,11 +36,14 @@ var TemplateFuncs = template.FuncMap{
 	"quote": func(s any) string { // single-quote for sh
 		return "'" + strings.ReplaceAll(fmt.Sprint(s), "'", `'\''`) + "'"
 	},
-	"truncate": func(n int, s string) string {
-		if len(s) <= n {
-			return s
+	"truncate": func(n int, s string) string { // to n characters
+		for i := range s {
+			if n <= 0 {
+				return s[:i] + "…"
+			}
+			n--
 		}
-		return s[:n] + "…"
+		return s
 	},
 }
 
