@@ -258,7 +258,7 @@ A script trigger receives `MOLA_CURSOR`. It can print `{"_cursor": "..."}` to st
 
 ### Durable delivery and recovery
 
-`poll` and `serve` drain saved work before polling. SQLite commits the payloads, deduplication IDs and cursor together. A stale concurrent cursor cannot overwrite a newer one. Use stable event IDs; this does not recover payloads lost before upgrading.
+`poll` and `serve` drain saved work before polling. SQLite commits the payloads, deduplication IDs and cursor together. A stale concurrent cursor cannot overwrite a newer one. Use stable event IDs; this does not recover payloads lost before upgrading. `poll` prints a line for each run and then a count, such as `3 runs, 2 succeeded, 1 failed`; it exits 0 even if a run failed.
 
 ```bash
 mola inbox                          # pending, review and quarantined items; no payloads

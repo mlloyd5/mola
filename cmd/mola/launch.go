@@ -16,6 +16,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/store"
 )
 
 // launch starts mola in its own session so the work outlives the dashboard.
@@ -181,16 +182,22 @@ func startMessage(jobs []*job) string {
 
 // startCounts puts failures first, since a long message can be cut off.
 func startCounts(jobs []*job) string {
-	var failed, running, ended, logs []string
+	var failed, bad, running, ended, logs []string
 	projects := map[*config.Project]bool{}
 	for _, j := range jobs {
 		switch {
 		case j.err != nil:
 			failed = append(failed, j.failure())
-		case j.stopped && j.lastLine() == noEvents:
-			ended = append(ended, j.to+" ("+noEvents+")")
 		case j.stopped:
-			ended = append(ended, j.to)
+			what, line := j.to, j.lastLine()
+			if line == noEvents || tallied.MatchString(line) {
+				what += " (" + line + ")"
+			}
+			if badTally.MatchString(line) {
+				bad = append(bad, what)
+			} else {
+				ended = append(ended, what)
+			}
 		default:
 			running = append(running, fmt.Sprintf("%s · pid %d", j.to, j.pid))
 		}
@@ -204,6 +211,9 @@ func startCounts(jobs []*job) string {
 	var parts []string
 	if len(failed) > 0 {
 		parts = append(parts, fmt.Sprintf("%d failed. First: %s", len(failed), failed[0]))
+	}
+	if len(bad) > 0 {
+		parts = append(parts, fmt.Sprintf("%d had failed runs: %s", len(bad), some(bad)))
 	}
 	if len(running) > 0 {
 		parts = append(parts, fmt.Sprintf("Started %d: %s", len(running), some(running)))
@@ -219,6 +229,49 @@ func startCounts(jobs []*job) string {
 		parts = append(parts, at)
 	}
 	return strings.Join(parts, " · ")
+}
+
+// tally sums up how runs ended. It is the last line mola poll prints, and all
+// that the dashboard shows of a worker that stops at once: poll itself
+// succeeds even when its runs fail.
+func tally(runs []*store.Run) string {
+	n := map[string]int{}
+	for _, r := range runs {
+		n[r.Status]++
+	}
+	var parts []string
+	for _, s := range []struct{ status, said string }{
+		{store.StatusSucceeded, "succeeded"}, {store.StatusPlateau, "reached a plateau"},
+		{store.StatusLimit, "hit a limit"}, {store.StatusFailed, "failed"},
+	} {
+		if n[s.status] == len(runs) {
+			return plural(len(runs), "run") + " " + s.said
+		}
+		if n[s.status] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n[s.status], s.said))
+		}
+	}
+	return plural(len(runs), "run") + ", " + strings.Join(parts, ", ")
+}
+
+var (
+	tallied = regexp.MustCompile(`^\d+ runs?\b`)
+	// Attention lists runs that hit a limit as failed too.
+	badTally = regexp.MustCompile(`^\d+ runs?\b.*(failed|hit a limit)`)
+)
+
+// readyFor lists the tickets that a worker for flow would run now, given as
+// what it does. The operator may have marked only some of them.
+func readyFor(rows []routeRow, flow, does string) func() []item {
+	return func() []item {
+		var out []item
+		for _, r := range rows {
+			if st := r.state(); r.flow() == flow && (st == workRouted || st == workQueued) {
+				out = append(out, item{action: action{does: does}, mark: mark{name: r.Ticket}, title: r.Title})
+			}
+		}
+		return out
+	}
 }
 
 // pollNow runs a triggered flow once in the background, like mola poll.
