@@ -27,7 +27,7 @@ func Resolve(ctx context.Context, dir string) (Source, error) {
 	if s.Repo, s.Prefix, err = locate(ctx, dir); err != nil {
 		return Source{}, err
 	}
-	s.Commit, err = command(ctx, dir, Git, "rev-parse", "--verify", "HEAD^{commit}")
+	s.Commit, err = git(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}")
 	return s, err
 }
 
@@ -67,11 +67,11 @@ func (s Source) CheckEvaluator(ctx context.Context, root string) error {
 		return nil
 	}
 	args := []string{"--literal-pathspecs", "ls-files", "--error-unmatch", "--"}
-	if _, err := command(ctx, root, Git, append(args, s.EvaluationFiles...)...); err != nil {
+	if _, err := git(ctx, root, append(args, s.EvaluationFiles...)...); err != nil {
 		return fmt.Errorf("missing evaluation_files: %w", err)
 	}
 	args = []string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", s.Commit, "--"}
-	diff, err := command(ctx, root, Git, append(args, s.EvaluationFiles...)...)
+	diff, err := gitBelow(ctx, root, append(args, s.EvaluationFiles...)...)
 	if err != nil {
 		return err
 	}

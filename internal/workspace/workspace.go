@@ -27,6 +27,17 @@ type Batch struct {
 
 type Checkout struct {
 	Backend, Repo, Root, Dir, Branch, Base string
+
+	filters filters // what its config had before an agent worked in it, if known
+}
+
+// trusting is the package's trusting for w. A process that didn't create w goes
+// by the config as it is now.
+func (w *Checkout) trusting(ctx context.Context) context.Context {
+	if w.filters == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, trustedKey{}, w.filters)
 }
 
 func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*Checkout, error) {
@@ -48,7 +59,7 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 		if b.bases == nil {
 			b.bases = make(map[string]string)
 		}
-		base, err = command(ctx, repo, Git, "rev-parse", "--verify", "HEAD^{commit}")
+		base, err = git(ctx, repo, "rev-parse", "--verify", "HEAD^{commit}")
 		if err != nil {
 			return nil, err
 		}
@@ -79,23 +90,24 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if head != w.Base {
 		return nil, fmt.Errorf("workspace %s: expected base %s, got %s", w.Root, w.Base, head)
 	}
-	return w, nil
+	w.filters, _, err = readFilters(ctx, w.Root)
+	return w, err
 }
 
 // locate returns the Git top-level directory containing dir and dir's
 // path relative to it ("" or ending in a slash).
 func locate(ctx context.Context, dir string) (repo, prefix string, err error) {
-	if repo, err = command(ctx, dir, Git, "rev-parse", "--show-toplevel"); err != nil {
+	if repo, err = git(ctx, dir, "rev-parse", "--show-toplevel"); err != nil {
 		return "", "", err
 	}
-	prefix, err = command(ctx, dir, Git, "rev-parse", "--show-prefix")
+	prefix, err = git(ctx, dir, "rev-parse", "--show-prefix")
 	return repo, prefix, err
 }
 
 // CommonDir returns the Git directory shared by every worktree of the
 // repository containing dir.
 func CommonDir(ctx context.Context, dir string) (string, error) {
-	common, err := command(ctx, dir, Git, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return "", err
 	}
@@ -104,12 +116,12 @@ func CommonDir(ctx context.Context, dir string) (string, error) {
 
 // Contains reports whether commit's history includes ancestor.
 func Contains(ctx context.Context, repo, commit, ancestor string) (bool, error) {
-	missing, err := command(ctx, repo, Git, "rev-list", "--max-count=1", ancestor, "^"+commit)
+	missing, err := git(ctx, repo, "rev-list", "--max-count=1", ancestor, "^"+commit)
 	return missing == "", err
 }
 
 func (w *Checkout) head(ctx context.Context) (string, error) {
-	top, err := command(ctx, w.Root, Git, "rev-parse", "--show-toplevel")
+	top, err := git(ctx, w.Root, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", err
 	}
@@ -117,11 +129,11 @@ func (w *Checkout) head(ctx context.Context) (string, error) {
 	if err != nil || root != top {
 		return "", fmt.Errorf("unexpected workspace root %q (wanted %q)", top, w.Root)
 	}
-	ref, err := command(ctx, w.Root, Git, "symbolic-ref", "HEAD")
+	ref, err := git(ctx, w.Root, "symbolic-ref", "HEAD")
 	if err != nil || ref != "refs/heads/"+w.Branch {
 		return "", fmt.Errorf("workspace %s no longer on branch %s", w.Root, w.Branch)
 	}
-	return command(ctx, w.Root, Git, "rev-parse", "HEAD")
+	return git(ctx, w.Root, "rev-parse", "HEAD")
 }
 
 // ProjectSummary writes a small, non-authoritative label for wt list. Use
@@ -140,7 +152,7 @@ func (w *Checkout) Inspect(ctx context.Context) (head string, dirty bool, err er
 	if err != nil {
 		return "", false, err
 	}
-	status, err := command(ctx, w.Root, Git, "status", "--porcelain", "--untracked-files=normal", "--ignored", "--ignore-submodules=none")
+	status, err := gitBelow(w.trusting(ctx), w.Root, "status", "--porcelain", "--untracked-files=normal", "--ignored", "--ignore-submodules=none")
 	return head, status != "", err
 }
 
@@ -176,7 +188,7 @@ func (w *Checkout) hasSubmodule(ctx context.Context) (bool, error) {
 	if found, err := w.gitPathExists(ctx, "modules"); err != nil || found {
 		return found, err
 	}
-	files, err := command(ctx, w.Root, Git, "ls-files", "--stage", "-z")
+	files, err := git(ctx, w.Root, "ls-files", "--stage", "-z")
 	if err != nil {
 		return false, err
 	}
@@ -193,7 +205,7 @@ func (w *Checkout) hasSubmodule(ctx context.Context) (bool, error) {
 }
 
 func (w *Checkout) gitPathExists(ctx context.Context, name string) (bool, error) {
-	path, err := command(ctx, w.Root, Git, "rev-parse", "--path-format=absolute", "--git-path", name)
+	path, err := git(ctx, w.Root, "rev-parse", "--path-format=absolute", "--git-path", name)
 	if err != nil {
 		return false, err
 	}
@@ -218,6 +230,8 @@ func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
 	return err
 }
 
+// command runs a program that the owner's setup may change. To only look at a
+// repository, use git.
 func command(ctx context.Context, dir, name string, args ...string) (string, error) {
 	r, err := proc.Run(ctx, proc.Cmd{Name: name, Args: args, Dir: dir, Timeout: 2 * time.Minute})
 	if err != nil {

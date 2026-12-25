@@ -578,18 +578,16 @@ func tryGit(ctx context.Context, dir string, args ...string) (out, message strin
 	return runGit(ctx, dir, "", args...)
 }
 
-// runGit is tryGit with something to read on stdin. The agent may have changed
-// the repository, so Git is told not to start a file monitor from its config,
-// not to show one commit in place of another, and to leave the index alone.
-// It also needs none of the credentials that Mola was started with. A command
-// that reads files on disk can run filters: see filtered.
+// runGit is tryGit with something to read on stdin. A command that reads files
+// on disk can run filters: see filtered.
 func runGit(ctx context.Context, dir, stdin string, args ...string) (out, message string, err error) {
 	return runGitWith(ctx, dir, stdin, nil, args...)
 }
 
 func runGitWith(ctx context.Context, dir, stdin string, env []string, args ...string) (out, message string, err error) {
-	args = append([]string{"--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false"}, args...)
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Args: args, Dir: dir, Env: append(env, "LC_ALL=C"), Unset: secret.Names(os.Environ()), Stdin: strings.NewReader(stdin), Timeout: 2 * time.Minute})
+	c := reading(dir, env, args...)
+	c.Stdin = strings.NewReader(stdin)
+	r, err := proc.Run(ctx, c)
 	if err != nil {
 		return "", "", fmt.Errorf("git in %s: %w", dir, err)
 	}
@@ -602,6 +600,19 @@ func runGitWith(ctx context.Context, dir, stdin string, env []string, args ...st
 	return r.Stdout, "", nil
 }
 
+// reading is a Git command that only looks at a repository. An agent may have
+// changed the repository, and Git would run what its config and hooks name, so
+// it starts no file monitor, and leaves the index alone, which has a hook. It
+// fetches nothing that a partial clone lacks: whatever is checked out is there.
+// Git before 2.45 knows only the second way to say so. It also doesn't show one
+// commit in place of another, and gets none of the credentials that Mola was
+// started with.
+func reading(dir string, env []string, args ...string) proc.Cmd {
+	args = append([]string{"--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false"}, args...)
+	env = append(env, "LC_ALL=C", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	return proc.Cmd{Name: Git, Args: args, Dir: dir, Env: env, Unset: secret.Names(os.Environ()), Timeout: 2 * time.Minute}
+}
+
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	out, message, err := tryGit(ctx, dir, args...)
 	return finished(dir, args, out, message, err)
@@ -610,7 +621,8 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // finished makes an error of Git's message.
 func finished(dir string, args []string, out, message string, err error) (string, error) {
 	if err == nil && message != "" {
-		err = fmt.Errorf("git %s in %s: %s", args[0], dir, message)
+		i := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
+		err = fmt.Errorf("git %s in %s: %s", args[max(i, 0)], dir, message)
 	}
 	return strings.TrimRight(out, "\n"), err
 }

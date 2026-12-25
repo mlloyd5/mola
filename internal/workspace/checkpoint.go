@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/mlloyd5/mola/internal/proc"
 	"github.com/mlloyd5/mola/internal/secret"
@@ -33,9 +32,11 @@ func (b *checkpointBuffer) Write(p []byte) (int, error) {
 	return b.data.Write(p)
 }
 
-func (w *Checkout) checkpointGit(ctx context.Context, args ...string) (string, error) {
+func (w *Checkout) checkpointGit(ctx context.Context, env []string, args ...string) (string, error) {
 	var buf checkpointBuffer
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: w.Root, Timeout: 2 * time.Minute, Args: args, Stdout: &buf})
+	c := reading(w.Root, env, args...)
+	c.Stdout = &buf
+	r, err := proc.Run(ctx, c)
 	// Git may exit with SIGPIPE instead of reporting the writer error.
 	if buf.overflow {
 		return "", errCheckpointSize
@@ -68,7 +69,11 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	if _, err := w.head(ctx); err != nil {
 		return "", err
 	}
-	unmerged, err := w.checkpointGit(ctx, "ls-files", "--unmerged", "-z")
+	env, err := overridesBelow(w.trusting(ctx), w.Root)
+	if err != nil {
+		return "", err
+	}
+	unmerged, err := w.checkpointGit(ctx, env, "ls-files", "--unmerged", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -76,7 +81,7 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 		return "", fmt.Errorf("resolve conflicts before checkpointing")
 	}
 	// Fail closed instead of advertising a patch with missing source files.
-	unknown, err := w.checkpointGit(ctx, "ls-files", "--others", "--exclude-standard", "-z")
+	unknown, err := w.checkpointGit(ctx, env, "ls-files", "--others", "--exclude-standard", "-z")
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +90,7 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	}
 	// Refuse common credential paths, including deleted files (a deletion
 	// patch also contains the old contents).
-	names, err := w.checkpointGit(ctx, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", w.Base, "--")
+	names, err := w.checkpointGit(ctx, env, "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", w.Base, "--")
 	if err != nil {
 		return "", err
 	}
@@ -94,7 +99,7 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 			return "", fmt.Errorf("refusing checkpoint of sensitive path %q", name)
 		}
 	}
-	patch, err := w.checkpointGit(ctx, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", w.Base, "--")
+	patch, err := w.checkpointGit(ctx, env, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", w.Base, "--")
 	if err != nil {
 		return "", err
 	}

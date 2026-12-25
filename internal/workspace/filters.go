@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,35 +64,112 @@ func readFilters(ctx context.Context, dir string) (own, everywhere filters, err 
 	return own, everywhere, nil
 }
 
-// filtered is runGit for a command that reads files on disk as they would be
-// committed. A filter that isn't trusted is turned off, or put back as it was.
-func filtered(ctx context.Context, dir, stdin string, args ...string) (out, message string, err error) {
-	own, everywhere, err := readFilters(ctx, dir)
-	if err != nil {
-		return "", "", err
-	}
+// overrides is the environment that turns off the filters in the config of the
+// repositories at dirs that aren't trusted, or puts them back as they were.
+func overrides(ctx context.Context, dirs ...string) ([]string, error) {
 	trusted, _ := ctx.Value(trustedKey{}).(filters)
+	changed := filters{}
+	for _, dir := range dirs {
+		own, everywhere, err := readFilters(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		for key, value := range own {
+			want, ok := trusted[key]
+			if !ok {
+				want, ok = everywhere[key]
+			}
+			if !ok && strings.HasSuffix(key, ".required") {
+				want = "false"
+			}
+			if value != want {
+				changed[key] = want
+			}
+		}
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
 	// Not with -c, which can't name a filter with = in it. The owner's own
 	// settings of this kind come first.
 	n, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
 	var env []string
-	for _, key := range slices.Sorted(maps.Keys(own)) {
-		want, ok := trusted[key]
-		if !ok {
-			want, ok = everywhere[key]
-		}
-		if !ok && strings.HasSuffix(key, ".required") {
-			want = "false"
-		}
-		if own[key] != want {
-			env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, want))
-			n++
+	for _, key := range slices.Sorted(maps.Keys(changed)) {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, changed[key]))
+		n++
+	}
+	return append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n)), nil
+}
+
+// overridesBelow is overrides for a command that also looks into the submodules
+// of the checkout at root. Git hands the environment on to those.
+func overridesBelow(ctx context.Context, root string) ([]string, error) {
+	c, err := checkoutAt(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, fmt.Errorf("%s is not the top of a Git checkout", root)
+	}
+	if ctx.Value(trustedKey{}) == nil {
+		if ctx, err = trusting(ctx, c); err != nil {
+			return nil, err
 		}
 	}
-	if len(env) > 0 {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", n))
+	dirs := []string{c.root}
+	for i := 0; i < len(dirs); i++ {
+		subs, err := submodules(ctx, dirs[i])
+		if err != nil {
+			return nil, err
+		}
+		for _, sub := range subs {
+			dirs = append(dirs, sub.root)
+		}
+	}
+	return overrides(ctx, dirs...)
+}
+
+// submodules returns the repositories at the places where the index of the
+// checkout at root has one.
+func submodules(ctx context.Context, root string) ([]*checkout, error) {
+	entries, err := lsFiles(ctx, root, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	var subs []*checkout
+	for _, e := range entries {
+		if e.mode != submoduleMode {
+			continue
+		}
+		sub, err := checkoutAt(ctx, filepath.Join(root, e.name))
+		if err != nil {
+			return nil, err
+		}
+		if sub != nil {
+			subs = append(subs, sub)
+		}
+	}
+	return subs, nil
+}
+
+// filtered is runGit for a command that reads files on disk as they would be
+// committed, and doesn't look into submodules.
+func filtered(ctx context.Context, dir, stdin string, args ...string) (out, message string, err error) {
+	env, err := overrides(ctx, dir)
+	if err != nil {
+		return "", "", err
 	}
 	return runGitWith(ctx, dir, stdin, env, args...)
+}
+
+// gitBelow is gitFiltered for a command that looks into submodules.
+func gitBelow(ctx context.Context, root string, args ...string) (string, error) {
+	env, err := overridesBelow(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	out, message, err := runGitWith(ctx, root, "", env, args...)
+	return finished(root, args, out, message, err)
 }
 
 // gitFiltered is git for such a command.

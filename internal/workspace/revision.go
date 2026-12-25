@@ -38,21 +38,11 @@ func (c *checkout) dirty(ctx context.Context, leaveOut []string) (bool, error) {
 	if err != nil || status != "" {
 		return status != "", err
 	}
-	entries, err := lsFiles(ctx, c.root, nil, nil)
+	subs, err := submodules(ctx, c.root)
 	if err != nil {
 		return false, err
 	}
-	for _, e := range entries {
-		if e.mode != submoduleMode {
-			continue
-		}
-		sub, err := checkoutAt(ctx, filepath.Join(c.root, e.name))
-		if err != nil {
-			return false, err
-		}
-		if sub == nil {
-			continue
-		}
+	for _, sub := range subs {
 		if yes, err := sub.dirty(ctx, nil); err != nil || yes {
 			return yes, err
 		}
