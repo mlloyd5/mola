@@ -30,6 +30,7 @@ agents:
   owner: {harness: claude-code, access: full, args: [--permission-mode, bypassPermissions, --token=hunter2secret], env: {API_TOKEN: hunter2secret}}
   opened: {harness: claude-code, access: edit, commands: [go test *], args: ['--settings={}', --mcp-config, x.json, --settings, y.json]}
   plain: {harness: codex}
+  coder: {harness: codex, model: gpt-x, access: edit, args: [-c, mcp_servers.x.url=y]}
   both: {pool: [reviewer, plain]}
 `)
 	var out strings.Builder
@@ -47,6 +48,9 @@ agents:
 		"not enforced  Mola passes no permission flags",
 		"not enforced  --settings, --mcp-config in args can allow more than access and commands do, or run hooks\n",
 		"plain\n  runs          codex, the CLI's default model\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n  sends to      openai\n",
+		"CLI gets      --ephemeral --sandbox workspace-write -c 'approval_policy=\"never\"' -c 'web_search=\"disabled\"'\n",
+		"not enforced  -c mcp_servers.x.url in args can allow more than access does, or run hooks\n",
+		"not enforced  the sandbox keeps .git read-only, so this agent can't commit\n",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())

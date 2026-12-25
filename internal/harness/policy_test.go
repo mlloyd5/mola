@@ -69,7 +69,7 @@ func TestClaudeConflicts(t *testing.T) {
 }
 
 func TestOnlySomeHarnessesTakeLimits(t *testing.T) {
-	for _, h := range []Harness{Codex{}, Pi{}, OpenCode{}, Command{}} {
+	for _, h := range []Harness{Pi{}, OpenCode{}, Command{}} {
 		if Supports(h, "access", "read") == nil {
 			t.Errorf("%T claims to enforce access", h)
 		}
@@ -78,7 +78,9 @@ func TestOnlySomeHarnessesTakeLimits(t *testing.T) {
 		h            Harness
 		field, value string
 		ok           bool
-	}{{ClaudeCode{}, "access", "read", true}, {ClaudeCode{}, "effort", "max", true}, {ClaudeCode{}, "effort", "hgih", false}, {Echo{}, "effort", "x", true}} {
+	}{{ClaudeCode{}, "access", "read", true}, {ClaudeCode{}, "effort", "max", true}, {ClaudeCode{}, "effort", "hgih", false}, {Echo{}, "effort", "x", true},
+		{Codex{}, "access", "read", true}, {Codex{}, "access", "edit", true}, {Codex{}, "access", "none", false}, {Codex{}, "commands", "ls", false},
+		{Codex{}, "limits.turns", "3", false}, {Codex{}, "limits.usd", "3", false}, {Codex{}, "isolate", "true", true}, {Codex{}, "effort", "ultra", true}, {Codex{}, "effort", "hgih", false}} {
 		if err := Supports(c.h, c.field, c.value); (err == nil) != c.ok {
 			t.Errorf("%T %s %s: %v", c.h, c.field, c.value, err)
 		}

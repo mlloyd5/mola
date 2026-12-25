@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"text/template"
@@ -33,8 +32,10 @@ type Request struct {
 	Timeout   time.Duration
 	Policy    Policy
 	// Schema asks for an answer that matches this JSON schema. The answer is in
-	// Result.Structured. So far only Claude Code takes one.
+	// Result.Structured. Claude Code and Codex take one.
 	Schema json.RawMessage
+	// Price, if set, is for a CLI that reports tokens but no cost: so far Codex.
+	Price *Price
 	// Redact, if set, cleans CLI output quoted in errors. It runs before the
 	// text is shortened, so a cut can't leave part of a secret behind.
 	Redact func(string) string
@@ -47,6 +48,7 @@ type Result struct {
 	InputTokens, OutputTokens, CacheReadTokens int64
 	Text                                       string
 	CostUSD                                    float64
+	CostEstimated                              bool // from Request.Price, not the CLI's own report
 	SessionID                                  string
 	// Outcome may be empty. The engine then goes by the returned error, and it
 	// overrides this when Mola itself stopped the call.
@@ -107,42 +109,6 @@ func (req Request) quote(text string) string {
 		text = strings.ToValidUTF8(text[len(text)-2000:], "")
 	}
 	return text
-}
-
-// Codex runs `codex exec` and reads the final message from a temp file.
-type Codex struct{}
-
-func (Codex) Run(ctx context.Context, req Request) (Result, error) {
-	f, err := os.CreateTemp("", "mola-codex-*.txt")
-	if err != nil {
-		return Result{}, err
-	}
-	f.Close()
-	defer os.Remove(f.Name())
-	args := []string{"exec", "--output-last-message", f.Name()}
-	if req.Model != "" {
-		args = append(args, "--model", req.Model)
-	}
-	args = append(args, addDirs(req.WriteDirs)...)
-	args = append(args, req.Args...)
-	// Codex controls analytics separately from custom OTLP exporters.
-	args = append(args, "-c", "analytics.enabled=false", "-c", "feedback.enabled=false",
-		"-c", "otel.exporter=\"none\"", "-c", "otel.trace_exporter=\"none\"",
-		"-c", "otel.metrics_exporter=\"none\"", "-c", "check_for_update_on_startup=false",
-		"-") // prompt from stdin
-	r, err := proc.Run(ctx, proc.Cmd{Name: "codex", Args: args, Dir: req.Workdir, Env: req.Env,
-		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
-	if err != nil {
-		return Result{}, fmt.Errorf("codex: %w", err)
-	}
-	if r.ExitCode != 0 {
-		return Result{}, req.errWithOutput("codex", r)
-	}
-	b, err := os.ReadFile(f.Name())
-	if err != nil {
-		return Result{}, err
-	}
-	return Result{Text: string(b)}, nil
 }
 
 func addDirs(dirs []string) []string {

@@ -15,36 +15,34 @@ import (
 type Pi struct{}
 type OpenCode struct{}
 
-func (Pi) Run(ctx context.Context, req Request) (Result, error) {
-	return runJSON(ctx, req, "pi", []string{"--mode", "json", "--no-session"}, readPi)
+func (Pi) Argv(req Request) []string {
+	return withModel(req, "pi", "--mode", "json", "--no-session")
 }
 
-func (OpenCode) Run(ctx context.Context, req Request) (Result, error) {
+func (OpenCode) Argv(req Request) []string {
 	// A private server keeps the workdir, environment and lifetime local to the step.
-	return runJSON(ctx, req, "opencode", []string{"run", "--standalone", "--format", "json"}, readOpenCode)
+	return withModel(req, "opencode", "run", "--standalone", "--format", "json")
 }
 
-func runJSON(ctx context.Context, req Request, name string, args []string, parse func(*json.Decoder, *Result) error) (Result, error) {
+func withModel(req Request, argv ...string) []string {
 	if req.Model != "" {
-		args = append(args, "--model", req.Model)
+		argv = append(argv, "--model", req.Model)
 	}
-	args = append(args, req.Args...)
+	return append(argv, req.Args...)
+}
 
-	// Stream rather than buffering the whole transcript (including tool results).
-	reader, writer := io.Pipe()
+func (h Pi) Run(ctx context.Context, req Request) (Result, error) {
+	return runJSON(ctx, req, h.Argv(req), readPi)
+}
+
+func (h OpenCode) Run(ctx context.Context, req Request) (Result, error) {
+	return runJSON(ctx, req, h.Argv(req), readOpenCode)
+}
+
+func runJSON(ctx context.Context, req Request, argv []string, parse func(*json.Decoder, *Result) error) (Result, error) {
 	var result Result
-	done := make(chan error, 1)
-	go func() {
-		err := parse(json.NewDecoder(reader), &result)
-		// A bad record must not leave the child's stdout blocked.
-		io.Copy(io.Discard, reader)
-		reader.Close()
-		done <- err
-	}()
-	r, err := proc.Run(ctx, proc.Cmd{Name: name, Args: args, Dir: req.Workdir, Env: req.Env,
-		Stdin: strings.NewReader(req.Prompt), Stdout: writer, Timeout: req.Timeout})
-	writer.Close()
-	parseErr := <-done
+	name := argv[0]
+	r, parseErr, err := streamJSON(ctx, req, name, argv[1:], func(dec *json.Decoder) error { return parse(dec, &result) })
 	if err != nil {
 		return result, fmt.Errorf("%s: %w", name, err)
 	}
@@ -58,6 +56,24 @@ func runJSON(ctx context.Context, req Request, name string, args []string, parse
 		return result, req.errWithOutput(name, r)
 	}
 	return result, nil
+}
+
+// streamJSON runs a CLI and parses its stdout as it arrives, rather than
+// buffering the whole transcript (including tool results).
+func streamJSON(ctx context.Context, req Request, name string, args []string, parse func(*json.Decoder) error) (r proc.Result, parseErr, err error) {
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := parse(json.NewDecoder(reader))
+		// A bad record must not leave the child's stdout blocked.
+		io.Copy(io.Discard, reader)
+		reader.Close()
+		done <- err
+	}()
+	r, err = proc.Run(ctx, proc.Cmd{Name: name, Args: args, Dir: req.Workdir, Env: req.Env, Unset: req.Unset,
+		Stdin: strings.NewReader(req.Prompt), Stdout: writer, Timeout: req.Timeout})
+	writer.Close()
+	return r, <-done, err
 }
 
 func readPi(dec *json.Decoder, result *Result) error {

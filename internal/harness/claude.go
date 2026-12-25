@@ -14,8 +14,9 @@ import (
 // ClaudeCode runs `claude -p --output-format json` with the prompt on stdin.
 type ClaudeCode struct{}
 
-func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
-	args := []string{"-p", "--output-format", "json"}
+// Argv is the command that Run starts.
+func (ClaudeCode) Argv(req Request) []string {
+	args := []string{"claude", "-p", "--output-format", "json"}
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
@@ -24,12 +25,16 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 		args = append(args, "--json-schema", string(req.Schema))
 	}
 	args = append(args, addDirs(req.Dirs)...)
-	args = append(args, req.Args...)
+	return append(args, req.Args...)
+}
+
+func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
+	argv := ClaudeCode{}.Argv(req)
 	unset := req.Unset
 	if req.Policy.Effort != "" {
 		unset = append(unset[:len(unset):len(unset)], claudeEffortEnv)
 	}
-	r, err := proc.Run(ctx, proc.Cmd{Name: "claude", Args: args, Dir: req.Workdir, Env: req.Env, Unset: unset,
+	r, err := proc.Run(ctx, proc.Cmd{Name: argv[0], Args: argv[1:], Dir: req.Workdir, Env: req.Env, Unset: unset,
 		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
 	out, parseErr := readClaude(r.Stdout)
 	res := out.result(req)
@@ -167,7 +172,7 @@ func (c claudeResult) result(req Request) Result {
 		}
 	}
 	for _, d := range c.Denials.v {
-		res.Denials = append(res.Denials, denial(req, d.Tool, d.Input))
+		res.Denials = append(res.Denials, denial(req, d.Tool, denialSubject(d.Input)))
 	}
 	return res
 }
@@ -244,19 +249,24 @@ func claudeError(r Result) error {
 	return fmt.Errorf("%s: %s", what, r.Detail)
 }
 
-// denial names a refused tool call by the one input that identifies it. The
-// rest can be long, such as the text of a file.
-func denial(req Request, tool string, input json.RawMessage) string {
+// denialSubject picks the one input that identifies a tool call. The rest can
+// be long, such as the text of a file.
+func denialSubject(input json.RawMessage) string {
 	var in map[string]any
 	json.Unmarshal(input, &in)
 	for _, key := range []string{"command", "file_path", "path", "url", "query", "pattern"} {
 		if v, ok := in[key].(string); ok {
-			v = strings.Join(strings.Fields(req.redact(v)), " ")
-			if len(v) > 200 {
-				v = strings.ToValidUTF8(v[:200], "") + "…"
-			}
-			return tool + ": " + v
+			return v
 		}
 	}
-	return tool
+	return ""
+}
+
+// denial describes a refused tool call in one line.
+func denial(req Request, tool, subject string) string {
+	subject = strings.Join(strings.Fields(req.redact(subject)), " ")
+	if len(subject) > 200 {
+		subject = strings.ToValidUTF8(subject[:200], "") + "…"
+	}
+	return strings.TrimSuffix(tool+": "+subject, ": ")
 }

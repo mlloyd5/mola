@@ -64,7 +64,7 @@ func TestJSONFailures(t *testing.T) {
 }
 
 func TestJSONNonzeroExitKeepsReportedCost(t *testing.T) {
-	r, err := runJSON(context.Background(), Request{}, "sh", []string{"-c", `
+	r, err := runJSON(context.Background(), Request{}, []string{"sh", "-c", `
 echo '{"type":"text","part":{"text":"answer"}}'
 echo '{"type":"step_finish","part":{"reason":"stop","cost":0.25}}'
 echo "failed" >&2
