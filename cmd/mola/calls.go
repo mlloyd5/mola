@@ -99,14 +99,17 @@ func callLine(c store.Invocation) string {
 	return strings.Join(parts, " · ") + "  [" + c.Duration(time.Now()).Round(time.Millisecond).String() + "]"
 }
 
-// work is what one step did: its agent calls and the hooks around them.
+// work is what one step did: its agent calls and the hooks around them, and
+// what reviewers found.
 type work struct {
-	step  string
-	calls []store.Invocation
-	hooks []store.HookResult
+	step     string
+	calls    []store.Invocation
+	hooks    []store.HookResult
+	reports  []store.Report
+	findings []store.Finding
 }
 
-// readWork returns a run's calls and hooks by step sequence number.
+// readWork returns a run's work by step sequence number.
 func readWork(ctx context.Context, st *store.Store, run string) (map[int]work, error) {
 	calls, err := st.Invocations(ctx, run)
 	if err != nil {
@@ -127,7 +130,7 @@ func readWork(ctx context.Context, st *store.Store, run string) (map[int]work, e
 		w.step, w.hooks = h.Step, append(w.hooks, h)
 		out[h.Seq] = w
 	}
-	return out, nil
+	return out, readReviews(ctx, st, run, out)
 }
 
 // show prints each call between its hooks, then the hooks that stopped a call.
@@ -156,6 +159,7 @@ func (w work) show(stepError string, out io.Writer) {
 	for _, h := range left {
 		line("hook: "+hookLine(h), h.Reason)
 	}
+	w.showReviews(line)
 }
 
 func count(n int, what string) string {
