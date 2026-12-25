@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/mlloyd5/mola/internal/harness"
+	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 // Policy is what an agent may do. Every field is optional, and one that isn't
@@ -172,8 +173,12 @@ func (p *Project) checkHarness(a Agent) error {
 func (p *Project) ControlFiles() []string {
 	out := []string{"mola.yaml", "flows"}
 	add := func(file string) {
-		if file != "" && !slices.Contains(out, file) {
-			out = append(out, file)
+		if file == "" {
+			return
+		}
+		// As the engine reads it: "/x" is in the project directory too.
+		if rel, err := filepath.Rel(p.Dir, filepath.Join(p.Dir, file)); err == nil && !slices.Contains(out, rel) {
+			out = append(out, rel)
 		}
 	}
 	for _, fl := range p.Flows {
@@ -213,7 +218,17 @@ func (p *Project) branchWorkdir(b Branch) string {
 	if wd == "" {
 		wd = p.Agents[b.Agent].Workdir // of the pool, not of the member it picks
 	}
-	return filepath.Clean(wd)
+	return filepath.Clean(strings.TrimSpace(wd))
+}
+
+// blames reports whether a change in dir could count against an agent that
+// works in watched. Everything in its checkout does if whole is set, as for a
+// read-only agent.
+func blames(watched, dir string, whole bool) bool {
+	if whole {
+		watched = workspace.Top(watched)
+	}
+	return workspace.Within(watched, dir) || workspace.Within(dir, watched)
 }
 
 // checkSharedWorkdir refuses branches that share a directory if one is checked
@@ -237,10 +252,17 @@ func (p *Project) checkSharedWorkdir(st *Step) error {
 			runs = append(runs, run{i, m, wd})
 		}
 	}
+	shared := func(a, b run) bool {
+		dirA, dirB := p.literalDir(a.workdir), p.literalDir(b.workdir)
+		if dirA == "" || dirB == "" { // known only when it runs
+			return a.workdir == b.workdir
+		}
+		return blames(dirA, dirB, p.Agents[a.agent].ReadOnly())
+	}
 	for _, a := range runs {
 		for _, b := range runs {
-			if a.branch != b.branch && a.workdir == b.workdir && p.Agents[a.agent].Checked() && p.writes(b.agent) {
-				return fmt.Errorf("step %s: parallel branches %d (%s) and %d (%s) share a workdir, so Mola couldn't tell which of them changed it; set worktree: true",
+			if a.branch != b.branch && p.Agents[a.agent].Checked() && p.writes(b.agent) && shared(a, b) {
+				return fmt.Errorf("step %s: parallel branches %d (%s) and %d (%s) work in the same place, so Mola couldn't tell which of them changed it; set worktree: true",
 					st.ID, a.branch, a.agent, b.branch, b.agent)
 			}
 		}
@@ -312,10 +334,10 @@ func (p *Project) SharedWorkdirWarnings() []string {
 	for _, a := range uses {
 		watched := p.watched(a)
 		for _, b := range uses {
-			if a.Flow == b.Flow || b.Worktree || b.Dir != watched || !p.writes(b.Agent) {
+			if watched == "" || a.Flow == b.Flow || b.Worktree || !p.writes(b.Agent) || !blames(watched, b.Dir, true) {
 				continue
 			}
-			w := fmt.Sprintf("%s/%s (%s) may run while %s/%s (%s) changes the same directory, which would count as a change by %s; run %s in worktrees",
+			w := fmt.Sprintf("%s/%s (%s) may run while %s/%s (%s) changes the same checkout, which would count as a change by %s; run %s in worktrees",
 				a.Flow, a.Step, a.Agent, b.Flow, b.Step, b.Agent, a.Agent, b.Agent)
 			if !slices.Contains(out, w) {
 				out = append(out, w)
@@ -325,7 +347,7 @@ func (p *Project) SharedWorkdirWarnings() []string {
 	return out
 }
 
-// watched is the directory that must not change while u runs, or empty.
+// watched is a directory whose checkout must not change while u runs, or empty.
 func (p *Project) watched(u Use) string {
 	switch a := p.Agents[u.Agent]; {
 	case a.ReadOnly() && !u.Worktree:

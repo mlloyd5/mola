@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func project(t *testing.T, yaml string, flows map[string]string) (*Project, error) {
+func project(t *testing.T, yaml string, flows map[string]string, prepare ...func(*testing.T, string)) (*Project, error) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "flows"), 0o755); err != nil {
@@ -21,6 +21,9 @@ func project(t *testing.T, yaml string, flows map[string]string) (*Project, erro
 		if err := os.WriteFile(filepath.Join(dir, "flows", name+".yaml"), []byte(text), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, f := range prepare {
+		f(t, dir)
 	}
 	return Load(dir)
 }
@@ -119,13 +122,36 @@ func TestBranchesThatCannotBeToldApart(t *testing.T) {
 		{"branches: [{agent: reader}, {agent: reader}]", false},
 		{"branches: [{agent: reader}, {agent: dry}]", false},
 		{"branches: [{agent: reader}, {agent: elsewhere}]", false},
+		// A reader is checked against its whole checkout, others against
+		// their own workdir.
+		{"branches: [{agent: reader}, {agent: plain, workdir: web}]", true},
+		{"branches: [{agent: reader, workdir: api}, {agent: plain, workdir: web}]", true},
+		{"branches: [{agent: reader, workdir: api}, {agent: plain, workdir: own/web}]", true},
+		{"branches: [{agent: reader, workdir: own/api}, {agent: plain, workdir: api}]", false},
+		{"branches: [{agent: editor, workdir: api}, {agent: plain, workdir: web}]", false},
+		{"branches: [{agent: editor, workdir: api}, {agent: plain}]", true},
+		{"branches: [{agent: editor, workdir: api}, {agent: plain, workdir: api/v1}]", true},
+		{"branches: [{agent: reader}, {agent: plain, workdir: link}]", true},
+		{"branches: [{agent: reader, workdir: '{{ .Event.d }}'}, {agent: plain, workdir: ' {{ .Event.d }}'}]", true},
 		{"workdir: 'w{{ .Branch.Index }}', branches: [{agent: reader}, {agent: plain}]", false},
 		{"worktree: true, branches: [{agent: reader}, {agent: plain}]", false},
 	} {
-		_, err := project(t, limited, map[string]string{"f": "steps:\n  s: {parallel: {prompt: hi, " + c.branches + "}}\n"})
+		_, err := project(t, limited, map[string]string{"f": "steps:\n  s: {parallel: {prompt: hi, " + c.branches + "}}\n"}, checkouts)
 		if (err != nil) != c.refused || (err != nil && !strings.Contains(err.Error(), "set worktree: true")) {
 			t.Errorf("%s: %v", c.branches, err)
 		}
+	}
+}
+
+// checkouts makes dir a checkout, with another one in own and a link to web.
+func checkouts(t *testing.T, dir string) {
+	for _, d := range []string{".git", "own/.git", "web"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("web", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -147,8 +173,12 @@ func TestSharedWorkdirWarnings(t *testing.T) {
 		{"editor in a worktree", tree("editor"), one("plain"), 1},
 		{"manual", one("reader"), "steps:\n  s: {agent: plain, prompt: hi}\n", 0},
 		{"other directory", one("reader"), one("elsewhere"), 0},
+		{"writer below", one("reader"), one("plain, workdir: web"), 1},
+		{"writer beside", one("reader, workdir: api"), one("plain, workdir: web"), 1},
+		{"writer in another checkout", one("reader, workdir: own"), one("plain, workdir: web"), 0},
+		{"editor in a worktree, writer below", tree("editor"), one("plain, workdir: web"), 1},
 	} {
-		p, err := project(t, limited, map[string]string{"a": c.a, "b": c.b})
+		p, err := project(t, limited, map[string]string{"a": c.a, "b": c.b}, checkouts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +189,7 @@ func TestSharedWorkdirWarnings(t *testing.T) {
 }
 
 func TestControlFiles(t *testing.T) {
-	p, err := project(t, limited, map[string]string{"f": "steps:\n  s: {agent: dry, prompt_file: mola.yaml}\n  p: {parallel: {agent: dry, prompt_file: flows/f.yaml, count: 1}}\n"})
+	p, err := project(t, limited, map[string]string{"f": "steps:\n  s: {agent: dry, prompt_file: /mola.yaml}\n  o: {agent: dry, prompt_file: ./flows/../flows/f.yaml}\n  p: {parallel: {agent: dry, prompt_file: flows/f.yaml, count: 1}}\n"})
 	if err != nil {
 		t.Fatal(err)
 	}
