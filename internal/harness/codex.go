@@ -199,10 +199,16 @@ func (c *codexEvents) result(req Request) Result {
 // outcome wants a completed turn as well as exit code 0, because an interrupted
 // turn has no event of its own. Some failures are only on stderr.
 func (c *codexEvents) outcome(exit int, stderr string, parseErr error) (Outcome, string) {
-	why := stderr
-	if why == "" {
-		why = c.lastError
+	// Codex also warns on stderr about things that didn't stop it.
+	kind := codexFailure(stderr)
+	if kind == Failed {
+		kind = codexFailure(c.lastError)
 	}
+	said := c.lastError
+	if said == "" {
+		said = c.warning
+	}
+	why := strings.TrimPrefix(strings.TrimSuffix(said+"; "+stderr, "; "), "; ")
 	switch {
 	case c.failure != "" && !c.running:
 		return codexFailure(c.failure), c.failure
@@ -218,10 +224,6 @@ func (c *codexEvents) outcome(exit int, stderr string, parseErr error) (Outcome,
 	}
 	if exit == 0 {
 		return OK, ""
-	}
-	kind := codexFailure(why)
-	if why == "" {
-		why = c.warning
 	}
 	return kind, because(fmt.Sprintf("exited %d", exit), why)
 }

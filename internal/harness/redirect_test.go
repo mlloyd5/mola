@@ -14,6 +14,8 @@ func TestRedirect(t *testing.T) {
 		{"claude-code", "--verbose", map[string]string{"X": "y"}, ""},
 		{"claude-code", "", map[string]string{"ANTHROPIC_BASE_URL": "https://example.invalid"}, "ANTHROPIC_BASE_URL in env"},
 		{"claude-code", "", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}, "CLAUDE_CODE_USE_BEDROCK in env"},
+		{"claude-code", "", map[string]string{"CLAUDE_CODE_USE_ANTHROPIC_AWS": "1"}, "CLAUDE_CODE_USE_ANTHROPIC_AWS in env"},
+		{"claude-code", "", map[string]string{"CLAUDE_CODE_USE_POWERSHELL_TOOL": "1"}, ""},
 		{"claude-code", "", map[string]string{"CLAUDE_CODE_USE_VERTEX": "0", "ANTHROPIC_BASE_URL": ""}, ""},
 		{"claude-code", `--settings {"env":{"ANTHROPIC_BASE_URL":"x"}}`, nil, "ANTHROPIC_BASE_URL in args"},
 		{"codex", "-c model_verbosity=low --search", map[string]string{"ANTHROPIC_BASE_URL": "x"}, ""},

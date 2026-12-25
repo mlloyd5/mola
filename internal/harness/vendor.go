@@ -28,8 +28,10 @@ func Vendor(name string) string { return vendors[name] }
 
 // Settings that make a CLI send code and prompts to another provider.
 var (
-	claudeRedirects = []string{"ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_"}
-	codexRedirects  = []string{"model_provider", "model_providers", "openai_base_url", "chatgpt_base_url", "oss_provider",
+	claudeRedirects = []string{"ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+		"CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_GATEWAY",
+		"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"}
+	codexRedirects = []string{"model_provider", "model_providers", "openai_base_url", "chatgpt_base_url", "oss_provider",
 		"--oss", "--local-provider", "--profile", "--remote"}
 )
 
@@ -41,7 +43,7 @@ func Redirect(name string, args []string, env map[string]string) string {
 	case "claude-code":
 		for _, key := range slices.Sorted(maps.Keys(env)) {
 			off := env[key] == "" || env[key] == "0" || env[key] == "false"
-			if !off && slices.ContainsFunc(claudeRedirects, func(r string) bool { return strings.HasPrefix(key, r) }) {
+			if !off && slices.Contains(claudeRedirects, key) {
 				return key + " in env"
 			}
 		}

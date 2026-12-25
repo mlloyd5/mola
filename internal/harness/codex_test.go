@@ -51,6 +51,7 @@ const (
 )
 
 func TestCodexOutcomes(t *testing.T) {
+	const untrusted = "echo 'warning: Untrusted project-local configuration is disabled.' >&2; exit 1"
 	failed := func(message string) string {
 		return codexStart + `{"type":"turn.failed","error":{"message":"` + message + `"}}` + "\n"
 	}
@@ -75,7 +76,10 @@ func TestCodexOutcomes(t *testing.T) {
 		{"turn without an end", "", codexStart, "", Incomplete, "ended before its turn did"},
 		{"cut off", "", codexStart + codexRetry, "exit 1", Incomplete, "(exit 1): Reconnecting"},
 		{"lost its server", "", codexStart + codexRetry, "echo 'Error: app-server disconnected: broken pipe' >&2; exit 1", Incomplete,
-			"it ended before its turn did (exit 1): Error: app-server disconnected: broken pipe"},
+			"Too Many Requests); Error: app-server disconnected: broken pipe"},
+		{"stderr about something else", "", `{"type":"error","message":"unexpected status 401 Unauthorized"}` + "\n", untrusted, Auth, "exited 1: unexpected status 401 Unauthorized; warning: Untrusted"},
+		{"cut off, stderr about something else", "", codexStart + codexRetry, untrusted, Incomplete, "(exit 1): Reconnecting"},
+		{"no next turn, stderr about something else", "done", codexStart + codexDone + codexTimeout, untrusted, Failed, "exited 1: Timed out waiting"},
 		{"killed", "", codexStart, "kill -9 $$", Incomplete, "it ended before its turn did (exit -1)"},
 		{"second turn cut off", "done", codexStart + codexDone + `{"type":"turn.started"}`, "", Incomplete, "ended before its turn did"},
 		{"no events", "done", "", "", Incomplete, "ended before its turn did"},

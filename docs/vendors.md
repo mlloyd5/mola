@@ -38,7 +38,7 @@ vendors: [anthropic, openai]
 
 The check goes by harness, so an agent that uses Codex with another provider still needs `openai`. It doesn't stop `env` or `args` from pointing a CLI elsewhere, and it isn't a network limit. If an agent's own `env` or `args` has one of these settings, `mola agents` shows `unknown vendor` and names the setting:
 
-- Claude Code: `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_USE_*`, such as `CLAUDE_CODE_USE_BEDROCK`
+- Claude Code: `ANTHROPIC_BASE_URL` and the `CLAUDE_CODE_USE_` variables that choose a provider, such as `CLAUDE_CODE_USE_BEDROCK`
 - Codex: `model_provider`, `model_providers`, `openai_base_url`, `chatgpt_base_url`, `oss_provider`, `--oss`, `--local-provider`, `--profile` and `--remote`
 
 Mola doesn't look for a provider in the CLI's settings files or in the environment you start Mola with, and can't tell what a script sends.
