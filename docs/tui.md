@@ -152,7 +152,7 @@ The worker runs in its own session, so it keeps going if you quit the dashboard,
  Started run ask in web · pid 55677 · log .mola/logs/20261224-163906.683-run-ask.log
 ```
 
-If the worker stops within a second, the message says `finished` or `failed` instead, with the last line of its log, for example `no new events` or an error in `mola.yaml`. A worker that fails later without starting a run shows only in its log.
+If the worker stops within a second, the message says `finished` or `failed` instead, with the last line of its log, for example `no new events` or an error in `mola.yaml`. `mola poll` succeeds even if the runs it started failed, so its last line counts them, as in `3 runs, 2 succeeded, 1 failed`; [Attention](#1-attention) has the failed ones. A worker that fails later without starting a run shows only in its log.
 
 **To stop a worker,** run `kill PID` in a terminal. The run it was working on ends as `failed`, and if a trigger started it, it waits in Attention as `interrupted`.
 

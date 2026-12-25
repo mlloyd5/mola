@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticketdb"
 )
 
@@ -156,6 +157,56 @@ func TestStartingSeveralFlows(t *testing.T) {
 	c.update(c.decideBatch("n")())
 	if got := c.m.message; got != "Poll a-cron in api failed: no room for a log" {
 		t.Error(got)
+	}
+}
+
+// mola poll succeeds even when its runs fail, so the message must say so.
+func TestFailedRunsAreReported(t *testing.T) {
+	t.Setenv("MOLA_TEST_MAIN", "1")
+	old := launchWait
+	launchWait = 20 * time.Second // it returns as soon as the workers do
+	t.Cleanup(func() { launchWait = old })
+	c := newConsole(t)
+	c.write("api/flows/fix.yaml", "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 5}\nsteps:\n"+
+		"  s: {shell: 'test \"{{ .Event.title }}\" = Good'}\n")
+	for _, title := range []string{"Bad", "Good"} {
+		c.create("api", ticketdb.New{Title: title, Type: "bug", Labels: []string{"approved"}})
+	}
+	c.create("web", ticketdb.New{Title: "Fine", Type: "bug", Labels: []string{"approved"}})
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("Bad")
+	c.update(c.decideBatch("n")())
+	if got := c.m.message; !strings.HasPrefix(got, "Poll fix in api finished: 2 runs, 1 succeeded, 1 failed · log ") {
+		t.Fatal(got)
+	}
+
+	c.create("api", ticketdb.New{Title: "Bad too", Type: "bug", Labels: []string{"approved"}})
+	c.refresh()
+	c.mark("Fine", "Bad too")
+	c.press("n")
+	for !c.m.textEnd() {
+		c.press("j")
+	}
+	c.update(c.press("y")())
+	if got := c.m.message; !strings.HasPrefix(got, "1 had failed runs: poll fix in api (1 run failed) · Finished 1: poll fix in web (1 run succeeded) · logs in ") {
+		t.Fatal(got)
+	}
+}
+
+func TestTally(t *testing.T) {
+	for want, statuses := range map[string][]string{
+		"1 run failed":     {store.StatusFailed},
+		"2 runs succeeded": {store.StatusSucceeded, store.StatusSucceeded},
+		"4 runs, 1 succeeded, 1 reached a plateau, 1 hit a limit, 1 failed": {store.StatusFailed, store.StatusLimit, store.StatusPlateau, store.StatusSucceeded},
+	} {
+		var runs []*store.Run
+		for _, s := range statuses {
+			runs = append(runs, &store.Run{Status: s})
+		}
+		if got := tally(runs); got != want || !tallied.MatchString(got) || badTally.MatchString(got) != (len(statuses) != 2) {
+			t.Error(got, "want", want)
+		}
 	}
 }
 

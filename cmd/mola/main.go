@@ -258,7 +258,9 @@ func run(args []string) (result error) {
 		for _, r := range runs {
 			printRunLine(r)
 		}
-		if err == nil && len(runs) == 0 {
+		if len(runs) > 0 {
+			fmt.Println(tally(runs))
+		} else if err == nil {
 			fmt.Println(noEvents)
 		}
 		return err
