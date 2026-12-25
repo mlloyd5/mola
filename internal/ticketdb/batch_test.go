@@ -86,7 +86,7 @@ func TestBatchWritesAllOrNothing(t *testing.T) {
 			}
 			return fn(b)
 		})
-		if err == nil || strings.Contains(err.Error(), token) {
+		if err == nil || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "\n") {
 			t.Errorf("%s: %v", name, err)
 		}
 		if snapshot(t, s) != before {

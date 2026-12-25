@@ -150,7 +150,7 @@ func (c *checker) stage() {
 	}
 	for i := range c.pl.Tasks {
 		if t := &c.pl.Tasks[i]; !slices.ContainsFunc(t.Labels, isStage) {
-			t.Labels = append(t.Labels, config.StageLabel+stages[0])
+			t.Labels, t.firstStage = append(t.Labels, config.StageLabel+stages[0]), true
 		}
 	}
 }

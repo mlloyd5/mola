@@ -307,6 +307,31 @@ func TestStartedTaskWithTheFilesText(t *testing.T) {
 	}
 }
 
+// A stage the operator set by hand stays unless the file names one.
+func TestStageSetByHand(t *testing.T) {
+	b := newBench(t)
+	b.apply(tasks("### a: x\n"))
+	ctx, s, id := t.Context(), b.store(), b.applied().Tasks["a"].ID
+	if _, err := s.AddLabel(ctx, ticketdb.Operator, id, "stage:review", ticket.Guard{}); err != nil {
+		t.Fatal(err)
+	}
+	stages := func(want ...string) {
+		t.Helper()
+		got := slices.DeleteFunc(slices.Clone(b.applied().Tasks["a"].Labels), func(l string) bool { return !isStage(l) })
+		if !slices.Equal(got, want) {
+			t.Errorf("stages %q, want %q", got, want)
+		}
+	}
+	// Two stages would stop mola advance, so the one apply added goes.
+	b.apply(tasks("### a: x\n"))
+	stages("stage:review")
+	if c := b.diff(); !c.Empty() || len(c.Lines()) > 0 {
+		t.Errorf("the file is unchanged: %q", c.Lines())
+	}
+	b.apply(tasks("### a: x\nlabels: [\"stage:build\"]\n"))
+	stages("stage:build")
+}
+
 // Advancing moves the stage on from the file's, which is no difference.
 func TestStageMayMoveOn(t *testing.T) {
 	b := newBench(t)

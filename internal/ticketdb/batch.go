@@ -38,8 +38,11 @@ func (s *Store) Batch(ctx context.Context, by Actor, mark map[string]any, fn fun
 	defer tx.Rollback()
 	b := &Batch{s: s, tx: tx, mark: mark}
 	// A failed change may have written part of itself.
-	if err := errors.Join(fn(b), b.err); err != nil {
+	if err := fn(b); err != nil {
 		return err
+	}
+	if b.err != nil {
+		return b.err
 	}
 	return tx.Commit()
 }

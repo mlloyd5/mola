@@ -58,6 +58,8 @@ type Task struct {
 	Description string
 	Acceptance  string // from "Done when:"
 	Line        int    // of its heading
+
+	firstStage bool // the file names no stage, so check added the first one
 }
 
 // Problem is something wrong in a plan file.
@@ -451,6 +453,9 @@ const settingNames = "type, priority, after, files, labels, check"
 
 var (
 	setting  = regexp.MustCompile(`^(type|priority|after|files|labels|check)[ \t]*:`)
+	listItem = regexp.MustCompile(`^[ \t]*-([ \t]|$)`)
+	// A line that a list can follow: a setting with no value, or an item.
+	listOpen = regexp.MustCompile(`^([a-z]+[ \t]*:[ \t]*(#.*)?|[ \t]*-([ \t].*)?)$`)
 	doneWhen = regexp.MustCompile(`(?i)^[*_]*done when[*_]*:[*_]*[ \t]*(.*)$`)
 )
 
@@ -481,7 +486,7 @@ func (p *parser) task(title string, at, end int) {
 	var s settings
 	if body > from {
 		p.decode(from, body, &s, settingNames)
-		p.strandedSetting(body, end)
+		p.strandedSetting(from, body, end)
 	}
 	t.Type, t.Priority, t.Check = s.Type, s.Priority, s.Check
 	t.After = p.list(t.Line, "after", s.After, maxTasks)
@@ -504,16 +509,27 @@ func (p *parser) task(title string, at, end int) {
 	p.plan.Tasks = append(p.plan.Tasks, t)
 }
 
-// strandedSetting refuses text that starts with a setting. The blank line above
-// it ended the settings, so an after: there would order nothing.
-func (p *parser) strandedSetting(from, end int) {
-	for from < end && strings.TrimSpace(p.lines[from]) == "" {
-		from++
+// strandedSetting refuses text that starts with a setting, or that goes on with
+// the list the settings end in. The blank line above it ended the settings, so
+// an after: there would order nothing. The settings are lines from to body.
+func (p *parser) strandedSetting(from, body, end int) {
+	at := body
+	for at < end && strings.TrimSpace(p.lines[at]) == "" {
+		at++
 	}
-	if from < end && !p.code[from] {
-		if m := setting.FindStringSubmatch(p.lines[from]); m != nil {
-			p.errorf(from+1, "%s: is below a blank line, so it is text and not a setting; remove the blank line, or start the text with another word", m[1])
-		}
+	if at == end || p.code[at] {
+		return
+	}
+	if m := setting.FindStringSubmatch(p.lines[at]); m != nil {
+		p.errorf(at+1, "%s: is below a blank line, so it is text and not a setting; remove the blank line, or start the text with another word", m[1])
+		return
+	}
+	last := body - 1
+	for last > from && strings.TrimSpace(p.lines[last]) == "" {
+		last-- // a comment
+	}
+	if listItem.MatchString(p.lines[at]) && listOpen.MatchString(p.lines[last]) {
+		p.errorf(at+1, "this list is below a blank line, so it is text and not part of the settings above; remove the blank line, or start the text with a sentence")
 	}
 }
 

@@ -343,16 +343,19 @@ func (c *Change) rewrite(ctx context.Context, s *ticketdb.Store, t Task, m ticke
 		want = slices.DeleteFunc(want, isStage)
 		now = slices.DeleteFunc(slices.Clone(now), isStage)
 	}
+	labels, waited, err := c.ours(ctx, s, m.ID)
+	if err != nil {
+		return r, nil, err
+	}
+	if t.firstStage && slices.ContainsFunc(now, func(l string) bool { return isStage(l) && !labels[l] }) {
+		want = slices.DeleteFunc(want, isStage) // the operator chose another
+	}
 	for _, l := range want {
 		if !slices.Contains(now, l) {
 			r.on, lines = append(r.on, l), append(lines, "    + label "+l)
 		}
 	}
 	// What the operator added by hand stays.
-	labels, waited, err := c.ours(ctx, s, m.ID)
-	if err != nil {
-		return r, nil, err
-	}
 	staged := slices.ContainsFunc(want, isStage)
 	for _, l := range now {
 		if slices.Contains(want, l) || l == c.p.Tickets.ApproveLabel || !labels[l] && !(staged && isStage(l)) {
