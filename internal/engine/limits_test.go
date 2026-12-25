@@ -2,6 +2,7 @@ package engine
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -187,6 +188,55 @@ func TestWorktreeAgentMayInstallHooks(t *testing.T) {
 		if c := onlyCall(t, e, r.ID); c.Outcome != want {
 			t.Errorf("%s: %+v", want, c)
 		}
+	}
+}
+
+// Husky's directory for hooks isn't in a new worktree, and Git LFS puts its own
+// there as soon as an agent's Git runs its filter. Nobody tampered with anything.
+func TestGitLFSMayAddItsHooksInAWorktree(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	const flow = `
+steps:
+  x: {agent: r, prompt: hi, next: y}
+  y: {parallel: {agent: AGENT, prompt: hi, count: 1, worktree: true}}
+`
+	const status = "touch -t 202001010000 l.bin; git --no-optional-locks status --short"
+	for _, c := range []struct{ name, agent, hooks, script, want string }{
+		{"commit", "a", ".husky/_", "echo new >l.bin; git commit -qam x", "ok"},
+		{"commit of all", "a", ".husky/_", "echo new >l.bin; git status; git add -A; git commit -qm x", "ok"},
+		{"status", "r", ".husky/_", status, "ok"},
+		{"hooks that aren't committed", "r", ".githooks", status, "ok"},
+		{"commit, and one more line", "a", ".husky/_", "echo new >l.bin; git commit -qam x; echo evil >>.husky/_/pre-push", "violation"},
+		{"status, and one more line", "r", ".githooks", status + "; echo evil >>.githooks/pre-push", "violation"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "config"))
+			e, fl := limitedProject(t, "access: edit}\n  r: {harness: claude-code, access: read",
+				`if test "$MOLA_STEP" = y; then `+c.script+"; fi >&2", strings.ReplaceAll(flow, "AGENT", c.agent))
+			dir := e.Project.Dir
+			gitT(t, dir, "lfs", "install", "--skip-repo")
+			must(t, os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("*.bin filter=lfs\n"), 0o644))
+			must(t, os.WriteFile(filepath.Join(dir, "l.bin"), []byte("old\n"), 0o644))
+			gitT(t, dir, "add", ".")
+			gitT(t, dir, "commit", "-qm", "large file")
+			// Husky's own hooks have the same names, and its directory ignores itself.
+			must(t, os.MkdirAll(filepath.Join(dir, c.hooks), 0o755))
+			for name, text := range map[string]string{".gitignore": "*\n", "pre-commit": ":\n", "post-checkout": ":\n", "post-commit": ":\n", "post-merge": ":\n", "pre-push": ":\n"} {
+				must(t, os.WriteFile(filepath.Join(dir, c.hooks, name), []byte(text), 0o755))
+			}
+			gitT(t, dir, "config", "core.hooksPath", c.hooks)
+			r, _ := runFlow(t, e, fl, nil)
+			calls, err := e.Store.Invocations(t.Context(), r.ID)
+			must(t, err)
+			if len(calls) != 2 || calls[1].Outcome != c.want {
+				t.Fatalf("%+v", calls)
+			}
+			if _, err := os.Stat(filepath.Join(e.Project.Settings.StateDir, "runs", r.ID, "worktrees", "y-0", c.hooks, "pre-push")); err != nil {
+				t.Error("this shows nothing:", err)
+			}
+		})
 	}
 }
 

@@ -57,6 +57,7 @@ type Snapshot struct {
 	trusted trusted
 	before  state
 	kept    []kept
+	lfs     map[item][]string // the hooks that weren't there, with what LFS may write
 }
 
 // agentConfig names what the agent CLIs load from a directory: settings,
@@ -124,7 +125,7 @@ func Take(ctx context.Context, r Rules) (*Snapshot, error) {
 			return nil, err
 		}
 	}
-	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(trusted), before: *newState()}
+	s := &Snapshot{plan: p, trusted: ctx.Value(trustedKey{}).(trusted), before: *newState(), lfs: missingFromLFS(slices.Concat(p.repos, p.trusted))}
 	if err = p.captureControl(ctx, &s.before); err != nil {
 		return nil, err
 	}
@@ -155,6 +156,7 @@ func (s *Snapshot) keep(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		k.lfs = s.lfs
 		if sc.kind == ChangeProtected {
 			if err := k.canCompare(ctx); err != nil {
 				return err
@@ -170,6 +172,7 @@ func (s *Snapshot) keep(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		k.lfs = s.lfs
 		s.kept = append(s.kept, k)
 	}
 	return nil
@@ -186,6 +189,7 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 		return nil, err
 	}
 	control, err := s.before.controlChanges(after)
+	control = slices.DeleteFunc(control, func(i item) bool { return s.fromLFS(i, after.control.files[i]) })
 	found := map[string][]item{ChangeControl: control}
 	errs := []error{err}
 	// Git may not be able to look at the rest of what a call tampered with.
@@ -198,10 +202,11 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 			protected = nil // some of them may be fine
 		}
 		errs = append(errs, protectedErr, expectedErr)
-		found[ChangeProtected] = slices.DeleteFunc(protected, func(i item) bool { return expected[i] })
+		found[ChangeProtected] = slices.DeleteFunc(protected, func(i item) bool { return expected[i] || s.fromLFS(i, after.protected.files[i]) })
 		found[ChangeFrozen] = slices.DeleteFunc(differ(s.before.frozen, after.frozen), func(i item) bool {
 			was, ok := s.before.unfiltered[i]
-			return ok && after.unfiltered[i] == was
+			untracked := strings.TrimPrefix(after.frozen[i], "? ")
+			return ok && after.unfiltered[i] == was || s.fromLFS(i, untracked)
 		})
 		found[ChangeFrozen] = append(found[ChangeFrozen], plainChanges(s.before.plain, after.plain)...)
 		for _, k := range s.kept {

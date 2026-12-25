@@ -40,6 +40,7 @@ type kept struct {
 	held     map[string]string // on disk
 	complete bool              // held has every file there was
 	ignore   *ignoreRules      // for a protected scope
+	lfs      map[item][]string // as in Snapshot
 }
 
 // keep records a scope. For a frozen one, names are the files that weren't as
@@ -91,12 +92,12 @@ func (k kept) canCompare(ctx context.Context) error {
 }
 
 // had reports whether a version of a file was there before the call, on disk
-// or in the index. An empty ID stands for no file.
+// or in the index, or is a hook that Git LFS added. An empty ID stands for no file.
 func (k kept) had(name, id string) bool {
 	if held, ok := k.held[name]; (ok || k.complete) && held == id {
 		return true
 	}
-	return k.staged[name] == id
+	return k.staged[name] == id || slices.ContainsFunc(k.lfs[k.repo.file(name)], func(text string) bool { return k.repo.blobID([]byte(text)) == id })
 }
 
 // changed lists the files of which another version was staged or committed.

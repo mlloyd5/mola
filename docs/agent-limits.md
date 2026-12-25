@@ -107,7 +107,7 @@ Set the filter up before the flow, or in a `before` hook of the first agent with
 
 Mola trusts the command, not the program. **If a filter is a script in the repository, list it in `protect`** or keep it somewhere else: otherwise an agent can edit the script, and Mola's Git runs it.
 
-The first LFS file in a repository makes Git LFS install its Git hooks, which ends the call as `violation`. If an agent may add one, run `git lfs install --local` before the flow.
+Git LFS adds its Git hooks when its filter runs. That is [no violation](#hooks-that-an-install-creates).
 
 Mola saves which filters it trusted with each parallel candidate, so `mola cleanup` uses the same ones. A candidate from an older version has no such record, and the filters of its repository stay off. A worktree can then seem changed although it isn't, and Mola keeps it. The message says how to check it and remove it yourself.
 
@@ -137,6 +137,8 @@ Mola can't see who changed a file, which is why the message says "by the agent o
 
 - You edit or commit in the same checkout while the agent works there. With `edit` in a worktree, that includes the project's own checkout.
 - With `none` or `read` outside a worktree that Mola created, someone makes a branch or tag anywhere in the repository, including in another worktree.
+Git LFS adds its own hooks where they are missing as soon as an agent's Git reads or adds an LFS file, and sometimes for a plain `git status`. These are `post-checkout`, `post-commit`, `post-merge` and `pre-push`. A new one is fine if its text is exactly what Git LFS writes. Mola knows the text of version 3.8.1 and three that earlier versions wrote. If your version writes another one, run `git lfs install --local` before the flow, or in a [`before` hook](hooks.md) of the step if the directory for hooks isn't in new worktrees.
+
 - Another flow changes the same checkout. `mola validate` warns about flows with a trigger where that can happen.
 - With `protect`, an install replaces ignored files that match and were already there.
 

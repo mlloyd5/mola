@@ -63,7 +63,14 @@ Mola makes the worktree without files first and reads the config there, since
 includes and a worktree's own config can make it differ from the project's. It
 turns off what it doesn't know and sets nothing else. If it put an old value in
 place of a new one, Git LFS could leave pointers where the files should be, and
-nobody would notice.
+nobody would notice. For the same reason a setting counts as changed if it
+isn't what it was in that checkout, also if Mola knows the new value from
+somewhere else.
+
+With hooks off, Git LFS can't add its own while Mola makes the worktree. It does
+so in the agent's call, so Mola knows their text and accepts exactly that. It
+doesn't ask the installed Git LFS, which would mean running a program to decide
+what to trust.
 
 Creating a worktree runs Git outside the agent's limits, and Git can take a
 hook from many places: the Git directory, a commit, an include that only

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -383,6 +384,65 @@ func TestInstallOfHooksInAWorktree(t *testing.T) {
 	}
 	if got := changes(t, protectRules(dir), func() { husky(t, dir, "x") }); got != "control .husky/_/pre-commit" {
 		t.Fatal(got)
+	}
+}
+
+// Git LFS adds its hooks where they are missing, whoever runs its filter.
+func TestHooksOfLFS(t *testing.T) {
+	const name = ".husky/_/pre-push"
+	lfs := func(dir string) {
+		write(t, dir, name, lfsHook("pre-push")[0])
+		if err := os.Chmod(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := func(dir string) { run(t, dir, "config", "core.hooksPath", ".husky/_") }
+	commit := func(dir string) {
+		run(t, dir, "add", "-f", name)
+		run(t, dir, "commit", "-qm", "x")
+	}
+	for kind, rules := range map[string]func(string) Rules{"control": func(dir string) Rules { return protectRules(dir) }, "protected": func(dir string) Rules {
+		r := protectRules(dir, ".husky/**")
+		r.Control = nil
+		return r
+	}} {
+		testGaps(t, rules, []gap{
+			{kind + ", new", path, lfs, ""},
+			{kind + ", committed", path, func(dir string) { lfs(dir); commit(dir) }, ""},
+			{kind + ", one more line", path, func(dir string) { lfs(dir); write(t, dir, name, readFile(t, dir+"/"+name)+"x\n") }, kind + " " + name},
+			{kind + ", one more line, committed and restored", path, func(dir string) {
+				lfs(dir)
+				write(t, dir, name, readFile(t, dir+"/"+name)+"x\n")
+				commit(dir)
+				lfs(dir)
+			}, kind + " " + name},
+			{kind + ", another name", path, func(dir string) {
+				write(t, dir, ".husky/_/post-merge", lfsHook("pre-push")[0])
+				if err := os.Chmod(dir+"/.husky/_/post-merge", 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}, kind + " .husky/_/post-merge"},
+			{kind + ", in place of another", func(dir string) { path(dir); write(t, dir, name, "x\n") }, lfs, kind + " " + name},
+		})
+	}
+	testGaps(t, frozenRules, []gap{
+		{"frozen, new", path, lfs, ""},
+		{"frozen, staged", path, func(dir string) { lfs(dir); run(t, dir, "add", name) }, "frozen " + name},
+	})
+}
+
+// Mola has to know the text that the installed Git LFS writes.
+func TestTextOfLFSHooks(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	dir := guarded(t)
+	run(t, dir, "lfs", "install", "--local")
+	for _, name := range lfsHooks {
+		if got := readFile(t, dir+"/.git/hooks/"+name); !slices.Contains(lfsHook(name), got) {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }
 
