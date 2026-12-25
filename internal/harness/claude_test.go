@@ -134,6 +134,16 @@ func TestClaudeFieldsOfAnotherType(t *testing.T) {
 
 // Claude can print its result and then wait for background work until Mola
 // stops it. The timeout stands, but the cost and session are real.
+// The CLI can report success without the answer, for example when a wrapper
+// or an older version drops the flag.
+func TestClaudeWithoutTheStructuredAnswer(t *testing.T) {
+	fakeClaude(t, `{"subtype":"success","result":"looks good to me"}`, "")
+	r, err := ClaudeCode{}.Run(t.Context(), Request{Workdir: t.TempDir(), Schema: []byte(`{"type":"object"}`)})
+	if err == nil || r.Outcome != Incomplete || !strings.Contains(r.Detail, "no structured_output") {
+		t.Errorf("%+v %v", r, err)
+	}
+}
+
 func TestClaudeStoppedAfterItsResult(t *testing.T) {
 	fakeClaude(t, `{"subtype":"success","result":"text","session_id":"s1","total_cost_usd":0.25}`, "exec sleep 30")
 	r, err := (ClaudeCode{}).Run(t.Context(), Request{Workdir: t.TempDir(), Timeout: time.Second})
