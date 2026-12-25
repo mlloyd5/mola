@@ -195,7 +195,7 @@ func (d *doctor) check(ctx context.Context, s subject) (*checkup, error) {
 	fmt.Fprintln(d.out, displayName(s.name))
 	defer d.commands(s)
 	if def, custom := d.p.Harnesses[s.name]; custom {
-		d.binary(def.Command[0])
+		d.custom(s, def.Command[0])
 		d.line("version", "not checked, since this is your own command")
 		return nil, nil
 	}
@@ -245,11 +245,34 @@ func (d *doctor) check(ctx context.Context, s subject) (*checkup, error) {
 func (d *doctor) binary(name string) bool {
 	path, err := exec.LookPath(name)
 	if err != nil {
-		d.problem("binary", fmt.Sprintf("%s was not found; install it, or add its directory to PATH", name))
+		why := "was not found; install it, or add its directory to PATH"
+		if strings.Contains(name, "/") {
+			why = "is missing or not executable"
+		}
+		d.problem("binary", name+" "+why)
 		return false
 	}
 	d.line("binary", path)
 	return true
+}
+
+// custom looks for a command from mola.yaml. A relative path starts at the
+// workdir of the agent that runs it.
+func (d *doctor) custom(s subject, command string) {
+	if filepath.IsAbs(command) || !strings.Contains(command, "/") {
+		d.binary(command)
+		return
+	}
+	var seen []string
+	for _, name := range s.agents {
+		dir, _, _ := d.p.CallDirs(d.p.Agents[name])
+		if dir == "" {
+			d.line("binary", fmt.Sprintf("not checked for %s: %s is relative to a workdir that depends on the run", name, command))
+		} else if path := filepath.Join(dir, command); !slices.Contains(seen, path) {
+			seen = append(seen, path)
+			d.binary(path)
+		}
+	}
 }
 
 // commands prints what each agent's CLI would get.
@@ -261,8 +284,11 @@ func (d *doctor) commands(s subject) {
 			continue
 		}
 		if c, ok := h.(harness.Commander); ok {
-			// Whether the workdir is in Git is known only when it runs.
-			argv := c.Argv(harness.Request{Model: a.Model, Args: a.Args, Workdir: d.p.Dir, Policy: a.ForHarness()})
+			dir, dirs, write := d.p.CallDirs(a)
+			if dir == "" { // known only when it runs; most are in the project
+				dir = d.p.Dir
+			}
+			argv := c.Argv(harness.Request{Model: a.Model, Args: a.Args, Workdir: dir, Dirs: dirs, WriteDirs: write, Policy: a.ForHarness()})
 			d.line("runs", quoteArgs(argv)+"  ("+name+")")
 		}
 	}

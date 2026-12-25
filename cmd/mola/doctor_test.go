@@ -133,6 +133,61 @@ func TestDoctorLiveAsksFirst(t *testing.T) {
 	}
 }
 
+func TestDoctorCommandsNameRepos(t *testing.T) {
+	d := newDoctorTest(t, `
+vendors: [anthropic, openai]
+repos: {ro: /src/ro, rw: {path: /src/rw, write: true}}
+agents:
+  coder: {harness: codex, access: edit, repos: [ro, rw]}
+  judge: {harness: codex, access: read, repos: [ro, rw]}
+  reader: {harness: claude-code, repos: [ro]}
+  inside: {harness: codex, workdir: checkout}
+  later: {harness: codex, workdir: "{{ .Event.dir }}"}
+`)
+	if err := os.MkdirAll(filepath.Join(d.p.Dir, "checkout", ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := d.run("")
+	runs := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if argv, agent, ok := strings.Cut(line, "  ("); ok && strings.Contains(line, "runs ") {
+			runs[strings.TrimSuffix(agent, ")")] = argv
+		}
+	}
+	for agent, want := range map[string][]string{"coder": {"/src/rw"}, "judge": nil, "reader": {"/src/ro"}} {
+		if got := strings.Split(runs[agent], "--add-dir ")[1:]; len(got) != len(want) || (len(want) == 1 && !strings.HasPrefix(got[0], want[0])) {
+			t.Errorf("%s: %q", agent, runs[agent])
+		}
+	}
+	if strings.Contains(runs["inside"], "--skip-git-repo-check") || !strings.Contains(runs["later"], "--skip-git-repo-check") {
+		t.Errorf("%q\n%q", runs["inside"], runs["later"])
+	}
+}
+
+func TestDoctorFindsRelativeCommands(t *testing.T) {
+	d := newDoctorTest(t, `
+harnesses: {mine: {command: [./tools/run.sh]}}
+agents:
+  a: {harness: mine}
+  b: {harness: mine}
+  sub: {harness: mine, workdir: sub}
+  later: {harness: mine, workdir: "{{ .Event.dir }}"}
+`)
+	script := filepath.Join(d.p.Dir, "tools", "run.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := d.run("", "a", "b", "later"); err != nil || strings.Count(out, script) != 1 || !strings.Contains(out, "not checked for later: ./tools/run.sh is relative") {
+		t.Error(out, err)
+	}
+	if out, err := d.run("", "sub"); err == nil || !strings.Contains(out, "problem: "+filepath.Join(d.p.Dir, "sub/tools/run.sh")+" is missing or not executable") {
+		t.Error(out, err)
+	}
+}
+
 func TestDoctorLiveQualifies(t *testing.T) {
 	d := newDoctorTest(t, doctorAgents)
 	agents := func(name string) string {

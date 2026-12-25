@@ -71,13 +71,13 @@ Mola runs `codex exec --json` with the prompt on stdin. A call is `ok` only if C
 | `commands` | Refused: Codex runs any command inside its sandbox. |
 | `limits` | Refused: Codex has no limit on turns or dollars. Use `timeout`. |
 
+Mola refuses `args` that contradict these fields, such as `--sandbox`, `-s` or `-c sandbox_mode=...` with `access: read`. It also refuses a whole table that has one of Mola's own settings in it, such as `-c 'sandbox_workspace_write={network_access=true}'`, because Codex would replace all of it. Set the single key: `-c sandbox_workspace_write.network_access=true`.
+
 What to know before you use it:
 
 - **`read` stops writes, not reads.** Commands still run and can read any file you can.
 - **An agent with `edit` can't commit**, because the sandbox keeps `.git` read-only. Commit in a `shell` step. Commands have no network access either, unless your settings or `args` turn it on with `sandbox_workspace_write.network_access`. They can write to temporary directories.
 - **An isolated agent doesn't see `AGENTS.md` twice.** Mola puts the committed guidance in the prompt, as for [any isolated agent](agent-limits.md#isolation), and tells Codex not to read the file. The `AGENTS.md` in your own Codex directory may still be added.
-Mola refuses `args` that contradict these fields, such as `--sandbox`, `-s` or `-c sandbox_mode=...` with `access: read`. It also refuses a whole table that has one of Mola's own settings in it, such as `-c 'sandbox_workspace_write={network_access=true}'`, because Codex would replace all of it. Set the single key: `-c sandbox_workspace_write.network_access=true`.
-
 - **Isolation ignores `config.toml`**, including a custom provider or where your login is stored. Codex keeps its login elsewhere, so `codex login` normally still works; otherwise set `CODEX_API_KEY`.
 - With `read` or `edit`, Codex saves no session, so its `session_id` can't be resumed.
 - Outside a Git repository Mola adds `--skip-git-repo-check`, because Codex refuses to start there.
@@ -86,7 +86,7 @@ Sign in with `codex login`, or set `CODEX_API_KEY`. Several calls at once share 
 
 ## Checking a CLI
 
-`mola doctor` calls no model. For each harness it looks for the command, asks for its version, and checks that you are signed in. Then it prints the command each agent would run. Name agents to check only those. The first agent named for a harness lends its `env` to these checks, so check agents with different accounts one at a time. It exits with 1 if it finds a problem.
+`mola doctor` calls no model. For each harness it looks for the command, asks for its version, and checks that you are signed in. Then it prints the command each agent would run, with the agent's own `repos`. A step can add repos or change the workdir, which isn't shown. A custom command with a relative path is looked up in the agent's workdir. Name agents to check only those. The first agent named for a harness lends its `env` to these checks, so check agents with different accounts one at a time. It exits with 1 if it finds a problem.
 
 `mola doctor -live` also makes real calls, each in a new temporary directory:
 
