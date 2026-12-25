@@ -324,7 +324,9 @@ func (d *doctor) live(ctx context.Context, ready []checkup) error {
 		fmt.Fprintf(d.out, "  %s with %s: %s, %s\n", c.name, displayName(model), count(calls, "call"), limit)
 	}
 	fmt.Fprint(d.out, "Make them? [y/N] ")
-	if !confirmed(d.in) {
+	if yes, err := confirm(ctx, d.in); err != nil {
+		return fmt.Errorf("interrupted, so no model was called")
+	} else if !yes {
 		return fmt.Errorf("no model was called; answer y to make the live checks")
 	}
 	for _, c := range ready {

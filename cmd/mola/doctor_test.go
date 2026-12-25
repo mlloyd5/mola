@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +134,41 @@ func TestDoctorLiveAsksFirst(t *testing.T) {
 		has(t, out, "claude-code with haiku: 3 calls, at most about $0.10 each\n", "codex with gpt-x: 2 calls, with no spending limit", "Make them? [y/N]")
 	}
 }
+
+// Ctrl-C at the question must end it, though nobody types anything.
+func TestQuestionsStopWhenInterrupted(t *testing.T) {
+	d := newDoctorTest(t, doctorAgents)
+	in, typing := io.Pipe()
+	defer typing.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	asked := make(chan struct{})
+	out := writerFunc(func(b []byte) (int, error) {
+		if strings.Contains(string(b), "[y/N]") {
+			close(asked)
+		}
+		return len(b), nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- cmdDoctor(ctx, d.p, d.p.Secrets(), []string{"-live", "reviewer"}, in, out) }()
+	select {
+	case <-asked:
+	case err := <-done:
+		t.Fatal("never asked:", err)
+	}
+	cancel()
+	if err := <-done; err == nil || err.Error() != "interrupted, so no model was called" || d.modelCalls() != 0 {
+		t.Fatal(err, d.modelCalls())
+	}
+	// An answer that comes at the same time doesn't count.
+	if yes, err := confirm(ctx, strings.NewReader("y\n")); err == nil {
+		t.Fatal(yes)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
 func TestDoctorCommandsNameRepos(t *testing.T) {
 	d := newDoctorTest(t, `
