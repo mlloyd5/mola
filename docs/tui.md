@@ -15,7 +15,7 @@ This page shows every screen of `mola ui` as it works today. Start it with `mola
 
 ## How these mockups were made
 
-The mockups are screen text captured from the real program in a pseudo-terminal, 100 columns wide unless stated, with some of the blank lines in the middle left out. The data comes from disposable copies of [examples/plans](../examples/plans) (`web`), [examples/tickets](../examples/tickets) (`api`), [examples/starter](../examples/starter) and [examples/experiment](../examples/experiment) (`counter`), with no model calls. Exceptions:
+The mockups are screen text captured from the real program in a pseudo-terminal, 100 columns wide unless stated, with some of the blank lines in the middle left out. The data comes from disposable copies of [examples/plans](../examples/plans) (`web`), [examples/tickets](../examples/tickets) (`api`), [examples/starter](../examples/starter) and [examples/experiment](../examples/experiment) (`counter`) and [examples/review](../examples/review) (`shop`), with no model calls. Exceptions:
 
 - **Live** and the active timeline use two small flows added to `starter`, `slow-par` and `slow-worker`, whose shell agents sleep so there is something to see. The worker of the stale run was killed. `api` has one more flow, `ask`.
 - **Inbox** rows and the interrupted ticket were written into Mola's database, because they otherwise need a crashed worker or an unusable payload.
@@ -75,9 +75,9 @@ The same selection with room for the text, 120 columns wide:
  a advance   c complete   r release   h hold   x close   enter read   space/* mark   / filter   ↑↓ select   ←→ …  ? keys
 ```
 
-A list narrower than 80 columns, as it is beside the text on most terminals, leaves room for IDs and titles: on Work and Plans the flow moves to the end or away, Work drops the priority, Runs puts the run ID before the flow, and a timeline drops the start time. The text beside the list has them all.
+A list narrower than 80 columns, as it is beside the text on most terminals, leaves room for IDs and titles: on Work and Plans the flow moves to the end or away, Work drops the priority, Live and Runs put the state and run ID before the flow, and a timeline drops the start time. The text beside the list has them all.
 
-For a ticket that ran, the text starts with how the run ended, what went wrong on the way (calls that hit a limit, broke their access or were refused tools, hooks that refused or broke) and the last thing an agent said. `Enter` gives it the whole screen, to scroll.
+For a ticket that ran, the text starts with how the run ended, what went wrong on the way (calls that hit a limit, broke their access or were refused tools, hooks that refused or broke), what its [reviewers found](#6-runs) and the last thing an agent said. `Enter` gives it the whole screen, to scroll.
 
 The terminal's window title says how many things need you too, as in `mola: 2 need you`, so you can see it from another tab.
 
@@ -322,6 +322,8 @@ If the worker stops within a second, the message says `finished` or `failed` ins
 ```
 
 The worker sees the request at its next heartbeat, so the run and its ticket say `stopping` for up to 10 seconds. Then it is a failed run, `stopped by you`: accept what it did, or release the ticket so that it can run again. If it shouldn't, `h` takes its approval away first.
+
+A worker that was already running when you upgraded from a version without `s` doesn't see the request: its run says `stopping` but goes on. Stop that worker with `kill`.
 
 To stop a worker altogether, run `kill PID` in a terminal, with the number from the message line or the log. The run it was working on ends as `failed`. A ticket that the council was judging stays `triaging`.
 
@@ -657,6 +659,47 @@ The 40 most recently started runs, newest first.
 
 **Detail line:** the two commands that show more about the run. On wide terminals its error, last output and steps stand beside the list, as `mola show` prints them.
 
+**Reviews:** after a [review](reviews.md), the text lists what each reviewer decided, then every finding with its severity, status and place. A review that didn't finish says `incomplete, so it says nothing about the code`. This is [examples/review](../examples/review), 120 columns wide:
+
+```text
+ MOLA  / mission control    23:26:43
+ 1 Attention  2 Work  3 Plans  4 Live  5 Flows [6 Runs] 7 Inbox  8 Experiments  9 Pools
+ shop
+ › succeeded 20261225-062414-3bcdb0  review  7…  1.71s  $0.0000+? │ review succeeded 7 steps 20261225-062414-3bcdb0
+                                                                  │
+                                                                  │ mola show 20261225-062414-3bcdb0 · mola calls
+                                                                  │ 20261225-062414-3bcdb0
+                                                                  │
+                                                                  │ Run 20261225-062414-3bcdb0
+                                                                  │ review · succeeded · 7 steps · $0.0000+? · 1.71s
+                                                                  │
+                                                                  │ Reviews
+                                                                  │ review: b0 correctness · needs-attention · 1
+                                                                  │ finding
+                                                                  │ review: b1 security · approve · 0 findings
+                                                                  │ review: b2 skeptic · needs-attention · 3 findings
+                                                                  │ finding 1: high · reproduced · share.sh:6 · The
+                                                                  │ shares don't add up to the bill
+                                                                  │ finding 2: medium · reproduced · share.sh:5-6 ·
+                                                                  │ Nobody to share with ends in a shell error
+                                                                  │ finding 3: low · candidate · share.sh:6 · One
+                                                                  │ person pays nothing
+                                                                  │ finding 4: low · invalid · share.sh:40-42 · The
+                                                                  │ usage text is out of date
+                                                                  │ mola finding show, confirm or dismiss, with a
+                                                                  │ number, settles one
+                                                                  │
+                                                                  │ Last output, of reproduce
+                                                                  │ finding 1: reproduced (exit 1); its status is
+                                                                  │ reproduced
+                                                                  │ … enter opens it
+
+
+ enter timeline   / filter   ↑↓ select   ←→ tabs   q quit  ? keys
+```
+
+The text of a [ticket](#ticket) whose run had a review has the same block, and a review step in the [timeline](#run-timeline) lists its own. Confirming or dismissing a finding is a [command](reviews.md), not a key.
+
 **Keys:** `Enter` opens the [timeline](#run-timeline), and `o` shows the next project. **Changes:** nothing.
 
 ## 7 Inbox
@@ -839,7 +882,7 @@ Press `Enter` on a ticket in Attention, Work or Plans.
  ↑↓ scroll   esc close api-9dv6   q quit
 ```
 
-It shows the title, type, priority, status, labels, routing state, description and acceptance criteria. If a run worked on the ticket, what that run did comes first, with all of its steps as `mola show` prints them:
+It shows the title, type, priority, status, labels, routing state, description and acceptance criteria. If a run worked on the ticket, what that run did comes first, with its [reviews](#6-runs), if it had any, and all of its steps as `mola show` prints them:
 
 ```text
  MOLA  / mission control    21:01:03    9 need you
@@ -999,21 +1042,22 @@ Everything works at 80 by 24. **Under 110 columns** the selected row's text isn'
 **When the tab bar doesn't fit** (under 80 columns), it becomes the number and name of the open screen. All the keys still work. Names and titles are cut, but state, time and cost stay (60 by 16):
 
 ```text
- MOLA  / mission control    21:04:29    10 need you
+ MOLA  / mission control    23:26:43    1 needs you
  4 / Live
  starter
- › slow-worker      stale     #1 work   …  2m24s  $0.0000+?
-     └ worker     slow-a         running   2m24s  $0.0000+?
-   slow-par         running   #1 attempt…  1m10s  $0.0000+?
+ › stale    20261225-062431-7f8769  #1 w…  2m12s  $0.0000+?
+     └ worker     slow-j         running   2m12s  $0.0000+?
+   running  20261225-062446-c13b4c  #1 a…  1m57s  $0.0000+?
+     └ branch 0   slow-a         ok          40s  $0.0000+?
      └ branch 2   slow-c         ok          42s  $0.0000+?
      └ branch 1   slow-b         ok          41s  $0.0000+?
-     └ branch 0   slow-a         ok          40s  $0.0000+?
-     └ judge      slow-j         running     28s  $0.0000+?
+     └ judge      slow-j         running   1m15s  $0.0000+?
 
 
- 0 completed steps · now a prompt step · last heartbeat 2m2…
+ 0 completed steps · now a prompt step · last heartbeat
+ 2m12s ago
 
- enter timeline   space/* mark   o next project   /…  ? keys
+ enter timeline   space/* mark   / filter   ↑↓ sele…  ? keys
 ```
 
 Questions wrap instead of being cut off (60 by 16):
