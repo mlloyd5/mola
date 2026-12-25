@@ -42,7 +42,7 @@ It reads seven views, whose names and columns stay the same when Mola's own tabl
 
 A query can't change anything or read anything else. The databases are opened read-only. The query must be a single `SELECT` or `WITH`, and SQLite asks Mola about every table and function it uses: other tables, `ATTACH`, `PRAGMA`, writes and `load_extension` are refused. A `;` is allowed only at the end, even inside a string.
 
-It stops at 500 rows, 256 KB or 5 seconds and says which. After 5 seconds it also exits with an error, since the rows found by then can be in any order.
+It stops at 500 rows, 256 KB or 5 seconds and says which. After 5 seconds it also exits with an error, since the rows found by then can be in any order. One value can have at most 16 MB and a result 100 columns. A sort of many large outputs uses a temporary file in the system's temporary directory, not memory, and leaves nothing there.
 
 ### Let an agent write its own retrieval
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -337,7 +338,9 @@ func (c *memoryCmd) query(ctx context.Context, args []string) error {
 	return c.open(ctx, strings.Contains(strings.ToLower(q), "run_search"), func(m *memory.Memory) error {
 		res, err := m.Query(ctx, q)
 		if err != nil && !errors.Is(err, memory.ErrTime) {
-			return err
+			// SQLite puts values from the rows in some messages, so this is
+			// output too. A cut secret isn't recognized: replace them first.
+			return errors.New(truncate(displayName(cell.Replace(c.secrets.Redact(err.Error()))), 600))
 		}
 		c.clean(res)
 		// What was found in time is still printed, but a script must not take
@@ -350,13 +353,17 @@ func (c *memoryCmd) query(ctx context.Context, args []string) error {
 }
 
 // clean makes values printable: secrets are replaced, and SQL functions can
-// return bytes or invalid UTF-8.
+// return bytes, invalid UTF-8 or an infinite number, which JSON doesn't have.
 func (c *memoryCmd) clean(res memory.Result) {
 	for _, row := range res.Rows {
 		for i, v := range row {
 			switch v := v.(type) {
 			case string:
 				row[i] = c.secrets.Redact(strings.ToValidUTF8(v, "\uFFFD"))
+			case float64:
+				if math.IsInf(v, 0) {
+					row[i] = fmt.Sprint(v)
+				}
 			case []byte:
 				if !utf8.Valid(v) {
 					row[i] = fmt.Sprintf("(%d bytes)", len(v))

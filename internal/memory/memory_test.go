@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -233,7 +236,7 @@ func TestQueryRefusesEverythingElse(t *testing.T) {
 		"SELECT * FROM pragma_table_info('runs')": refused,
 		"SELECT * FROM pragma_journal_mode":       refused,
 		"SELECT load_extension('x')":              refused,
-		"SELECT length(zeroblob(1000000000))":     "too big",
+		"SELECT length(zeroblob(1000000000))":     "over 16 MB",
 		"SELECT nope FROM runs":                   "mola memory describe",
 	} {
 		res, err := m.Query(t.Context(), q)
@@ -296,10 +299,68 @@ func TestQueryLimits(t *testing.T) {
 	if _, err := m.Query(t.Context(), "SELECT * FROM cursors"); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatal(err)
 	}
+	if _, err := m.Query(t.Context(), "SELECT 1"+strings.Repeat(",1", maxColumns)); err == nil || !strings.Contains(err.Error(), "too many columns") {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := m.Query(ctx, "SELECT 1"); errors.Is(err, ErrTime) || err == nil {
 		t.Fatal("cancelling isn't running out of time:", err)
+	}
+}
+
+// SQLite can't stop inside one call of a function, and this one takes minutes.
+func TestQueryThatDoesNotStop(t *testing.T) {
+	const slow = "SELECT instr(printf('%.9000000c','a'),printf('%.4000000c','a')||'b')"
+	p := populated(t)
+	p.Limits.Time = 100 * time.Millisecond
+	m := open(t, p.Options)
+	if res, err := m.Query(t.Context(), slow); !errors.Is(err, ErrTime) || res.Stopped == "" || !m.stuck {
+		t.Error(res, err, m.stuck)
+	}
+	check(t, m.Close()) // must not wait either
+
+	p.Limits.Time = time.Hour
+	m = open(t, p.Options)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := m.Query(ctx, slow); err == nil || errors.Is(err, ErrTime) || !m.stuck {
+		t.Error("cancelling must end it as well:", err)
+	}
+}
+
+// Go doesn't see what SQLite allocates, so this measures a process of its own.
+func TestSortingLargeOutputsTakesLittleMemory(t *testing.T) {
+	const child = "MOLA_TEST_SORT"
+	if path := os.Getenv(child); path != "" {
+		m := open(t, Options{Runs: path, Limits: Limits{Rows: 5, Bytes: 1 << 20, Time: time.Minute}})
+		res, err := m.Query(t.Context(), "SELECT a.output,b.output FROM steps a,steps b ORDER BY a.started_at,b.seq")
+		if err != nil || len(res.Rows) != 5 {
+			t.Fatal(len(res.Rows), err)
+		}
+		return
+	}
+	path := filepath.Join(t.TempDir(), "mola.db")
+	st, err := store.Open(path)
+	check(t, err)
+	defer st.Close()
+	at := time.Now()
+	check(t, st.CreateRun(t.Context(), &store.Run{ID: "r", Flow: "f", Status: store.StatusRunning, StartedAt: at}))
+	for i := range 45 {
+		check(t, st.AddStep(t.Context(), &store.StepRecord{RunID: "r", Seq: i + 1, Step: "s", Output: strings.Repeat("0123456789abcde\n", 4<<10), StartedAt: at, FinishedAt: at}))
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
+	cmd.Env = append(os.Environ(), child+"="+path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	used := cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
+	if runtime.GOOS != "darwin" {
+		used <<= 10 // others count in KB
+	}
+	// The sorted rows are 250 MB.
+	if used > 200<<20 {
+		t.Errorf("the query took %d MB", used>>20)
 	}
 }
 

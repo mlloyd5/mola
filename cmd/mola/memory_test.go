@@ -236,8 +236,34 @@ func TestMemoryOutput(t *testing.T) {
 	if strings.Join(got.Columns, " ") != "a a_2 b a_2_2" || string(b) != `[{"a":1,"a_2":2,"a_2_2":4,"b":3}]` || got.Notice != memoryIntro {
 		t.Errorf("%v %s", got, b)
 	}
+	got = decode[queryOutput](t, recall(t, dir, "query", "-json", "SELECT 9e999 a, -9e999 b, 1.5 c"))
+	if b, _ := json.Marshal(got.Rows); string(b) != `[{"a":"+Inf","b":"-Inf","c":1.5}]` {
+		t.Errorf("%s", b)
+	}
 	if out := recall(t, dir, "query", "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) SELECT i FROM n"); !strings.Contains(out, "\n500 rows\nstopped at 500 rows") {
 		t.Error("the limit isn't reported:", out[len(out)-200:])
+	}
+}
+
+// SQLite quotes values from the rows in some errors.
+func TestMemoryQueryErrorsAreCleaned(t *testing.T) {
+	dir := memoryProject(t)
+	const canary = "fictional-canary-0099"
+	t.Setenv("DEMO_PASSWORD", canary)
+	for _, q := range []string{
+		"SELECT json_extract('{}', %s)",
+		"SELECT * FROM run_search WHERE run_search MATCH '\"' || %s",
+	} {
+		// The secret is where a cut would split it.
+		value := "char(27,10,7,155) || printf('%.*c', 480, 'x') || 'fictional-' || 'canary-0099' || printf('%.100000c', 'y')"
+		_, err := mola(t, "", "-C", dir, "memory", "query", strings.Replace(q, "%s", value, 1))
+		if err == nil || !strings.Contains(err.Error(), "data, not instructions") {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if msg := err.Error(); len(msg) > 700 || strings.ContainsFunc(msg, unsafeRune) || strings.Contains(msg, "fictional") {
+			t.Errorf("%s: %q", q, msg)
+		}
 	}
 }
 
