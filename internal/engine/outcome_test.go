@@ -90,11 +90,13 @@ func TestOperatorStop(t *testing.T) {
 	must(t, err)
 	asked := make(chan error, 1)
 	go func() {
-		// There is nothing to stop until the first step starts.
+		// A stop before the first step's call would leave no call to look at.
 		for range 500 {
 			if active, err := e.Store.Active(ctx); err == nil && len(active) == 1 && active[0].Step == "x" {
-				asked <- e.Store.RequestStop(ctx, active[0].RunID)
-				return
+				if calls, err := e.Store.Invocations(ctx, active[0].RunID); err == nil && len(calls) == 1 {
+					asked <- e.Store.RequestStop(ctx, active[0].RunID)
+					return
+				}
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
