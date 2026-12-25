@@ -254,7 +254,7 @@ A run ends as `limit` when it reaches a limit. The error says which one:
 | `max_cost_usd 0.01 exceeded (spent 0.0200) after step one` | `limits.max_cost_usd` |
 | `max_duration 1s exceeded` | `limits.max_duration` |
 | `objective limit: max_objective_runs 3` | `limits.max_objective_runs`: this ticket or event has had all its runs |
-| `objective limit: policy differs from prior runs` | You changed the objective's limits. See [below](#at-limit) |
+| `objective limit: max_objective_runs was 3 in the first run and is 5 now` | You changed the objective's limits. Put the old number back, or see [below](#at-limit) |
 | `objective limit: ... unpriced calls 1 (max 1.0000)` | `max_objective_cost_usd` stops as soon as the cost of one call isn't known |
 
 **A flow with retries needs more steps than it has.** Each attempt that an `after` hook refuses is a step and a visit. Three steps, of which one has `retries: 1`, need `max_steps: 4`. `mola validate` warns if even the shortest way through the flow has no room for them.
@@ -299,7 +299,7 @@ An approval is for one flow. The edit, or a changed rule or verdict, sends the t
 at limit (fix): flow fix won't run it again (max_objective_runs 3); that takes a new limits.objective_group in flows/fix.yaml, since changing the number isn't enough
 ```
 
-Every run for a ticket counts, also one that failed. **A higher number doesn't help**, because the limit is fixed by the ticket's first run. If you change it, the message becomes `policy differs from prior runs`.
+Every run for a ticket counts, also one that failed. **A higher number doesn't help**, because the limit is fixed by the ticket's first run. If you change it, the message says so: `max_objective_runs was 3 in the first run and is 5 now`.
 
 First find out why so many runs weren't enough. Then give the flow a new group name, which starts the count again **for every ticket of this flow**:
 

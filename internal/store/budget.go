@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 const budgetSchema = `
@@ -93,13 +94,14 @@ func (s *Store) Refusal(ctx context.Context, policy Budget) error {
 // admits checks the policy against what its objective has used, with more runs
 // than are recorded.
 func (b Budget) admits(ctx context.Context, db budgetReader, more int) error {
-	var changed int
-	err := db.QueryRowContext(ctx, `SELECT count(*) FROM objective_runs WHERE objective=? AND (max_runs!=? OR max_cost!=? OR reserve!=?)`, b.Objective, b.MaxRuns, b.MaxCost, b.Reserve).Scan(&changed)
-	if err != nil {
-		return err
+	var was Budget
+	err := db.QueryRowContext(ctx, `SELECT max_runs,max_cost,reserve FROM objective_runs WHERE objective=? AND (max_runs!=? OR max_cost!=? OR reserve!=?) ORDER BY rowid LIMIT 1`,
+		b.Objective, b.MaxRuns, b.MaxCost, b.Reserve).Scan(&was.MaxRuns, &was.MaxCost, &was.Reserve)
+	if err == nil {
+		return b.changed(was)
 	}
-	if changed != 0 {
-		return fmt.Errorf("%w: policy differs from prior runs", ErrBudget)
+	if err != sql.ErrNoRows {
+		return err
 	}
 	if b, err = b.used(ctx, db); err != nil {
 		return err
@@ -114,4 +116,28 @@ func (b Budget) admits(ctx context.Context, db budgetReader, more int) error {
 		return fmt.Errorf("%w: max_objective_cost_usd %.4f", ErrBudget, b.MaxCost)
 	}
 	return nil
+}
+
+// changed explains the refusal of a run whose limits aren't those of the first
+// run. What happened comes before the semicolon, what to do after it.
+func (b Budget) changed(was Budget) error {
+	var what []string
+	for _, l := range []struct {
+		name     string
+		now, was float64
+	}{
+		{"max_objective_runs", float64(b.MaxRuns), float64(was.MaxRuns)},
+		{"max_objective_cost_usd", b.MaxCost, was.MaxCost},
+		{"reserve_usd", b.Reserve, was.Reserve},
+	} {
+		if l.now != l.was {
+			what = append(what, fmt.Sprintf("%s was %v in the first run and is %v now", l.name, l.was, l.now))
+		}
+	}
+	it := "it"
+	if len(what) > 1 {
+		it = "them"
+	}
+	return fmt.Errorf("%w: %s, but the first run for a piece of work fixes %s; put %s back, or start a new count with a new limits.objective_group",
+		ErrBudget, strings.Join(what, ", and "), it, it)
 }

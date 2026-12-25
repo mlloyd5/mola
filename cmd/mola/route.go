@@ -174,8 +174,10 @@ func addRefused(ctx context.Context, p *config.Project, st *store.Store, rows []
 		}
 		// Any other error is for the run to report.
 		if err := engine.Refusal(ctx, st, fl, r.t.Event(r.eid, r.Decision).Data); errors.Is(err, store.ErrBudget) {
+			// This names the file, so it leaves out the error's own advice.
+			why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), store.ErrBudget.Error()+": "), "; ")
 			rows[i].refused = fmt.Sprintf("flow %s won't run it again (%s); that takes a new limits.objective_group in %s, since changing the number isn't enough",
-				fl.Name, strings.TrimPrefix(err.Error(), store.ErrBudget.Error()+": "), flowFile(p, fl))
+				fl.Name, why, flowFile(p, fl))
 		}
 	}
 }

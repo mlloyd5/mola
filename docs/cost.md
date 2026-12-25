@@ -90,7 +90,7 @@ mola: run limit: objective limit: max_objective_runs 2
 
 What to know:
 
-- **The first run fixes the policy.** If you later change `max_objective_runs`, `max_objective_cost_usd` or `reserve_usd`, every further run for that work is refused, also if you raised the number: `objective limit: policy differs from prior runs`. To go on, give the flow a new `objective_group`. **That starts the count again**, for all work of the flow.
+- **The first run fixes the policy.** If you later change `max_objective_runs`, `max_objective_cost_usd` or `reserve_usd`, every further run for that work is refused, also if you raised the number: `objective limit: max_objective_runs was 3 in the first run and is 5 now`. To go on, put the old number back, or give the flow a new `objective_group`. **That starts the count again**, for all work of the flow.
 - **Text and numbers are different.** `-set number=7` gives the text `"7"`, which isn't the 7 of `-data '{"number": 7}'` or of a trigger. They have separate budgets.
 - **The cost limit stops when it doesn't know.** If a call ends without a known cost, no further call for this work starts. That is the opposite of `max_cost_usd`. So don't use it with custom commands. A [council](councils.md) can't have it at all.
 - Each call reserves its amount first, also when several run at once. With $0.80 spent, a limit of $1 and a reserve of $0.50, the next call is refused, although $0.20 is left:

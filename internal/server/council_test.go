@@ -426,7 +426,7 @@ func TestCouncilLimitsKeepVerdicts(t *testing.T) {
 
 	c.limits("max_objective_runs: 8")
 	c.want(judged, ticket.Routed, "fix")
-	c.fail(store.CouncilNow, "policy differs from prior runs")
+	c.fail(store.CouncilNow, "max_objective_runs was 4 in the first run and is 8 now")
 
 	c.limits("max_objective_runs: 8, objective_group: again")
 	c.want(judged, ticket.Routed, "fix")
