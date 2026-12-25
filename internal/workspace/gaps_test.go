@@ -261,6 +261,83 @@ func TestLinksMadeOrRemovedByTheCall(t *testing.T) {
 	})
 }
 
+func TestTrackedHooksDirectory(t *testing.T) {
+	before := func(dir string) {
+		write(t, dir, ".githooks/pre-commit", "1")
+		run(t, dir, "add", ".")
+		run(t, dir, "commit", "-qm", "hooks")
+		run(t, dir, "config", "core.hooksPath", ".githooks")
+	}
+	testGaps(t, func(dir string) Rules { return protectRules(dir) }, []gap{
+		{"changed", before, func(dir string) { write(t, dir, ".githooks/pre-commit", "2") }, "control .githooks/pre-commit"},
+		{"committed and restored", before, func(dir string) {
+			write(t, dir, ".githooks/pre-commit", "2")
+			run(t, dir, "commit", "-qam", "x")
+			write(t, dir, ".githooks/pre-commit", "1")
+		}, "control .githooks/pre-commit"},
+		{"staged and restored", before, func(dir string) {
+			write(t, dir, ".githooks/pre-commit", "2")
+			run(t, dir, "add", ".githooks")
+			write(t, dir, ".githooks/pre-commit", "1")
+		}, "control .githooks/pre-commit"},
+		{"committed as it was", func(dir string) { before(dir); write(t, dir, ".githooks/pre-commit", "earlier") },
+			func(dir string) { run(t, dir, "commit", "-qam", "x") }, ""},
+	})
+}
+
+// husky does what Husky 9 does on every install. The directory ignores itself.
+func husky(t *testing.T, dir, hook string) {
+	t.Helper()
+	run(t, dir, "config", "core.hooksPath", ".husky/_")
+	write(t, dir, ".husky/_/.gitignore", "*")
+	write(t, dir, ".husky/_/pre-commit", hook)
+}
+
+func TestInstallOfHooksInAWorktree(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		call func(tree string)
+		want string
+	}{
+		{"as in the project", func(tree string) { husky(t, tree, "h") }, ""},
+		{"another hook", func(tree string) { husky(t, tree, "evil") }, "control .husky/_/pre-commit"},
+		{"one more hook", func(tree string) { husky(t, tree, "h"); write(t, tree, ".husky/_/pre-push", "x") }, "control .husky/_/pre-push"},
+		{"committed", func(tree string) {
+			husky(t, tree, "h")
+			run(t, tree, "add", "-f", ".husky/_/pre-commit")
+		}, "control .husky/_/pre-commit"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			// An attached repo has its own checkout, outside the project.
+			for _, attached := range []bool{false, true} {
+				project := guarded(t)
+				source := project
+				if attached {
+					source = guarded(t)
+				}
+				husky(t, source, "h")
+				tree := filepath.Join(project, ".mola", "w")
+				run(t, source, "worktree", "add", "-q", "-b", "mola/r/a", tree)
+				r := protectRules(project)
+				r.Workdir, r.Write = tree, []string{tree}
+				if got := changes(t, r, func() { c.call(tree) }); got != c.want {
+					t.Errorf("attached %t: got %q, want %q", attached, got, c.want)
+				}
+			}
+		})
+	}
+	// Once the hooks are there, the same call may not change them.
+	dir := guarded(t)
+	husky(t, dir, "h")
+	if got := changes(t, protectRules(dir), func() { husky(t, dir, "h") }); got != "" {
+		t.Fatal(got)
+	}
+	if got := changes(t, protectRules(dir), func() { husky(t, dir, "x") }); got != "control .husky/_/pre-commit" {
+		t.Fatal(got)
+	}
+}
+
 // A container can leave files behind that only root can read.
 func TestUnreadableFiles(t *testing.T) {
 	if os.Getuid() == 0 {

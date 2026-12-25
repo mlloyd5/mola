@@ -68,9 +68,10 @@ const maxHashed = 32 << 20
 // a repository can't change where Mola looks afterwards.
 type plan struct {
 	rules   Rules
-	home    string   // paths in here are shown relative to it
-	control []string // files and directories
-	configs []string // Git config files
+	home    string              // paths in here are shown relative to it
+	control []string            // files and directories
+	configs []string            // Git config files
+	sources map[string][]string // for hooks in a checkout, where an install put them before
 	works   []workTree
 	frozen  []frozenTree
 	bases   map[string]string // the commits of checkouts the agent may commit in
@@ -90,6 +91,7 @@ type item struct{ root, name string }
 // checkouts also what Git says about them.
 type state struct {
 	control, protected *tree
+	installed          map[item][]string // versions of new hooks that aren't a change
 	frozen             map[item]string
 	scopes             []scope           // where files are protected
 	absent             map[string]string // submodules there that aren't checked out
@@ -163,7 +165,7 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	errs := []error{controlErr, protectedErr, expectedErr}
 	found := map[string][]item{
 		ChangeProtected: slices.DeleteFunc(protected, func(i item) bool { return expected[i] }),
-		ChangeControl:   control,
+		ChangeControl:   slices.DeleteFunc(control, func(i item) bool { return s.before.installs(i, after.control.files[i]) }),
 		ChangeFrozen:    differ(s.before.frozen, after.frozen),
 	}
 	for _, k := range s.kept {
@@ -187,6 +189,14 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 		}
 	}
 	return out, errors.Join(errs...)
+}
+
+// installs reports a new hook that is the same in the checkout it came from.
+// Tools such as Husky keep hooks in a directory that Git ignores, so a new
+// worktree lacks them until the agent installs the dependencies.
+func (s state) installs(i item, sum string) bool {
+	_, old := s.control.files[i]
+	return !old && slices.Contains(s.installed[i], sum)
 }
 
 // expected returns new files that match a protect pattern but come from
@@ -259,7 +269,7 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 	for i, dir := range r.Write {
 		r.Write[i] = realPath(dir)
 	}
-	p := plan{rules: r, home: r.Workdir, bases: map[string]string{}}
+	p := plan{rules: r, home: r.Workdir, sources: map[string][]string{}, bases: map[string]string{}}
 	project, err := findCheckout(ctx, r.Project)
 	if err != nil {
 		return p, err
@@ -287,6 +297,10 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		if len(r.Control) > 0 {
 			paths := r.controlPaths(project, dir, repo)
 			p.addControl(repo, paths)
+			if repo != nil {
+				paths = append(paths, repo.hooks)
+				p.sources[repo.hooks] = repo.hookSources(project)
+			}
 			w.control = literal(repo, paths)
 		}
 		p.works = append(p.works, w)
@@ -362,8 +376,26 @@ func (p *plan) addControl(repo *checkout, paths []string) {
 	}
 }
 
+// hookSources are the directories where the same hooks are in the project's own
+// checkout and in the main one of the repository. There are none for hooks
+// outside the checkout, which all worktrees share.
+func (c *checkout) hookSources(project *checkout) []string {
+	rel, err := filepath.Rel(c.root, c.hooks)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil
+	}
+	var out []string
+	if project != nil && project.common == c.common && project.root != c.root {
+		out = append(out, filepath.Join(project.root, rel))
+	}
+	if main := filepath.Dir(c.common); filepath.Base(c.common) == ".git" && main != c.root {
+		out = append(out, filepath.Join(main, rel))
+	}
+	return unique(out)
+}
+
 func (p plan) capture(ctx context.Context) (state, error) {
-	s := state{control: newTree(), protected: newTree(), frozen: map[item]string{}, absent: map[string]string{}}
+	s := state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, absent: map[string]string{}}
 	for _, path := range p.control {
 		if err := s.control.add(path); err != nil {
 			return s, err
@@ -375,6 +407,13 @@ func (p plan) capture(ctx context.Context) (state, error) {
 			return s, err
 		}
 		s.control.files[item{"", path}] = config
+	}
+	for hooks, sources := range p.sources {
+		for _, dir := range sources {
+			if err := s.addInstalled(hooks, dir); err != nil {
+				return s, err
+			}
+		}
 	}
 	for _, w := range p.works {
 		if len(p.rules.Protect) == 0 {
@@ -400,6 +439,19 @@ func (p plan) capture(ctx context.Context) (state, error) {
 		s.listed = append(s.listed, touched...)
 	}
 	return s, nil
+}
+
+func (s state) addInstalled(hooks, source string) error {
+	return eachFile(source, func(path string) error {
+		rel, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		sum, err := fingerprint(path)
+		i := item{"", filepath.Join(hooks, rel)}
+		s.installed[i] = append(s.installed[i], sum)
+		return err
+	})
 }
 
 // read adds every file of a scope, including ones Git ignores. Git's own

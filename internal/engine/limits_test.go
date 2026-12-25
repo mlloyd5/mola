@@ -167,6 +167,24 @@ fi`
 	gitT(t, lib, "show-ref", "--verify", "refs/heads/feature/x")
 }
 
+// Husky keeps Git hooks in a directory that each install writes anew.
+func TestWorktreeAgentMayInstallHooks(t *testing.T) {
+	const flow = "steps:\n  x: {parallel: {agent: a, prompt: hi, count: 1, worktree: true}}\n"
+	const install = `git config core.hooksPath .husky/_; mkdir -p .husky/_; echo '*' >.husky/_/.gitignore; echo ':' >.husky/_/pre-commit`
+	for script, want := range map[string]string{install: "ok", install + "; echo evil >>.husky/_/pre-commit": "violation"} {
+		e, fl := limitedProject(t, "access: edit", script, flow)
+		dir := e.Project.Dir
+		gitT(t, dir, "config", "core.hooksPath", ".husky/_")
+		must(t, os.MkdirAll(filepath.Join(dir, ".husky/_"), 0o755))
+		must(t, os.WriteFile(filepath.Join(dir, ".husky/_/.gitignore"), []byte("*\n"), 0o644))
+		must(t, os.WriteFile(filepath.Join(dir, ".husky/_/pre-commit"), []byte(":\n"), 0o644))
+		r, _ := runFlow(t, e, fl, nil)
+		if c := onlyCall(t, e, r.ID); c.Outcome != want {
+			t.Errorf("%s: %+v", want, c)
+		}
+	}
+}
+
 // Cleaning a build directory with clones in it is ordinary work.
 func TestAgentMayDeleteANestedRepository(t *testing.T) {
 	e, fl := limitedProject(t, "access: edit, protect: ['**/*_test.go']", "rm -rf .build dep", oneCall)
