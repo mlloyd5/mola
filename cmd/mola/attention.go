@@ -356,8 +356,13 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	}
 	if state == workUnapproved {
 		to := r.Decision.Flow + " in " + p.name
-		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, judges: true, ask: "Approve " + t.ID + " to run " + r.Decision.Flow + "?",
-			does: "approve to run " + to, to: "run " + to, run: func(ctx context.Context) (string, error) {
+		ask, does := "Approve "+t.ID+" to run "+r.Decision.Flow, "approve to run "+to
+		if was := scan.Redact(t.ApprovedFlow); was != "" && slices.Contains(t.Labels, label) {
+			ask += " instead of " + was
+			does = "approve again, to run " + to + ", instead of " + was
+		}
+		e.actions = append(e.actions, action{key: "a", verb: "approve", tickets: true, judges: true, ask: ask + "?",
+			does: does, to: "run " + to, run: func(ctx context.Context) (string, error) {
 				return "Approved " + t.ID, withSource(ctx, func(src ticket.Source) error {
 					return ticket.Approve(ctx, src, eng.Project, server.Verdicts(eng.Store), t, r.Decision)
 				})

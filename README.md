@@ -42,7 +42,7 @@ In another terminal pointing to the same project, run:
 
 | Screen | Shows |
 |---|---|
-| **1 Attention** | Interrupted or quarantined deliveries, stale and failed runs, winners ready to promote, finished tickets to review, approved tickets no rule matches, tickets to approve, and projects that don't load |
+| **1 Attention** | Interrupted or quarantined deliveries, stale and failed runs, winners ready to promote, finished tickets to review, approved tickets no rule matches, tickets the [council](#routing-by-council) gave up on, tickets to approve, and projects that don't load |
 | **2 Work** | Each project's tickets with their state, flow and priority (needs [routes](#routing-tickets)) |
 | **3 Live** | Current agent calls, including parallel branches and judges |
 | **4 Flows** | Steps, edges and active nodes |
@@ -55,7 +55,7 @@ The footer lists the decisions available for the selected row. **Each one asks f
 
 | Key | Decision |
 |---|---|
-| `a` approve, `h` hold | Add or remove a ticket's approval label. Approving fails if the ticket was edited after you read it |
+| `a` approve, `h` hold | Add or remove a ticket's approval label. Approving is for the flow named in the question, and fails if the ticket was edited after you read it or now goes to another flow |
 | `c` complete, `r` release | Close a ticket after checking its finished run, or give it back to run again |
 | `f` close filed | List the open tickets that run created, one per line with its title, and close exactly those. `y` works once the whole list has been on screen |
 | `r` retry, `a` ack | Same as `mola inbox retry` and `ack` |

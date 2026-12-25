@@ -232,7 +232,9 @@ Details the SQL leaves open:
   `{"kind","other"}`; `claim` `{"owner"}`; `release` `{"from"}`; `defer`
   `{"until"}` or `{}`. Any kind may also carry `"note"`: the dashboard's
   complete is one `close` event with the note "Operator accepted Mola run
-  <id>". Every note gets a `ticket_search` row with field `note`.
+  <id>", and its close one with "Closed from the Mola dashboard without
+  doing it" and the operator's reason, if any. Every note gets a
+  `ticket_search` row with field `note`.
 - **Search rows.** An edit deletes and re-inserts the rows of the fields it
   changed. A field that had no text has no row, so nothing is deleted: the
   delete scans the whole table. Note rows are only added.
@@ -476,9 +478,15 @@ CLI calls `internal/ticketdb` directly for everything else. `mola serve`
 shares one source between its ticket flows, so a source must be safe for
 concurrent use.
 
-The operator actions `Approve`, `Hold`, `Release` and `Complete` take a
-`Source`. The ticket trigger (`internal/trigger/ticket.go`), `mola route`
-(`cmd/mola/route.go`) and the dashboard (`cmd/mola/attention.go`) use one;
+The operator actions `Approve`, `Hold`, `Release`, `Complete` and `Close`
+take a `Source`. `Approve` also takes the council's verdicts and the decision
+the operator saw. It decides the route again and refuses a ticket that now
+goes to another flow, since a new verdict changes neither the ticket nor its
+revision. Approving several marked tickets is one `Approve` for each, so each
+records its own flow and one refusal doesn't stop the rest.
+
+The ticket trigger (`internal/trigger/ticket.go`), `mola route`
+(`cmd/mola/route.go`) and the dashboard (`cmd/mola/attention.go`) use a `Source`;
 `cmd/mola/fleet.go` only uses `ClaimPrefix` and the state names.
 
 `internal/ticketdb` imports `internal/ticket` for `Ticket`, `Guard`, `Change`
@@ -1139,6 +1147,8 @@ Tests that show nothing changed:
   (only Beads' event ID used it), and `Approve`'s second routing decision,
   which can't differ once the event ID, which moves with labels, type and
   priority, is unchanged; `Approve` no longer takes the decision seen.
+  Routing by council brought both back, because a verdict can change while
+  the ticket doesn't.
 - Tests that drove the dashboard and `route -all` through a stub `bd` now
   use native projects; `route -all` writes a secret and an escape into a
   title with SQL, as a hand-edited file or a secret learned after the write

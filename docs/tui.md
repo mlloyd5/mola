@@ -104,7 +104,7 @@ While anything is marked, a mark column appears, and decision keys act on the ma
  5 marked: a approve  x close  h hold   esc unmark   ↑↓ select   ←→ tabs   q quit
 ```
 
-The question is about a list, with one line for each row, even if only one is marked: what will happen to it and, for a ticket, its flow and title. Approving several starts with a count for each flow. Marked rows that don't offer the decision are left alone, and the question says how many:
+The question is about a list, with one line for each row, even if only one is marked: what will happen to it and, for a ticket, its flow and title. Approving several starts with a count for each flow. Marked rows that don't offer the decision are left alone, and the question says how many. When you approve, it also says how many of those wait for the [council](../README.md#routing-by-council), since they have no flow yet:
 
 ```text
  MOLA  / mission control    16:38:56
@@ -125,9 +125,11 @@ The question is about a list, with one line for each row, even if only one is ma
  ↑↓ scroll   y yes   esc cancel
 ```
 
-Each row is then decided in turn, with the same checks as on its own. A parent ticket is closed after its children, whatever the order of the list. The message line counts how many succeeded and shows the first failure. A run whose filed tickets couldn't all be closed counts as failed, and the message names the ones kept. Rows that failed stay marked, so you can try them again, unless you have opened another screen or project meanwhile.
+Each ticket is approved for the flow on its line and no other. One that was approved for another flow before says so, as in `approve again, to run plan in web, instead of fix`. If a ticket goes elsewhere while the question is open, for example because the council judged it again, that ticket is refused and the rest are approved.
 
-**A mark holds for the row as you saw it.** If a marked ticket's text, labels, state or flow changes, or another run takes the row over, the mark is dropped and the message line says `Changed, so unmarked:` with the ticket's ID, the latest first. If that was the last mark, decision keys do nothing until you choose a row, by moving, marking or opening one, or press `Esc`; otherwise a key meant for the marked rows would act on the selected one. If you opened a ticket's text and it has changed since, approving, completing or closing the marked rows is refused until you read it again or unmark it.
+Each row is decided in turn, with the same checks as on its own. A parent ticket is closed after its children, whatever the order of the list. The message line counts how many succeeded and shows the first failure. A run whose filed tickets couldn't all be closed counts as failed, and the message names the ones kept. Rows that failed stay marked, so you can try them again, unless you have opened another screen or project meanwhile.
+
+**A mark holds for the row as you saw it.** If a marked ticket's text, labels, state or flow changes, also through a council's verdict, or another run takes the row over, the mark is dropped and the message line says `Changed, so unmarked:` with the ticket's ID, the latest first. If that was the last mark, decision keys do nothing until you choose a row, by moving, marking or opening one, or press `Esc`; otherwise a key meant for the marked rows would act on the selected one. If you opened a ticket's text and it has changed since, approving, completing or closing the marked rows is refused until you read it again or unmark it.
 
 For example, after a planning run whose tickets you don't want, mark the project row and press `x`: tickets that someone is working on are skipped, and the rest are closed with one reason.
 
@@ -216,7 +218,7 @@ What needs you, across the current project and every project in `mola projects`.
 | `council` | A ticket whose [council](../README.md#routing-by-council) gave no verdict, and that Mola stopped trying. The detail line says why and what to do: `mola triage` tries again, unless the ticket is at the council's run limit. | `h` hold if approved, `x` close |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |
 
-Rows appear in that order, with `interrupted` and `quarantined` together. A ticket whose run failed appears once, as `failed`, with the decisions for a `review` ticket. Tickets that still have the approval label also offer `h` hold.
+Rows appear in that order, with `interrupted` and `quarantined` together, and `unrouted` and `council` too. A ticket whose run failed appears once, as `failed`, with the decisions for a `review` ticket. Tickets that still have the approval label also offer `h` hold.
 
 A failed run disappears by itself once a later run of the same flow for the same event, ticket or schedule is running or has succeeded. Winners that failed verification aren't listed.
 
@@ -264,10 +266,10 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 | `in progress` | Started, but not by a run that this project knows | `h` hold if approved |
 | `waiting` | Blocked, deferred (with or without a date) or assigned to someone | `h` hold if approved, `x` close |
 
-- **Approve** adds the approval label for the flow in the question. If the ticket later goes to another flow, it is `unapproved` again. If you opened the ticket's text with `Enter` and the ticket has changed since, in any way, `a` asks nothing and says `… changed since you read it; press enter to read it again`, on Work and Attention alike. If you never opened it, what counts is the row as shown when you pressed `a`. A change while the question is open fails the approval, so you can't approve text or a flow you haven't seen.
+- **Approve** adds the approval label for the flow in the question. If the ticket later goes to another flow, it is `unapproved` again, the detail line names both flows, and the question asks to run the new one `instead of` the old. A `triaging` ticket has no flow yet, so it can't be approved. If you opened the ticket's text with `Enter` and the ticket has changed since, in any way, `a` asks nothing and says `… changed since you read it; press enter to read it again`, on Work and Attention alike. If you never opened it, what counts is the row as shown when you pressed `a`. A change while the question is open fails the approval, so you can't approve text or a flow you haven't seen.
 - **Hold** removes the label. It doesn't stop a run that has started.
 - **Complete** closes the ticket and notes the accepted run. It follows the same rule as approve. Approving a ticket, and a run claiming or noting it, change it too, so if you read it before the run, read it again before completing it.
-- **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved.
+- **Release** is offered while the ticket is still assigned to a run. It clears the assignee and reopens the ticket, which runs again if it is still approved for the flow it goes to.
 - **Close filed** is offered when the run filed open tickets no one has claimed. It lists them, one `ID  title` line each, and closes exactly those; one claimed or edited since stays open. Complete and release say how many filed tickets will stay open, since their row, and with it `f`, goes away: after that, `mola ticket close -filed-by <run>` closes them.
 - **Close** closes a ticket nobody should work on, adding `Closed from the Mola dashboard without doing it` and your optional reason to its notes. It follows the same rule as approve. On a ticket held by a finished run, the run is also removed from Attention. A ticket with open children can't be closed before them; [mark](#deciding-for-several-rows) them all to close them together.
 - **Run now** [starts a worker](#starting-work) for the ticket's flow.

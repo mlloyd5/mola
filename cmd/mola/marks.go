@@ -234,9 +234,13 @@ func (m dashboard) ask(key string, selected entry) (*prompt, string) {
 		rows = []entry{selected}
 	}
 	var items []item
+	unjudged := 0 // rows that have no flow to approve until the council's verdict
 	for _, r := range rows {
 		it, ok := r.offer(key)
 		if !ok {
+			if strings.HasPrefix(r.state, workTriaging+" ") {
+				unjudged++
+			}
 			continue
 		}
 		if it.judges && m.changed(r) {
@@ -245,14 +249,26 @@ func (m dashboard) ask(key string, selected entry) (*prompt, string) {
 		items = append(items, it)
 	}
 	if len(items) > 0 {
-		return question(items, len(rows)-len(items), len(marked) > 0), ""
+		return question(items, len(rows)-len(items), unjudged, len(marked) > 0), ""
 	}
 	for _, r := range m.screen.rows {
 		if it, ok := r.offer(key); ok && len(marked) > 0 {
-			return nil, fmt.Sprintf("None of the %d marked can %s", len(marked), it.verb)
+			return nil, fmt.Sprintf("None of the %d marked can %s%s", len(marked), it.verb, waitForCouncil(it.verb, unjudged))
 		}
 	}
 	return nil, ""
+}
+
+// waitForCouncil says that n of the rows can't be approved because the
+// council comes first. Other decisions don't need its verdict.
+func waitForCouncil(verb string, n int) string {
+	switch {
+	case n == 0 || verb != "approve":
+		return ""
+	case n == 1:
+		return "; 1 waits for the council"
+	}
+	return fmt.Sprintf("; %d wait for the council", n)
 }
 
 // typed sets the text and checks it for every item, so that nothing starts
@@ -276,7 +292,10 @@ func (p *prompt) typed(text string) {
 // with what happens to it, because the question has no room to say it. That
 // goes for a single one too: the cursor has usually moved on to another row,
 // and a delivery's number is the same in two projects.
-func question(items []item, skipped int, marked bool) *prompt {
+//
+// skipped is how many other marked rows it leaves alone, unjudged of them
+// because the council comes first.
+func question(items []item, skipped, unjudged int, marked bool) *prompt {
 	p := &prompt{items: items, marks: marked}
 	stopped, workers := false, map[string]bool{}
 	var also []string
@@ -323,11 +342,12 @@ func question(items []item, skipped int, marked bool) *prompt {
 			p.ask += " " + s
 		}
 	}
+	why := waitForCouncil(items[0].verb, unjudged)
 	switch {
 	case skipped == 1:
-		p.ask += " 1 other marked can't and is left alone."
+		p.ask += " 1 other marked can't and is left alone" + why + "."
 	case skipped > 1:
-		p.ask += fmt.Sprintf(" %d other marked can't and are left alone.", skipped)
+		p.ask += fmt.Sprintf(" %d other marked can't and are left alone%s.", skipped, why)
 	}
 	if p.input != "" {
 		p.typed("")
