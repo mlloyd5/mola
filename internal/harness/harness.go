@@ -150,7 +150,7 @@ func (c Command) Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("harness command is empty")
 	}
 	r, err := proc.Run(ctx, proc.Cmd{Name: argv[0], Args: argv[1:], Dir: req.Workdir, Env: req.Env,
-		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
+		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout, Whole: true})
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: %w", argv[0], err)
 	}

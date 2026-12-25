@@ -71,7 +71,7 @@ func streamJSON(ctx context.Context, req Request, name string, args []string, pa
 		done <- err
 	}()
 	r, err = proc.Run(ctx, proc.Cmd{Name: name, Args: args, Dir: req.Workdir, Env: req.Env, Unset: req.Unset,
-		Stdin: strings.NewReader(req.Prompt), Stdout: writer, Timeout: req.Timeout})
+		Stdin: strings.NewReader(req.Prompt), Stdout: writer, Timeout: req.Timeout, Whole: true})
 	writer.Close()
 	return r, <-done, err
 }

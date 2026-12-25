@@ -4,8 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
@@ -299,5 +302,24 @@ func TestAgentHashIgnoresUnsetLimits(t *testing.T) {
 		} else {
 			seen[h] = true
 		}
+	}
+}
+
+// Otherwise what an agent left running could edit files once they were compared.
+func TestNothingOfTheAgentRunsAfterTheComparison(t *testing.T) {
+	e, fl := limitedProject(t, "protect: ['*_test.go']", `(sleep 2; echo x >>main_test.go; echo x >late) >/dev/null 2>&1 & echo $! >"$MOLA_PROJECT/pid"`, oneCall)
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	b, err := os.ReadFile(filepath.Join(e.Project.Dir, "pid"))
+	must(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	must(t, err)
+	for deadline := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("still running")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.Project.Dir, "late")); err == nil {
+		t.Error("it went on after the call")
 	}
 }

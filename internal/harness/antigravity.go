@@ -43,7 +43,7 @@ func (Antigravity) Run(ctx context.Context, req Request) (Result, error) {
 	if err := agyCheck(ctx, req); err != nil {
 		return Result{Outcome: Failed, Detail: req.quote(err.Error()), CostKnown: true}, fmt.Errorf("agy was not started: %w", err)
 	}
-	r, err := proc.Run(ctx, proc.Cmd{Name: "agy", Args: agyArgs(req, req.Prompt), Dir: req.Workdir, Env: req.Env, Unset: req.Unset, Timeout: req.Timeout})
+	r, err := proc.Run(ctx, proc.Cmd{Name: "agy", Args: agyArgs(req, req.Prompt), Dir: req.Workdir, Env: req.Env, Unset: req.Unset, Timeout: req.Timeout, Whole: true})
 	out, parseErr := readAgy(r.Stdout)
 	res := out.result(req)
 	if err != nil {

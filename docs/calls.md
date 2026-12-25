@@ -62,6 +62,8 @@ Purged prompts also leave the [search index](memory.md). The calls and their has
 
 A call, script or trigger that Mola stops is asked to exit first (`SIGTERM`), along with everything it started. Whatever is still running after 5 seconds is killed. This gives an agent CLI time to save its session and end its own commands.
 
+The same goes for what an agent CLI leaves running in the background when it exits by itself: a dev server, or a script that would edit a file later. Mola ends it before it [compares the workspace](agent-limits.md#what-mola-compares). What a script or hook of yours leaves running goes on.
+
 Neither signal reaches a process that has moved to its own process group. **Claude Code does this for command hooks**, so a hook that is running when Mola stops the call can finish later. Make such hooks short, or give them their own timeout.
 
 ## Git variables

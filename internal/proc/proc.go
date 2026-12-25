@@ -23,6 +23,7 @@ type Cmd struct {
 	Timeout time.Duration
 	Stdout  io.Writer // optional streaming destination instead of buffering Result.Stdout
 	Stderr  io.Writer // optional tee for stderr (e.g. logs)
+	Whole   bool      // once it exits, end what it left running in its process group
 }
 
 type Result struct {
@@ -43,6 +44,8 @@ var stopGrace = 5 * time.Second
 // A command that Mola stops gets SIGTERM, then SIGKILL after stopGrace. The
 // error is Mola's own reason, ErrTimeout or the cause of ctx, whatever the
 // command printed or exited with on its way out.
+//
+// What a command leaves running in the background goes on, unless c.Whole.
 func Run(ctx context.Context, c Cmd) (Result, error) {
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -85,6 +88,9 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 		endGroup(cmd.Process.Pid, stopped.Add(stopGrace))
 		return res, context.Cause(ctx)
 	}
+	if c.Whole && cmd.Process != nil && syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) == nil {
+		endGroup(cmd.Process.Pid, time.Now().Add(stopGrace))
+	}
 	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return res, context.Cause(ctx) // cancelled before it started
 	}
@@ -96,7 +102,7 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	return res, err
 }
 
-// endGroup waits for what a stopped leader left behind and kills it at the
+// endGroup waits for what a leader that is gone left behind and kills it at the
 // deadline. The leader's ID can't be reused while its group has members.
 func endGroup(pid int, deadline time.Time) {
 	for syscall.Kill(-pid, 0) == nil {

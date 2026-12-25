@@ -35,7 +35,7 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 		unset = append(unset[:len(unset):len(unset)], claudeEffortEnv)
 	}
 	r, err := proc.Run(ctx, proc.Cmd{Name: argv[0], Args: argv[1:], Dir: req.Workdir, Env: req.Env, Unset: unset,
-		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
+		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout, Whole: true})
 	out, parseErr := readClaude(r.Stdout)
 	res := out.result(req)
 	if err != nil {

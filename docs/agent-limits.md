@@ -102,6 +102,7 @@ Mola's state directory, `.claude/worktrees/` and other worktrees of the same rep
 - Files that Git ignores, unless they are control files, or match `protect` and were there before the call.
 - The files of a submodule that isn't checked out. A new commit recorded for it counts only if a pattern matches the submodule's own path.
 - Anything outside the directories above, branches and tags that an agent makes from a worktree that Mola created, and commits an `edit` agent makes on a branch that isn't checked out when the call ends.
+- What a process does after the call. Mola [ends what the agent left running](calls.md#how-mola-stops-a-call) before it compares, but can't find a process that moved to its own process group, such as one started with `setsid`. It can still change a file later.
 - Mola's databases. Agents write to them legitimately, through `mola ticket`.
 - Everything but control files, if the workdir isn't in a Git repository. `mola validate` says so. `protect` needs Git, and without it the call doesn't start.
 
