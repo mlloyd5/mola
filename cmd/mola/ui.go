@@ -72,6 +72,8 @@ type dashboard struct {
 	message                 string
 	confirm                 *prompt
 	marked                  map[string]mark // rows chosen with space, by key
+	dropped                 []string        // names of marks that a refresh dropped, latest first
+	lost                    bool            // it dropped the last one, and no row was chosen since
 	title                   string
 	text                    []string // a patch or ticket, shown instead of rows
 	offset                  int
@@ -238,7 +240,7 @@ func (m dashboard) below() []string {
 		detail = displayName(m.screen.rows[m.pos].detail)
 	}
 	out := []string{muted.Render(" " + detail)}
-	msg := m.wrapped(m.eng.Store.Secrets.Redact(m.message))
+	msg := m.wrapped(m.eng.Store.Secrets.Redact(m.notice()))
 	most := 3
 	if m.height < 12 {
 		most = 1
@@ -465,14 +467,16 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			default:
 				m.tab = int(key[0] - '1')
 			}
-			m.run, m.marked = "", nil
+			m.run = ""
+			m.unmark()
 			if !m.busy {
 				m.message = ""
 			}
 			cmd = m.show()
 		case "o":
 			if m.tab > tabWork && m.nextProject() {
-				m.run, m.marked = "", nil
+				m.run = ""
+				m.unmark()
 				cmd = m.show()
 			}
 		case "g":
@@ -480,12 +484,15 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = m.loadTickets()
 			}
 		case "j", "down":
+			m.lost = false
 			m.selectRow(m.pos + 1)
 		case "k", "up":
+			m.lost = false
 			m.selectRow(m.pos - 1)
 		case "enter", "t":
 			switch {
 			case key == "enter" && row.text != nil:
+				m.lost = false // this row was chosen
 				m.title, m.offset = row.title, 0
 				m.text = m.wrap(row.text)
 				m.opened(row)
@@ -493,7 +500,8 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.message = ""
 				}
 			case key == "enter" && row.tab != 0:
-				m.tab, m.marked = row.tab, nil
+				m.tab = row.tab
+				m.unmark()
 				cmd = m.show()
 			case row.run != "":
 				if row.eng != nil {
@@ -503,14 +511,16 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = m.show()
 			}
 		case "esc":
-			if m.run == "" && m.markCount() > 0 {
-				m.marked = nil
-				break
-			}
 			if m.run != "" {
 				m.run = ""
 				cmd = m.show()
 				m.selected = m.back
+			} else {
+				had := m.markCount() > 0
+				m.unmark()
+				if had {
+					break // the message goes with the next one
+				}
 			}
 			if !m.busy {
 				m.message = ""

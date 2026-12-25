@@ -127,7 +127,7 @@ The question is about a list, with one line for each row: what will happen to it
 
 Each row is then decided in turn, with the same checks as on its own. A parent ticket is closed after its children, whatever the order of the list. The message line counts how many succeeded and shows the first failure. Rows that failed stay marked, so you can try them again.
 
-**A mark holds for the row as you saw it.** If a marked ticket's text, labels, state or flow changes, or another run takes the row over, the mark is dropped and the message line says `… changed and was unmarked`. If you opened a ticket's text and it has changed since, approving, completing or closing the marked rows is refused until you read it again or unmark it.
+**A mark holds for the row as you saw it.** If a marked ticket's text, labels, state or flow changes, or another run takes the row over, the mark is dropped and the message line says `Changed, so unmarked:` with the ticket's ID, the latest first. If that was the last mark, decision keys do nothing until you choose a row, by moving, marking or opening one, or press `Esc`; otherwise a key meant for the marked rows would act on the selected one. If you opened a ticket's text and it has changed since, approving, completing or closing the marked rows is refused until you read it again or unmark it.
 
 For example, after a planning run whose tickets you don't want, mark the project row and press `x`: tickets that someone is working on are skipped, and the rest are closed with one reason.
 

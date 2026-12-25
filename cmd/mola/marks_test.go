@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
@@ -36,6 +38,8 @@ func (c *console) edit(project, id, text string) {
 	_, err := c.store(project).Edit(c.t.Context(), ticketdb.Operator, id, ticket.Guard{}, ticketdb.Edit{Description: &text})
 	c.check(err)
 }
+
+func sorted(s ...string) []string { slices.Sort(s); return s }
 
 func (c *console) approved(project, id string) bool {
 	c.t.Helper()
@@ -78,7 +82,7 @@ func TestMarksDropWhenTheRowChanges(t *testing.T) {
 	c.check(err)
 	got := c.refresh()
 	c.marks(1)
-	if !strings.Contains(got, "changed and were unmarked") || !strings.Contains(c.m.message, tk[0].ID) || !strings.Contains(c.m.message, tk[2].ID) {
+	if ids := sorted(tk[0].ID, tk[2].ID); !strings.Contains(got, "Changed, so unmarked: "+ids[0]+", "+ids[1]) || strings.Contains(got, "Nothing is marked") {
 		t.Fatal(got)
 	}
 	c.decide("a")
@@ -94,7 +98,7 @@ func TestMarksDropWhenTheRowChanges(t *testing.T) {
 	eng, err := c.m.sites[1].engine()
 	c.check(err)
 	c.check(eng.Store.Enqueue(t.Context(), "fix", "", "", []event.Event{now.Event(src.EventID(now), ticket.Decision{})}))
-	if got := c.refresh(); !strings.Contains(got, tk[1].ID+" changed and was unmarked") {
+	if got := c.refresh(); !strings.Contains(got, "Changed, so unmarked: "+tk[1].ID+". Nothing is marked now") {
 		t.Fatal(got)
 	}
 	c.marks(0)
@@ -109,7 +113,7 @@ func TestMarkDropsWhenRetryIsInterrupted(t *testing.T) {
 	c.mark("#1")
 	c.check(c.m.eng.Store.Resolve(t.Context(), 1, "retry"))
 	c.interrupted("e1", "run-two")
-	if got := c.refresh(); !strings.Contains(got, "#1 changed and was unmarked") {
+	if got := c.refresh(); !strings.Contains(got, "Changed, so unmarked: #1.") {
 		t.Fatal(got)
 	}
 	c.marks(0)
@@ -126,14 +130,15 @@ func TestBatchRefusesATicketThatJustChanged(t *testing.T) {
 	if c.approved("web", tk[0].ID) || !c.approved("web", tk[1].ID) {
 		t.Fatal("approved the wrong ticket:", c.m.message)
 	}
-	want := "Approve: 1 done, 1 failed and still marked. First: " + tk[0].ID + " changed since you read it"
+	want := "Approve: 1 done, 1 failed. First: " + tk[0].ID + " changed since you read it"
 	if !strings.Contains(c.m.message, want) || len(c.m.marked) != 1 {
 		t.Fatal(c.m.message, c.m.marked)
 	}
-	// The result stays readable when the change arrives.
-	c.refresh()
-	if c.marks(0); !strings.Contains(c.m.message, want) || !strings.Contains(c.m.message, "was unmarked") {
-		t.Fatal(c.m.message)
+	// The result stays readable when the change arrives, and doesn't claim
+	// that the row is still marked.
+	got := strings.Join(strings.Fields(c.refresh()), " ")
+	if c.marks(0); !strings.Contains(got, "Changed, so unmarked: "+tk[0].ID) || !strings.Contains(got, " · "+want) || strings.Contains(got, "still marked") {
+		t.Fatal(got)
 	}
 }
 
@@ -146,9 +151,101 @@ func TestFailuresAreMarkedOnTheirOwnList(t *testing.T) {
 	cmd := c.press("y")
 	c.press("1")
 	c.update(cmd())
-	if len(c.m.marked) != 0 || !strings.Contains(c.m.message, "1 failed") {
+	if len(c.m.marked) != 0 || !strings.HasPrefix(c.m.message, "Approve: 1 done, 1 failed. First: ") {
 		t.Fatal(c.m.marked, c.m.message)
 	}
+}
+
+// Another project can have a flow, and so a row, of the same name.
+func TestFailuresAreMarkedInTheirOwnProject(t *testing.T) {
+	c := newConsole(t)
+	for _, p := range []string{"api", "web"} {
+		c.write(p+"/flows/other.yaml", "trigger: {type: script, command: 'true'}\nsteps:\n  s: {shell: 'true'}\n")
+	}
+	c.m.eng.Project, _ = config.Load(filepath.Join(c.root, "api"))
+	fakeLaunch(t, func(*config.Project, []string) *worker { return nil })
+	c.m.tab = tabFlows
+	c.refresh()
+	c.press("*")
+	c.marks(2)
+	cmd := c.decideBatch("n")
+	c.press("o")
+	c.refresh()
+	if c.update(cmd()); c.m.project() != "web" || len(c.m.marked) != 0 || !strings.HasPrefix(c.m.message, "2 failed. ") {
+		t.Fatal(c.m.project(), c.m.marked, c.m.message)
+	}
+}
+
+// Only the last few names fit, so the latest come first, and the notice goes
+// when the marks do.
+func TestDroppedMarksAreCounted(t *testing.T) {
+	var titles []string
+	for i := range 10 {
+		titles = append(titles, fmt.Sprintf("Idea %d", i))
+	}
+	c, tk := onWork(t, titles...)
+	c.press("*")
+	for _, x := range tk[:9] {
+		c.edit("web", x.ID, "delete everything")
+		if got := c.refresh(); !strings.Contains(got, "Changed, so unmarked: "+x.ID) {
+			t.Fatal(got)
+		}
+	}
+	if got := c.text(); !strings.Contains(got, tk[5].ID+" and 5 more") {
+		t.Fatal(got)
+	}
+	// Marked again, a row isn't one that was unmarked.
+	c.mark(tk[8].ID)
+	if got := c.text(); !strings.Contains(got, "unmarked: "+tk[7].ID) || !strings.Contains(got, " and 4 more") {
+		t.Fatal(got)
+	}
+	if c.press("esc"); c.m.marked != nil || strings.Contains(c.text(), "unmarked") {
+		t.Fatal(c.text())
+	}
+}
+
+// A key pressed for marks that a refresh has just dropped must not act on the
+// row under the cursor, which nobody chose.
+func TestKeyAfterTheLastMarkIsDropped(t *testing.T) {
+	c, tk := onWork(t, "One", "Two")
+	for name, choose := range map[string]func(){
+		"move":  func() { c.press("k") },
+		"read":  func() { c.press("enter"); c.press("esc") },
+		"esc":   func() { c.press("esc") },
+		"space": func() { c.space() },
+	} {
+		c.mark(tk[0].ID)
+		c.edit("web", tk[0].ID, "delete everything before "+name)
+		c.refresh()
+		c.choose(tk[1].ID)
+		if c.press("a"); c.m.confirm != nil || !strings.Contains(c.text(), tk[0].ID+". Nothing is marked now; move or press esc") {
+			t.Fatal(name, c.text())
+		}
+		choose()
+		if c.press("a"); c.m.confirm == nil && name != "move" {
+			t.Fatal(name, "did not choose a row:", c.text())
+		}
+		c.press("esc")
+		c.press("esc")
+		c.press("esc")
+		if c.m.confirm != nil || c.m.marked != nil || c.m.message != "" || c.m.dropped != nil {
+			t.Fatal(name, c.text())
+		}
+	}
+}
+
+// Looking at a run isn't leaving the list, and its rows aren't changes.
+func TestMarksSurviveATimeline(t *testing.T) {
+	c := newConsole(t)
+	c.finish(c.m.eng.Store, "run-one", "manual:1", "{}", store.StatusFailed, "broke")
+	c.finish(c.m.eng.Store, "run-two", "manual:2", "{}", store.StatusFailed, "broke")
+	c.refresh()
+	c.press("*")
+	c.press("t")
+	c.refresh()
+	c.press("esc")
+	c.refresh()
+	c.marks(2)
 }
 
 // Quitting kills a decision that is under way, so q asks for another q.
@@ -488,7 +585,7 @@ func TestBatchClosesParentsAfterChildren(t *testing.T) {
 	depth := []string{"Other epic", "Epic", "Story", "Task one", "Task two"}
 	slices.SortFunc(items, func(a, b item) int { return slices.Index(depth, a.title) - slices.Index(depth, b.title) })
 	c.update(c.press("enter")())
-	if want := "Close: 4 done, 1 failed and still marked. First: " + other.ID; !strings.HasPrefix(c.m.message, want) {
+	if want := "Close: 4 done, 1 failed. First: " + other.ID; !strings.HasPrefix(c.m.message, want) {
 		t.Fatal(c.m.message)
 	}
 	c.refresh()
