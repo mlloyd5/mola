@@ -104,10 +104,11 @@ type state struct {
 	scopes             []scope           // where files are protected
 	absent             map[string]string // submodules there that aren't checked out
 	listed             []listed
+	ignore             map[string]*ignoreRules // of frozen checkouts before the call, by their top
 }
 
 func newState() *state {
-	return &state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, unfiltered: map[item]string{}, plain: map[item]stamp{}, absent: map[string]string{}}
+	return &state{control: newTree(), protected: newTree(), installed: map[item][]string{}, frozen: map[item]string{}, unfiltered: map[item]string{}, plain: map[item]stamp{}, ignore: map[string]*ignoreRules{}, absent: map[string]string{}}
 }
 
 // Take records everything that r forbids changing. In a run, ctx is the one that
@@ -178,6 +179,7 @@ func (s *Snapshot) keep(ctx context.Context) error {
 func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	ctx = context.WithValue(ctx, trustedKey{}, s.trusted)
 	after := newState()
+	after.ignore = s.before.ignore
 	err := s.plan.captureControl(ctx, after)
 	if err != nil {
 		return nil, err

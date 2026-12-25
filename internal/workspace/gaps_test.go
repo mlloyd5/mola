@@ -61,6 +61,13 @@ func testGaps(t *testing.T, rules func(dir string) Rules, cases []gap) {
 
 func TestFrozenCheckoutHidesNothing(t *testing.T) {
 	newPackage := func(dir string) { write(t, dir, "pkg/a.go", "a\n"); write(t, dir, "pkg/b.go", "b\n") }
+	// The second directory brought its own rule before the call.
+	ignoring := func(dir string) {
+		write(t, dir, ".gitignore", "build/\n.env\nsettings.local.json\n")
+		run(t, dir, "commit", "-qam", "ignore")
+		write(t, dir, "build/old.o", "x")
+		write(t, dir, "cache/.gitignore", "*\n")
+	}
 	testGaps(t, frozenRules, []gap{
 		{"changed in an untracked directory", newPackage, func(dir string) { write(t, dir, "pkg/a.go", "x\n") }, "frozen pkg/a.go"},
 		{"deleted there", newPackage, func(dir string) { os.Remove(filepath.Join(dir, "pkg/a.go")) }, "frozen pkg/a.go"},
@@ -79,7 +86,25 @@ func TestFrozenCheckoutHidesNothing(t *testing.T) {
 		{"info/exclude", nil, func(dir string) {
 			write(t, dir, ".git/info/exclude", "evil.go\n")
 			write(t, dir, "evil.go", "x")
-		}, "control .git/info/exclude"},
+		}, "control .git/info/exclude, frozen evil.go"},
+		{"new directory that ignores itself", nil, func(dir string) {
+			write(t, dir, "evil/.gitignore", "*\n")
+			write(t, dir, "evil/deep/evil.go", "x")
+			write(t, dir, "evil/.env", "ignored before\n")
+		}, "frozen evil/.gitignore, frozen evil/deep/evil.go"},
+		{"old file hidden by a new rule", nil, func(dir string) {
+			write(t, dir, ".gitignore", ".mola/\n.env\nsettings.local.json\ndirty.go\n")
+		}, "frozen .gitignore"},
+		{"ignored before, not any more", ignoring, func(dir string) {
+			os.Remove(filepath.Join(dir, ".gitignore"))
+			write(t, dir, "build/new.o", "x")
+		}, "frozen .gitignore"},
+		{"ignored before, with new rules inside", ignoring, func(dir string) {
+			write(t, dir, "build/.gitignore", "!*\n")
+			write(t, dir, "build/new.o", "x")
+			write(t, dir, "cache/new", "x")
+			clone(t, dir, "build/dep")
+		}, ""},
 		{"staged differently, file unchanged", func(dir string) {
 			write(t, dir, "main.go", "1\n")
 			run(t, dir, "add", "main.go")
@@ -509,7 +534,7 @@ func TestSubmodulesAreCompared(t *testing.T) {
 		{"frozen, hidden in the submodule", dirty, func(dir string) {
 			write(t, dir, ".git/modules/lib/info/exclude", "evil.go\n")
 			write(t, dir, "lib/evil.go", "x")
-		}, "frozen .git/modules/lib/info/exclude"},
+		}, "frozen .git/modules/lib/info/exclude, frozen lib/evil.go"},
 		{"frozen, nothing changed", dirty, func(string) {}, ""},
 		{"frozen, new repository", func(dir string) { run(t, dir, "init", "-q", "own"); write(t, dir, "own/a", "1") },
 			func(dir string) { write(t, dir, "own/a", "2") }, "frozen own/a"},

@@ -63,11 +63,42 @@ func (t frozenTree) specs() []string {
 	return append(specs, otherCheckouts)
 }
 
+// list returns the tracked files of t and the untracked ones that Git doesn't
+// ignore. After the call it goes by the rules from before it: a new directory can
+// bring a .gitignore that hides all of it.
+func (t frozenTree) list(ctx context.Context, s *state) ([]entry, error) {
+	// Another part of the checkout can be frozen too, without the same exceptions.
+	// The first is the state directory.
+	now, err := readIgnoreRules(ctx, t.repo, append(exclude(t.repo, t.skip[0]), otherCheckouts))
+	if err != nil {
+		return nil, err
+	}
+	before := s.ignore[t.repo.root]
+	if before == nil { // it is before the call, or the call made this repository
+		s.ignore[t.repo.root] = now
+	}
+	if before == nil || before.same(now) {
+		return lsFiles(ctx, t.repo.root, []string{"--others", "--exclude-standard"}, t.specs())
+	}
+	entries, err := lsFiles(ctx, t.repo.root, []string{"--others"}, t.specs())
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.untracked() {
+			names = append(names, e.name)
+		}
+	}
+	ignored, err := before.ignored(ctx, names)
+	return slices.DeleteFunc(entries, func(e entry) bool { return e.untracked() && ignored[e.name] }), err
+}
+
 // add records what is not as it was committed, with the content of each file.
 // Files that Git ignores are not compared.
 func (t frozenTree) add(ctx context.Context, bases map[string]string, s *state) ([]listed, error) {
 	out := s.frozen
-	entries, err := lsFiles(ctx, t.repo.root, []string{"--others", "--exclude-standard"}, t.specs())
+	entries, err := t.list(ctx, s)
 	if err != nil {
 		return nil, err
 	}

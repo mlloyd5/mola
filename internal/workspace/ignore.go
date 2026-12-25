@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,11 @@ func readIgnoreRules(ctx context.Context, repo *checkout, leaveOut []string) (*i
 		r.global = filepath.Join(repo.root, r.global)
 	}
 	return r, err
+}
+
+// same reports whether both have the same rules.
+func (r *ignoreRules) same(other *ignoreRules) bool {
+	return maps.Equal(r.files, other.files) && r.info == other.info && r.global == other.global
 }
 
 // readRegular reads a file as Git reads its rules: it doesn't follow links.

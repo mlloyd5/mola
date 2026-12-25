@@ -44,6 +44,7 @@ func TestForbiddenChangesFailTheCall(t *testing.T) {
 	}{
 		{"read", "access: read", "echo x >>main.go", "although access is read: main.go"},
 		{"read, nothing changed", "access: read", ":", ""},
+		{"read, new directory that ignores itself", "access: read", "mkdir evil; echo '*' >evil/.gitignore; echo x >evil/evil.go", "although access is read: evil/.gitignore, evil/evil.go"},
 		{"none", "access: none", "git commit -qm x --allow-empty", "although access is none: HEAD, refs/heads/"},
 		{"edit", "access: edit", "echo x >>main.go; git commit -qam x", ""},
 		{"edit config", "access: edit", "echo x >>main.go; echo '#' >>mola.yaml", "control files: mola.yaml"},
