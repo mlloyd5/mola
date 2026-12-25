@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -137,7 +138,8 @@ func TestStartingSeveralFlows(t *testing.T) {
 
 	c.mark("a-cron   ·", "b-script   ·", "c-script   ·")
 	c.press("n")
-	if got := c.text(); !strings.Contains(got, "Poll now 3 marked, as listed above? Starts 3 workers, one per flow") || !strings.Contains(got, "b-script  poll b-script in api") {
+	if got := c.text(); !strings.Contains(got, "Poll now 3 marked, as listed above? Starts 3 workers, one per flow") || !strings.Contains(got, "b-script  poll b-script in api") ||
+		!strings.Contains(got, "a-cron  poll a-cron in api, which runs only if a scheduled time has passed") {
 		t.Fatal(got)
 	}
 	c.update(c.press("y")())
@@ -157,6 +159,59 @@ func TestStartingSeveralFlows(t *testing.T) {
 	c.update(c.decideBatch("n")())
 	if got := c.m.message; got != "Poll a-cron in api failed: no room for a log" {
 		t.Error(got)
+	}
+}
+
+// Marking some of a flow's tickets doesn't hold back the others, so the
+// question must name them. One mark is no different.
+func TestRunNowNamesTheTicketsNotMarked(t *testing.T) {
+	c := newConsole(t)
+	var tk []ticketdb.Ticket
+	for i := range 14 {
+		tk = append(tk, c.create("web", ticketdb.New{Title: fmt.Sprintf("Ready %02d", i), Type: "bug", Labels: []string{"approved"}}))
+	}
+	c.create("web", ticketdb.New{Title: "Not approved", Type: "bug"})
+	c.create("api", ticketdb.New{Title: "Elsewhere", Type: "bug", Labels: []string{"approved"}})
+	c.m.tab, c.m.height = tabWork, 40
+	c.refresh()
+	c.choose("Ready 00")
+	c.press("n")
+	if got := c.m.confirm.ask; got != "Start a worker for fix in web now? It polls once, runs everything ready for that flow, and keeps going if you quit." {
+		t.Fatal(got)
+	}
+	c.press("esc")
+	for marked, want := range map[int]string{1: "It polls once, runs everything ready for that flow,",
+		2: "Run now 2 marked, as listed above? Starts 1 worker, which keeps going if you quit. A ticket flow's worker runs everything ready for it, not only what is marked."} {
+		for i := range marked {
+			c.mark(tk[i].ID)
+		}
+		c.press("n")
+		got := c.text()
+		if !strings.Contains(strings.Join(strings.Fields(got), " "), want) || !strings.Contains(got, tk[0].ID+"  poll fix in web  ·  Ready 00") {
+			t.Fatal(got)
+		}
+		_, rest, ok := strings.Cut(got, "Ready but not marked, and will run too:")
+		if n := 14 - marked - 10; !ok || strings.Count(rest, "  poll fix in web  ·  Ready ") != 10 || !strings.Contains(rest, fmt.Sprintf("and %d more", n)) ||
+			strings.Contains(rest, tk[0].ID) || strings.Contains(rest, "Not approved") || strings.Contains(rest, "Elsewhere") {
+			t.Fatal(got)
+		}
+		c.press("esc")
+		c.press("esc")
+	}
+}
+
+// One line of inputs goes to every manual flow, which the question must say.
+func TestSeveralManualFlowsGetTheSameInputs(t *testing.T) {
+	c := newConsole(t)
+	c.write("api/flows/ask.yaml", "steps:\n  s: {shell: 'true'}\n")
+	c.write("api/flows/deploy.yaml", "steps:\n  s: {shell: 'true'}\n")
+	c.m.eng.Project, _ = config.Load(filepath.Join(c.root, "api"))
+	c.m.tab = tabFlows
+	c.refresh()
+	c.mark("ask   ·", "deploy   ·")
+	c.press("n")
+	if got := c.m.confirm.ask; !strings.HasSuffix(got, " The same inputs go to every manual flow.") {
+		t.Fatal(got)
 	}
 }
 

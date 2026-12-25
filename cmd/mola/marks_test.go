@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
@@ -396,6 +397,60 @@ func TestBatchRetryAsksAboutWorkers(t *testing.T) {
 	}
 }
 
+// Whether a stale run's worker has stopped is the operator's to check too.
+func TestMarkFailedAsksAboutWorkers(t *testing.T) {
+	c := newConsole(t)
+	for _, id := range []string{"old-one", "old-two"} {
+		old := time.Now().Add(-time.Hour)
+		c.check(c.m.eng.Store.CreateRun(t.Context(), &store.Run{ID: id, Flow: "fix", EventID: "manual:" + id, Event: "{}", Status: store.StatusRunning, StartedAt: old}))
+		c.check(c.m.eng.Store.StartStep(t.Context(), id, 1, "s", "shell", 1, old))
+	}
+	c.refresh()
+	c.choose("old-one")
+	c.press("m")
+	if got := c.m.confirm.ask; got != "Worker stopped and effects checked? Mark manual run old-one failed?" {
+		t.Fatal(got)
+	}
+	c.press("esc")
+	c.press("*")
+	c.press("m")
+	if got := c.m.confirm.ask; got != "Workers stopped and effects checked? Mark failed 2 marked, as listed above?" {
+		t.Fatal(got)
+	}
+}
+
+// Delivery numbers are per project, and the cursor has left the marked row,
+// so the question about a single mark is listed too.
+func TestOneMarkIsNamed(t *testing.T) {
+	c := newConsole(t)
+	c.interrupted("e1", "api-run")
+	home := c.m.eng
+	web, err := config.Load(filepath.Join(c.root, "web"))
+	c.check(err)
+	db, err := store.Open(filepath.Join(web.Settings.StateDir, "mola.db"))
+	c.check(err)
+	c.m.sites[1].eng = &engine.Engine{Project: web, Store: db}
+	c.m.eng = c.m.sites[1].eng
+	c.interrupted("e1", "web-run")
+	c.m.eng = home
+	c.refresh()
+	c.mark("#1")
+	if c.m.pos != 1 {
+		t.Fatal(c.text())
+	}
+	c.press("r")
+	if got := c.text(); !strings.Contains(got, "Run #1 again from the start?") || !strings.Contains(got, "#1  run fix in api again from the start") {
+		t.Fatal(got)
+	}
+	c.update(c.press("y")())
+	if d, err := home.Store.Delivery(t.Context(), "fix", "e1"); err != nil || d.State == "review" {
+		t.Fatal(d, err)
+	}
+	if d, err := db.Delivery(t.Context(), "fix", "e1"); err != nil || d.State != "review" {
+		t.Fatal(d, err)
+	}
+}
+
 // After any decision the marks are gone, so the next key can't reach rows
 // left over from it, and one row still says which others it leaves alone.
 func TestMarksClearAfterOneRow(t *testing.T) {
@@ -524,6 +579,9 @@ func TestBatchCloseFiledListsEveryTicket(t *testing.T) {
 	c.refresh()
 	c.mark("Bug for run-one", "Bug for run-two")
 	c.press("f")
+	if got := c.m.confirm.ask; got != "Close filed 2 marked, as listed above? Any claimed or edited since stay open." {
+		t.Fatal(got)
+	}
 	if c.press("y") != nil || c.m.confirm == nil {
 		t.Fatal("y ran before the list was read")
 	}

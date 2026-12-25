@@ -43,6 +43,8 @@ type action struct {
 	// the same one start it once.
 	worker string
 	start  func(text string) (*worker, error)
+	// ready lists the tickets that worker would run now, marked or not.
+	ready func() []item
 }
 
 // do carries out the action with what the operator typed, if it asked.
@@ -365,7 +367,9 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 			}})
 	}
 	if state == workRouted || state == workQueued {
-		e.actions = append(e.actions, pollNow(eng, p.name, r.flow()))
+		n := pollNow(eng, p.name, r.flow())
+		n.ready = readyFor(s.board.sites[p].rows, r.flow(), n.does)
+		e.actions = append(e.actions, n)
 	}
 	if state != workRunning && state != workInProgress {
 		e.actions = append(e.actions, closeTicket(eng, p.name, t, r, withSource, settle))
