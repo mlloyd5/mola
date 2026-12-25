@@ -545,6 +545,57 @@ func TestBatchCloseFiledListsEveryTicket(t *testing.T) {
 	}
 }
 
+// A run that keeps a filed ticket isn't done: the result says which and why,
+// for one run or several, and the row can be tried again.
+func TestCloseFiledSaysWhatItKept(t *testing.T) {
+	c := newConsole(t)
+	bugs, filed := map[string]string{}, map[string][]ticketdb.Ticket{}
+	for _, run := range []string{"run-one", "run-two"} {
+		bug := c.create("api", ticketdb.New{Title: "Bug for " + run, Type: "bug", Labels: []string{"approved"}})
+		bugs[run] = bug.ID
+		_, err := c.store("api").Claim(t.Context(), ticketdb.Actor{Run: run}, bug.ID, "1")
+		c.check(err)
+		c.finish(c.m.eng.Store, run, bug.ID+"@1", `{"issue":"`+bug.ID+`"}`, store.StatusSucceeded, "")
+		for i := range 2 {
+			tk, err := c.store("api").Create(t.Context(), ticketdb.Actor{Run: run}, ticketdb.New{Title: fmt.Sprint("follow-up ", i)})
+			c.check(err)
+			filed[run] = append(filed[run], tk)
+		}
+	}
+	c.refresh()
+	c.mark("Bug for run-one", "Bug for run-two")
+	c.press("f")
+	kept := filed["run-one"][0]
+	c.edit("api", kept.ID, "worth doing")
+	c.update(c.press("y")())
+	want := "Close filed: 1 done, 1 failed. First: " + bugs["run-one"] + ": closed 1 of the 2 tickets run run-one filed; kept " + kept.ID + ": "
+	if !strings.HasPrefix(c.m.message, want) || c.get("api", kept.ID).Status != ticketdb.StatusOpen {
+		t.Fatal(c.m.message)
+	}
+	c.refresh()
+	if rows := c.m.markedRows(); len(rows) != 1 || rows[0].name() != bugs["run-one"] {
+		t.Fatal(rows)
+	}
+
+	// Alone it says the same, and the next try has the text as it is now.
+	c.press("esc")
+	c.choose("Bug for run-one")
+	c.press("f")
+	if got := c.m.confirm.ask; got != "Close the 1 ticket listed above? Any claimed or edited since stay open." {
+		t.Fatal(got)
+	}
+	c.edit("api", kept.ID, "worth doing soon")
+	c.update(c.press("y")())
+	if !strings.HasPrefix(c.m.message, "closed 0 of the 1 ticket run run-one filed; kept "+kept.ID) {
+		t.Fatal(c.m.message)
+	}
+	c.refresh()
+	c.update(c.decideBatch("f")())
+	if c.m.message != "Closed 1 ticket run run-one filed" || c.get("api", kept.ID).Status != ticketdb.StatusClosed {
+		t.Fatal(c.m.message)
+	}
+}
+
 // A planning run's epic is often listed above its children, and a parent
 // can't close before them. One decision still closes them all.
 func TestBatchClosesParentsAfterChildren(t *testing.T) {
