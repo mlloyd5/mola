@@ -93,7 +93,6 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
 		}
 	}
-	var broken *workspace.BrokenError // stops the step, whatever other branches could do
 	for i, b := range specs {
 		results[i] = BranchResult{Index: i, Agent: b.Agent}
 		info := &BranchInfo{Index: i, Agent: b.Agent}
@@ -126,23 +125,17 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			checkout, err := batch.Create(ctx, wd, rs.ctx.RunDir, rs.ctx.RunID, name)
 			if err != nil {
 				results[i].Error = err.Error()
-				errors.As(err, &broken)
 				continue
 			}
 			info.Workdir, info.Branch = checkout.Dir, checkout.Branch
 			results[i].Worktree, results[i].Branch, results[i].checkout = checkout.Root, checkout.Branch, checkout
-			if err := workspace.Apply(ctx, checkout.Root, patch); err != nil {
+			if err := checkout.Apply(ctx, patch); err != nil {
 				results[i].Error = err.Error()
 			} else if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
-				errors.As(err, &broken)
 			}
 		}
 		results[i].Workdir = info.Workdir
-	}
-	if broken != nil {
-		state.Branches = results
-		return stepResult{}, fmt.Errorf("step %s: %w", st.ID, broken)
 	}
 
 	conc := pa.Concurrency

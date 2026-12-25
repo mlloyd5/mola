@@ -208,7 +208,7 @@ func TestCheckpointNeedsItsFilters(t *testing.T) {
 		t.Error("none of the changed files needs it:", err)
 	}
 	write(t, w.Root, "x.big", "big\nmore\n")
-	if _, err := w.Checkpoint(t.Context(), path+"2", nil); err == nil || !strings.Contains(err.Error(), "wrong content for x.big: its Git filter up is turned off") || !strings.Contains(err.Error(), "before hook of its first agent") {
+	if _, err := w.Checkpoint(t.Context(), path+"2", nil); err == nil || !strings.Contains(err.Error(), "wrong content: x.big needs the Git filter up, which is turned off") || !strings.Contains(err.Error(), "before hook of that agent") {
 		t.Error(err)
 	}
 }
@@ -268,6 +268,11 @@ func TestPartialCloneOfTheOwner(t *testing.T) {
 	}
 	write(t, w.Root, "main.go", "edited\n")
 	if _, err := w.Checkpoint(t.Context(), filepath.Join(t.TempDir(), "p"), nil); err != nil {
+		t.Error(err)
+	}
+	trust := &Trust{}
+	trust.Begin(t.Context(), true, dir)
+	if _, err := (&Batch{Backend: Git, Trust: trust}).Create(t.Context(), dir, t.TempDir(), "r", "c"); err != nil {
 		t.Error(err)
 	}
 }
@@ -426,9 +431,8 @@ func TestRedirectedRepository(t *testing.T) {
 				s.Changes(ctx)
 			}
 			w.Inspect(ctx)
-			var broken *BrokenError
-			if _, err := (&Batch{Backend: Git, Trust: trust}).Create(ctx, w.Repo, t.TempDir(), "r", "c"); !errors.As(err, &broken) || !strings.Contains(err.Error(), "changed control files: ") {
-				t.Error(err)
+			for _, from := range []string{w.Repo, w.Root} { // Git may not get far here either
+				(&Batch{Backend: Git, Trust: trust}).Create(ctx, from, t.TempDir(), "r", "c"+filepath.Base(from))
 			}
 			if _, err := os.Stat(ran); err == nil {
 				t.Error("something of the agent's ran")

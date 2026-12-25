@@ -1,14 +1,17 @@
 package workspace
 
 import (
-	"errors"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Git looks at the files before it removes a worktree, which can start what
@@ -115,6 +118,9 @@ func TestTrustEndsWhenTheFirstAgentStarts(t *testing.T) {
 	has("filter.hook.clean")
 	run(t, dir, "config", "filter.agent.clean", "cat")
 	batch.Trust.Begin(t.Context(), true, w.Root)
+	if _, err := batch.Create(t.Context(), w.Root, t.TempDir(), "r", "c"); err != nil {
+		t.Error(err)
+	}
 	has("filter.hook.clean")
 }
 
@@ -127,171 +133,312 @@ func touching(t *testing.T, dir, name, ran string) {
 	}
 }
 
-// Creating a worktree runs what the repository's config and hooks name, so
-// whoever changed them after the first agent started, Mola makes none. For an
-// agent with only protect, nothing else tells.
-func TestNoWorktreeOfAChangedRepository(t *testing.T) {
-	for _, c := range []struct {
-		name   string
-		change func(t *testing.T, dir, ran string)
-		want   string // "" if the worktree is made
-	}{
-		{"nothing", func(t *testing.T, dir, _ string) { run(t, dir, "branch", "other"); write(t, dir, "main.go", "x\n") }, ""},
-		{"config", func(t *testing.T, dir, ran string) { run(t, dir, "config", "core.fsmonitor", "touch "+ran) }, ".git/config. If a step"},
-		{"hook", func(t *testing.T, dir, ran string) { touching(t, dir, ".git/hooks/post-checkout", ran) }, ".git/hooks/post-checkout. If a step"},
-		{"attributes", func(t *testing.T, dir, _ string) { write(t, dir, ".git/info/attributes", "* text\n") }, ".git/info/attributes. If"},
-		{"LFS server", func(t *testing.T, dir, _ string) { write(t, dir, ".lfsconfig", "[lfs]\n\turl = http://localhost:1\n") }, ".lfsconfig. If"},
-		{"replaced", func(t *testing.T, dir, _ string) {
-			remove(t, dir, ".git")
-			run(t, dir, "init", "-q")
-			run(t, dir, "commit", "-qm", "x", "--allow-empty")
-		}, ".git/config"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			ran := filepath.Join(t.TempDir(), "ran")
-			batch := &Batch{Backend: Git, Trust: &Trust{}}
-			project := guarded(t)
-			w, err := batch.Create(t.Context(), project, t.TempDir(), "r", "b")
-			if err != nil {
-				t.Fatal(err)
-			}
-			batch.Trust.Begin(t.Context(), false, project)
-			run(t, project, "config", "user.name", "before") // no agent with limits has started
-			batch.Trust.Begin(t.Context(), true, project)
-			c.change(t, project, ran)
-			var broken *BrokenError
-			_, err = batch.Create(t.Context(), project, t.TempDir(), "r", "c")
-			if c.want == "" && err != nil || c.want != "" && (!errors.As(err, &broken) || !strings.Contains(err.Error(), c.want)) {
-				t.Errorf("%q: %v", c.want, err)
-			}
-			// A worktree of Mola's shares all that, and runs the hooks of the project.
-			if _, err := batch.Create(t.Context(), w.Root, t.TempDir(), "r", "d"); (err == nil) != (c.want == "") {
-				t.Error(err)
-			}
-			if _, err := os.Stat(ran); err == nil {
-				t.Error("it ran")
-			}
-		})
-	}
-}
-
-// A repository that nobody saw before the first agent can be the agent's.
-func TestNoWorktreeOfANewRepository(t *testing.T) {
-	t.Parallel()
-	project := guarded(t)
-	batch := &Batch{Backend: Git, Trust: &Trust{}}
-	batch.Trust.Begin(t.Context(), true, project)
-	clone(t, project, "dep")
-	filterFiles(t, project+"/dep", "cat")
-	var broken *BrokenError
-	if _, err := batch.Create(t.Context(), project+"/dep", t.TempDir(), "r", "b"); !errors.As(err, &broken) || !strings.Contains(err.Error(), "for the first time") {
-		t.Error(err)
-	}
-	ctx := batch.Trust.Begin(t.Context(), true, project+"/dep")
-	c, err := findCheckout(ctx, project+"/dep")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, off, err := c.overrides(ctx); err != nil || !off["a=b"] {
-		t.Error("its filter is trusted", err)
-	}
-}
-
-// Git takes some hooks from the new worktree if core.hooksPath is relative, so
-// from what an agent committed.
-func TestCommittedHookDoesNotRun(t *testing.T) {
+// withLimits runs do for both backends, in a repository with what set has done
+// before an agent with limits started. create makes a worktree after that.
+func withLimits(t *testing.T, set func(dir string), do func(t *testing.T, dir string, create func(from string) (*Checkout, error))) {
 	for _, backend := range []string{Git, Worktrunk} {
 		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
 			if _, err := exec.LookPath("wt"); err != nil && backend == Worktrunk {
 				t.Skip("Worktrunk not installed")
 			}
-			dir, owners, agents := guarded(t), filepath.Join(t.TempDir(), "ran"), filepath.Join(t.TempDir(), "ran")
-			run(t, dir, "config", "core.hooksPath", ".husky")
-			touching(t, dir, ".husky/post-checkout", owners)
-			run(t, dir, "add", ".husky")
-			run(t, dir, "commit", "-qm", "hooks")
-			batch := &Batch{Backend: backend, Trust: &Trust{}}
-			w, err := batch.Create(t.Context(), dir, t.TempDir(), "r", "b")
-			if err != nil {
-				t.Fatal(err)
+			dir, trust := guarded(t), &Trust{}
+			if set != nil {
+				set(dir)
 			}
-			batch.Trust.Begin(t.Context(), true, w.Root, dir)
-			for _, tree := range []string{dir, w.Root} {
-				touching(t, tree, ".husky/post-index-change", agents)
-				run(t, tree, "add", ".husky")
-				run(t, tree, "commit", "-qm", "x")
-				if tree == dir {
-					os.Remove(filepath.Join(tree, ".husky/post-index-change"))
-				}
-				os.Remove(owners)
-				os.Remove(agents)
-				if _, err := (&Batch{Backend: backend, Trust: batch.Trust}).Create(t.Context(), tree, t.TempDir(), "r", "c"+filepath.Base(tree)); err != nil {
-					t.Error(err)
-				}
-				if _, err := os.Stat(owners); err != nil {
-					t.Error("the owner's hook didn't run")
-				}
-				if _, err := os.Stat(agents); err == nil {
-					t.Error("the agent's hook ran")
-				}
+			create := func(from string) (*Checkout, error) {
+				return (&Batch{Backend: backend, Trust: trust}).Create(t.Context(), from, t.TempDir(), "r", fmt.Sprint(time.Now().UnixNano()))
 			}
+			trust.Begin(t.Context(), true, dir)
+			do(t, dir, create)
 		})
 	}
 }
 
-// What a call commits is as good as what it leaves on disk: the next worktree
-// starts from there. Any other file that it may not change is no such danger.
-func TestWhichChangesStopNewWorktrees(t *testing.T) {
-	commit := func(t *testing.T, dir, name string) {
-		write(t, dir, name, "x\n")
-		run(t, dir, "add", "-f", name)
+// onlyInWorktrees includes a file with this config, but not in the checkout itself.
+func onlyInWorktrees(t *testing.T, dir, config string) {
+	t.Helper()
+	write(t, dir, "ci.gitconfig", config)
+	run(t, dir, "config", "includeIf.gitdir:**/worktrees/**.path", "../ci.gitconfig")
+}
+
+// Whatever way an agent finds to plant a hook, creating a worktree doesn't run it.
+func TestNewWorktreeRunsNoHook(t *testing.T) {
+	commit := func(t *testing.T, dir, path string) {
+		run(t, dir, "add", "-f", path)
 		run(t, dir, "commit", "-qm", "x")
 	}
-	readOnly := func(w *Checkout) Rules {
-		r := protectRules(w.Root)
-		r.Frozen = []Frozen{{Dir: w.Repo, Whole: true}}
-		return r
-	}
-	protect := func(w *Checkout) Rules { return protectRules(w.Root, "*_test.go") }
-	for _, c := range []struct {
-		name  string
-		rules func(w *Checkout) Rules
-		call  func(t *testing.T, w *Checkout)
-		want  string
+	for name, c := range map[string]struct {
+		before func(dir string)
+		plant  func(t *testing.T, dir, hook, ran string) (from string)
 	}{
-		{"committed hook", protect, func(t *testing.T, w *Checkout) { commit(t, w.Root, ".husky/x"); remove(t, w.Root, ".husky/x") }, "changed control files: .husky/x"},
-		{"staged LFS server", protect, func(t *testing.T, w *Checkout) {
-			write(t, w.Root, ".lfsconfig", "[lfs]\n")
-			run(t, w.Root, "add", ".lfsconfig")
-			remove(t, w.Root, ".lfsconfig")
-		}, "changed control files: .lfsconfig"},
-		{"protected file", protect, func(t *testing.T, w *Checkout) { commit(t, w.Root, "main_test.go") }, ""},
-		{"commit in the project", readOnly, func(t *testing.T, w *Checkout) { run(t, w.Repo, "commit", "-qm", "x", "--allow-empty") }, "moved HEAD of "},
-		{"file in the project", readOnly, func(t *testing.T, w *Checkout) { write(t, w.Repo, "main.go", "x\n") }, ""},
+		"on disk": {nil, func(t *testing.T, dir, hook, ran string) string {
+			touching(t, dir, ".git/hooks/"+hook, ran)
+			return dir
+		}},
+		"config": {nil, func(t *testing.T, dir, hook, ran string) string {
+			touching(t, dir, "h/"+hook, ran)
+			run(t, dir, "config", "core.hooksPath", dir+"/h")
+			return dir
+		}},
+		"commit": {func(dir string) { run(t, dir, "config", "core.hooksPath", ".githooks") }, func(t *testing.T, dir, hook, ran string) string {
+			touching(t, dir, ".githooks/"+hook, ran)
+			commit(t, dir, ".githooks")
+			return dir
+		}},
+		"commit, by an include for worktrees": {func(dir string) {
+			onlyInWorktrees(t, dir, "[core]\n\thooksPath = .githooks\n")
+		}, func(t *testing.T, dir, hook, ran string) string {
+			touching(t, dir, ".githooks/"+hook, ran)
+			commit(t, dir, ".githooks")
+			return dir
+		}},
+		"new include": {func(dir string) { onlyInWorktrees(t, dir, "") }, func(t *testing.T, dir, hook, ran string) string {
+			touching(t, dir, "h/"+hook, ran)
+			write(t, dir, "ci.gitconfig", "[core]\n\thooksPath = "+dir+"/h\n")
+			return dir
+		}},
+		"husky": {func(dir string) { husky(t, dir, "h") }, func(t *testing.T, dir, hook, ran string) string {
+			touching(t, dir, ".husky/"+hook, ran)
+			write(t, dir, ".husky/_/"+hook, "#!/bin/sh\nexec "+dir+"/.husky/"+hook+"\n")
+			if err := os.Chmod(dir+"/.husky/_/"+hook, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			commit(t, dir, ".husky/_")
+			return dir
+		}},
+		"new repository": {nil, func(t *testing.T, dir, hook, ran string) string {
+			if _, err := os.Stat(dir + "/dep"); err != nil {
+				clone(t, dir, "dep")
+			}
+			touching(t, dir, "dep/.git/hooks/"+hook, ran)
+			return dir + "/dep"
+		}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			withLimits(t, c.before, func(t *testing.T, dir string, create func(string) (*Checkout, error)) {
+				ran := filepath.Join(t.TempDir(), "ran")
+				var from string
+				for _, hook := range []string{"post-checkout", "post-index-change", "reference-transaction"} {
+					from = c.plant(t, dir, hook, ran)
+				}
+				os.Remove(ran) // committing them ran some
+				w, err := create(from)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := create(w.Root); err != nil {
+					t.Error(err)
+				}
+				if _, err := os.Stat(ran); err == nil {
+					t.Error("it ran")
+				}
+				// It would have run otherwise.
+				if _, err := (&Batch{Backend: Git}).Create(t.Context(), from, t.TempDir(), "r", "x"); err != nil {
+					t.Error(err)
+				}
+				if _, err := os.Stat(ran); err != nil {
+					t.Error("this shows nothing:", err)
+				}
+			})
+		})
+	}
+}
+
+// Nor a file monitor or a filter. It fails if a file needs that.
+func TestNewWorktreeRunsNoNewFilter(t *testing.T) {
+	needed := func(dir string) { write(t, dir, ".git/info/attributes", "* filter=x\n") }
+	owners := func(dir string) {
+		needed(dir)
+		run(t, dir, "config", "filter.x.smudge", "tr a-z A-Z")
+	}
+	set := func(key string) func(dir, program string) {
+		return func(dir, program string) { run(t, dir, "config", key, program) }
+	}
+	for name, c := range map[string]struct {
+		before func(dir string)
+		plant  func(dir, program string)
+		want   string // in main.go, or "" for an error
+	}{
+		"monitor":     {nil, set("core.fsmonitor"), "m\n"},
+		"not needed":  {nil, set("filter.x.smudge"), "m\n"},
+		"only clean":  {needed, set("filter.x.clean"), "m\n"},
+		"new":         {needed, set("filter.x.smudge"), ""},
+		"new process": {needed, set("filter.x.process"), ""},
+		"new include": {func(dir string) { needed(dir); onlyInWorktrees(t, dir, "") }, func(dir, program string) {
+			write(t, dir, "ci.gitconfig", "[filter \"x\"]\n\tsmudge = "+program+"\n")
+		}, ""},
+		"known":   {owners, func(_, _ string) {}, "M\n"},
+		"changed": {owners, set("filter.x.smudge"), "M\n"},
+		"removed": {owners, func(dir, _ string) { run(t, dir, "config", "--unset", "filter.x.smudge") }, "M\n"},
+		"known, by an include for worktrees": {func(dir string) {
+			needed(dir)
+			onlyInWorktrees(t, dir, "[filter \"x\"]\n\tsmudge = tr a-z A-Z\n")
+		}, func(_, _ string) {}, "M\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withLimits(t, c.before, func(t *testing.T, dir string, create func(string) (*Checkout, error)) {
+				ran := filepath.Join(t.TempDir(), "ran")
+				touching(t, filepath.Dir(ran), "program", ran)
+				c.plant(dir, filepath.Dir(ran)+"/program")
+				os.Remove(ran)
+				w, err := create(dir)
+				if c.want != "" && err != nil || c.want == "" && (err == nil || !strings.Contains(err.Error(), "needs the Git filter x, which is turned off") || !strings.Contains(err.Error(), "repos: in mola.yaml")) {
+					t.Fatal(err)
+				}
+				if err == nil && readFile(t, w.Root+"/main.go") != c.want {
+					t.Error(readFile(t, w.Root+"/main.go"))
+				}
+				if list, err := command(t.Context(), dir, Git, "worktree", "list"); err != nil || c.want == "" && strings.Contains(list, "\n") {
+					t.Error("one is left:", list, err)
+				}
+				if _, err := os.Stat(ran); err == nil {
+					t.Error("it ran")
+				}
+			})
+		})
+	}
+}
+
+// The patch of an earlier round can bring files that need a filter as well.
+func TestAppliedPatchRunsNoNewFilter(t *testing.T) {
+	withLimits(t, nil, func(t *testing.T, dir string, create func(string) (*Checkout, error)) {
+		ran := filepath.Join(t.TempDir(), "ran")
+		run(t, dir, "config", "filter.x.smudge", "touch '"+ran+"'; cat")
+		for name, fine := range map[string]bool{"a.txt": true, "a.big": false} {
+			w, err := create(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			patch := "diff --git a/.gitattributes b/.gitattributes\nnew file mode 100644\n--- /dev/null\n+++ b/.gitattributes\n@@ -0,0 +1 @@\n+*.big filter=x\n" +
+				"diff --git a/" + name + " b/" + name + "\nnew file mode 100644\n--- /dev/null\n+++ b/" + name + "\n@@ -0,0 +1 @@\n+x\n"
+			if err := w.Apply(t.Context(), []byte(patch)); (err == nil) != fine || !fine && !strings.Contains(err.Error(), "a.big needs the Git filter x") {
+				t.Error(name, err)
+			}
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Error("it ran")
+		}
+	})
+}
+
+// A filter of the owner's own config can still go by that of the repository.
+func TestNewWorktreeStartsNothingOfAnAgentThroughLFS(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("GIT_TERMINAL_PROMPT", "0")
+	run(t, t.TempDir(), "lfs", "install", "--skip-repo")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("LFS-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	set := func(dir string) {
+		write(t, dir, ".gitattributes", "*.bin filter=lfs\n")
+		write(t, dir, "a.bin", "content\n")
+		run(t, dir, "add", ".")
+		run(t, dir, "commit", "-qm", "large file")
+		run(t, dir, "remote", "add", "origin", "ssh://git@127.0.0.1:1/x")
+	}
+	for name, c := range map[string]struct {
+		config map[string]string
+		gone   bool // the file has to be downloaded
+	}{
+		"ssh":       {map[string]string{"core.sshCommand": "PROGRAM"}, true},
+		"transfer":  {map[string]string{"lfs.standalonetransferagent": "x", "lfs.customtransfer.x.path": "PROGRAM"}, true},
+		"password":  {map[string]string{"remote.origin.url": server.URL + "/x", "credential.helper": "PROGRAM"}, true},
+		"extension": {map[string]string{"lfs.extension.x.smudge": "PROGRAM", "lfs.extension.x.clean": "cat", "lfs.extension.x.priority": "0"}, false},
+		"exclude":   {map[string]string{"lfs.fetchexclude": "*"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withLimits(t, set, func(t *testing.T, dir string, create func(string) (*Checkout, error)) {
+				ran := filepath.Join(t.TempDir(), "ran")
+				touching(t, filepath.Dir(ran), "program", ran)
+				for key, value := range c.config {
+					run(t, dir, "config", key, strings.ReplaceAll(value, "PROGRAM", filepath.Dir(ran)+"/program"))
+				}
+				if c.gone {
+					remove(t, dir, ".git/lfs/objects")
+				}
+				w, err := create(dir)
+				if (err != nil) != (c.gone || name == "extension") {
+					t.Error(err)
+				}
+				if err == nil && readFile(t, w.Root+"/a.bin") != "content\n" {
+					t.Error("a pointer")
+				}
+				if _, err := os.Stat(ran); err == nil {
+					t.Error("it ran")
+				}
+			})
+		})
+	}
+}
+
+// If LFS is set up too late, the worktree would have pointers in it.
+func TestLFSThatIsSetUpTooLate(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "config"))
+	withLimits(t, func(dir string) {
+		run(t, dir, "lfs", "install", "--local")
+		write(t, dir, ".gitattributes", "*.bin filter=lfs\n")
+		write(t, dir, "a.bin", "content\n")
+		run(t, dir, "add", ".")
+		run(t, dir, "commit", "-qm", "large file")
+		run(t, dir, "lfs", "uninstall", "--local")
+	}, func(t *testing.T, dir string, create func(string) (*Checkout, error)) {
+		run(t, dir, "lfs", "install", "--local")
+		if _, err := create(dir); err == nil || !strings.Contains(err.Error(), "a.bin needs the Git filter lfs, which is turned off") {
+			t.Error(err)
+		}
+	})
+}
+
+// Newer versions of Git can take hooks from config, where core.hooksPath doesn't
+// matter. The tests may run with an older one.
+func TestHooksInConfigAreOff(t *testing.T) {
+	t.Parallel()
+	dir := guarded(t)
+	run(t, dir, "config", "hook.x.command", "true")
+	c, err := findCheckout(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := c.quiet(t.Context())
+	if i := slices.IndexFunc(env, func(s string) bool { return strings.HasSuffix(s, "=hook.x.enabled") }); err != nil || i < 0 || !strings.HasSuffix(env[i+1], "=false") {
+		t.Error(env, err)
+	}
+}
+
+// Until an agent with limits starts, all is as Git does it.
+func TestOwnersHooksRunWithoutLimits(t *testing.T) {
+	for _, backend := range []string{Git, Worktrunk} {
+		t.Run(backend, func(t *testing.T) {
 			t.Parallel()
-			dir := guarded(t)
-			run(t, dir, "config", "core.hooksPath", ".husky")
-			batch := &Batch{Backend: Git, Trust: &Trust{}}
-			w, err := batch.Create(t.Context(), dir, t.TempDir(), "r", "b")
-			if err != nil {
-				t.Fatal(err)
+			if _, err := exec.LookPath("wt"); err != nil && backend == Worktrunk {
+				t.Skip("Worktrunk not installed")
 			}
-			ctx := batch.Trust.Begin(t.Context(), true, w.Root, dir)
-			s, err := Take(ctx, c.rules(w))
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.call(t, w)
-			if found, err := s.Changes(ctx); err != nil || len(found) == 0 {
-				t.Error("missed it", err)
-			}
-			_, err = batch.Create(t.Context(), dir, t.TempDir(), "r", "c")
-			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
-				t.Errorf("%q: %v", c.want, err)
+			dir, ran := guarded(t), filepath.Join(t.TempDir(), "ran")
+			touching(t, dir, ".git/hooks/post-checkout", ran)
+			run(t, dir, "config", "filter.x.smudge", "tr a-z A-Z")
+			write(t, dir, ".git/info/attributes", "* filter=x\n")
+			batch := &Batch{Backend: backend, Trust: &Trust{}}
+			for _, name := range []string{"a", "b"} {
+				w, err := batch.Create(t.Context(), dir, t.TempDir(), "r", name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := readFile(t, w.Root+"/main.go"); got != "M\n" {
+					t.Error(got)
+				}
+				if err := os.Remove(ran); err != nil {
+					t.Error(err)
+				}
+				batch.Trust.Begin(t.Context(), false, dir)
 			}
 		})
 	}

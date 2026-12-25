@@ -105,10 +105,10 @@ func TestFiltersArePerRepository(t *testing.T) {
 		t.Error(got)
 	}
 	ctx := (&Trust{}).Begin(t.Context(), true, dir, lib)
-	for _, repo := range []string{dir, lib} {
+	for repo, program := range map[string]string{dir: "tr a-z A-Z", lib: "tr a-z b-za"} {
 		if c, err := findCheckout(ctx, repo); err != nil {
 			t.Error(err)
-		} else if env, _, err := c.overrides(ctx); err != nil || len(env) > 0 {
+		} else if env, off, err := c.overrides(ctx, "clean"); err != nil || len(off) > 0 || !strings.HasSuffix(env[1], "="+program) {
 			t.Error("another filter runs:", env, err)
 		}
 	}

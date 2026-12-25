@@ -72,15 +72,11 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 	if _, err := w.head(ctx); err != nil {
 		return "", err
 	}
-	ctx, err := w.trusting(ctx)
+	ctx, c, err := w.find(ctx)
 	if err != nil {
 		return "", err
 	}
-	c, err := mustFind(ctx, w.Root)
-	if err != nil {
-		return "", err
-	}
-	env, off, err := c.overrides(ctx)
+	env, off, err := c.overrides(ctx, "clean")
 	if err != nil {
 		return "", err
 	}
@@ -124,7 +120,7 @@ func (w *Checkout) Checkpoint(ctx context.Context, path string, secrets *secret.
 		} else if len(changed) > 0 && sensitive(name) {
 			return "", fmt.Errorf("refusing checkpoint of sensitive path %q", name)
 		} else if len(changed) > 0 {
-			return "", fmt.Errorf("the patch would have the wrong content for %s: its Git filter %s is turned off, because it wasn't in the repository's config when the first agent started. Set the filter up before the flow, or in a before hook of its first agent, and run it again", name, filter)
+			return "", fmt.Errorf("the patch would have the wrong content: %w", c.needs(ctx, "clean", []string{name}))
 		}
 	}
 	patch, err := w.checkpointGit(ctx, env, "diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--ignore-submodules=dirty", w.Base, "--")

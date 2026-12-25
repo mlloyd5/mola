@@ -117,12 +117,12 @@ func (t frozenTree) add(ctx context.Context, bases map[string]string, s *state) 
 // addSettings records what else in the repository could hide a change. For the
 // outer checkout these are control files.
 func (t frozenTree) addSettings(ctx context.Context, out map[item]string) error {
-	config, files, err := t.repo.config(ctx)
+	config, err := t.repo.config(ctx)
 	if err != nil {
 		return err
 	}
-	out[item{"", filepath.Join(t.repo.common, "config")}] = config
-	for _, path := range append(t.repo.info(), files...) {
+	out[item{"", filepath.Join(t.repo.common, "config")}] = config.sum
+	for _, path := range append(t.repo.info(), config.files...) {
 		sum, err := fingerprint(realPath(path))
 		if err != nil {
 			return err

@@ -46,8 +46,18 @@ func ReadPatch(path, digest string) ([]byte, error) {
 
 // Apply stages the accepted patch only in an isolated checkout. This keeps
 // accepted new files tracked for the following round's cumulative diff.
-func Apply(ctx context.Context, root string, patch []byte) error {
-	return apply(ctx, root, patch, nil)
+func (w *Checkout) Apply(ctx context.Context, patch []byte) error {
+	if len(patch) == 0 || !w.trust.limited() {
+		return apply(ctx, w.Root, patch, nil)
+	}
+	env, err := w.quiet(ctx)
+	if err != nil {
+		return err
+	}
+	if err := apply(ctx, w.Root, patch, env); err != nil {
+		return err
+	}
+	return w.isComplete(ctx)
 }
 
 func apply(ctx context.Context, root string, patch []byte, env []string) error {
@@ -68,7 +78,7 @@ func apply(ctx context.Context, root string, patch []byte, env []string) error {
 
 // CheckEvaluator is Source.CheckEvaluator for the commit that w started from.
 func (w *Checkout) CheckEvaluator(ctx context.Context, files []string) error {
-	ctx, err := w.trusting(ctx)
+	ctx, _, err := w.find(ctx)
 	if err != nil {
 		return err
 	}

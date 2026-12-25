@@ -49,31 +49,57 @@ func (w *Checkout) Recorded() map[string]string {
 	return sums
 }
 
-// trusting is the package's trusting for w. Without a record, as an older Mola
-// left none, it trusts no filter of the repository's own config.
-func (w *Checkout) trusting(ctx context.Context) (context.Context, error) {
-	if w.trust != nil {
-		return context.WithValue(ctx, trustedKey{}, map[string]filters{w.common: w.trust.of(w.common)}), nil
-	}
+// find returns the checkout at w.Root, and a context with the filters that it had
+// before an agent worked in it. Without a record, as an older Mola left none, that
+// has no filter of the repository's own config.
+func (w *Checkout) find(ctx context.Context) (context.Context, *checkout, error) {
 	c, err := mustFind(ctx, w.Root)
+	if err != nil {
+		return nil, nil, err
+	}
+	if w.trust != nil {
+		return w.trust.Begin(ctx, false), c, nil
+	}
+	own, _, err := c.filters(ctx)
+	maps.DeleteFunc(own, func(key, value string) bool { return w.Filters[key] != hash([]byte(value)) })
+	return context.WithValue(ctx, trustedKey{}, map[string]filters{c.common: own}), c, err
+}
+
+func mustFind(ctx context.Context, dir string) (*checkout, error) {
+	c, err := findCheckout(ctx, dir)
+	if err == nil && c == nil {
+		err = fmt.Errorf("%s is not in a Git checkout", dir)
+	}
+	return c, err
+}
+
+// quiet is the package's quiet for w.
+func (w *Checkout) quiet(ctx context.Context) ([]string, error) {
+	ctx, c, err := w.find(ctx)
 	if err != nil {
 		return nil, err
 	}
-	own, _, err := readFilters(ctx, w.Root)
-	maps.DeleteFunc(own, func(key, value string) bool { return w.Filters[key] != hash([]byte(value)) })
-	return context.WithValue(ctx, trustedKey{}, map[string]filters{c.common: own}), err
+	return c.quiet(ctx)
 }
 
-// overrides is the package's overrides for w.
-func (w *Checkout) overrides(ctx context.Context) (env []string, off map[string]bool, err error) {
-	if ctx, err = w.trusting(ctx); err != nil {
-		return nil, nil, err
-	}
-	c, err := mustFind(ctx, w.Root)
+// isComplete returns an error if a file in w lacks what a filter that is turned
+// off would have made of it.
+func (w *Checkout) isComplete(ctx context.Context) error {
+	ctx, c, err := w.find(ctx)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	return c.overrides(ctx)
+	files, err := lsFiles(ctx, c.root, nil, nil)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, e := range files {
+		if strings.HasPrefix(e.mode, "100") { // no link or submodule
+			names = append(names, e.name)
+		}
+	}
+	return c.needs(ctx, "smudge", names)
 }
 
 func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*Checkout, error) {
@@ -87,7 +113,7 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if b.Trust == nil {
 		b.Trust = &Trust{}
 	}
-	source, hooks, err := b.Trust.admit(ctx, repo)
+	source, err := mustFind(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -109,14 +135,17 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 		b.bases[repo] = base
 	}
 	w := &Checkout{Backend: b.Backend, Repo: repo, Root: filepath.Join(runDir, "worktrees", name),
-		Branch: "mola/" + runID + "/" + name, Base: base}
+		Branch: "mola/" + runID + "/" + name, Base: base, trust: b.Trust, common: source.common}
 	w.Dir = filepath.Join(w.Root, prefix)
 	if _, err := os.Lstat(w.Root); !os.IsNotExist(err) {
 		return nil, fmt.Errorf("workspace path unavailable: %s", w.Root)
 	}
 	var env []string
-	if source.ownHooks() { // Git would also take some from the new worktree, where an agent can have committed them
-		env = []string{gitConfig("core.hooksPath=" + hooks)}
+	limited := b.Trust.limited() // hooks and new filters can then be an agent's
+	if limited {
+		if env, err = source.quiet(b.Trust.Begin(ctx, false)); err != nil {
+			return nil, err
+		}
 	}
 	switch b.Backend {
 	case Git:
@@ -137,11 +166,17 @@ func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*C
 	if head != w.Base {
 		return nil, fmt.Errorf("workspace %s: expected base %s, got %s", w.Root, w.Base, head)
 	}
-	c, err := b.Trust.made(ctx, source, w.Root)
+	if limited {
+		if err := w.isComplete(ctx); err != nil { // nobody has worked in it
+			return nil, errors.Join(fmt.Errorf("new worktree of %s: %w", repo, err), w.remove(ctx))
+		}
+		return w, nil
+	}
+	c, err := mustFind(ctx, w.Root)
 	if err != nil {
 		return nil, err
 	}
-	w.trust, w.common = b.Trust, c.common
+	b.Trust.learn(ctx, source, c) // a worktree can have config of its own
 	return w, nil
 }
 
@@ -212,10 +247,7 @@ func (w *Checkout) Inspect(ctx context.Context) (head string, dirty bool, err er
 	if err != nil {
 		return "", false, err
 	}
-	if ctx, err = w.trusting(ctx); err != nil {
-		return "", false, err
-	}
-	c, err := findCheckout(ctx, w.Root)
+	ctx, c, err := w.find(ctx)
 	if err != nil {
 		return "", false, err
 	}
@@ -236,7 +268,11 @@ func (w *Checkout) CheckRemovable(ctx context.Context, recordedHead string) erro
 	}
 	if dirty {
 		// Only a filter of the repository's own can be turned off.
-		if _, off, err := w.overrides(ctx); err != nil || len(off) == 0 {
+		ctx, c, err := w.find(ctx)
+		if err != nil {
+			return err
+		}
+		if _, off, err := c.overrides(ctx, "clean"); err != nil || len(off) == 0 {
 			return errors.Join(fmt.Errorf("workspace changed"), err)
 		}
 		return fmt.Errorf("workspace changed, or only seems to: Mola has no record that a filter in the repository's Git config was there before the run, so it didn't run it. If git status --ignored in %s lists nothing, remove it with git worktree remove", w.Root)
@@ -289,13 +325,14 @@ func (w *Checkout) Remove(ctx context.Context, recordedHead string) error {
 	if err != nil {
 		return err
 	}
-	// Git looks at the files first, as Inspect did.
-	env, _, err := w.overrides(ctx)
+	return w.remove(ctx)
+}
+
+func (w *Checkout) remove(ctx context.Context) error {
+	env, err := w.quiet(ctx) // Git looks at the files first, as Inspect did
 	if err != nil {
 		return err
 	}
-	env = append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1",
-		gitConfig("core.fsmonitor=false", "core.hooksPath=/dev/null", "diff.autoRefreshIndex=false"))
 	_, err = commandWith(ctx, w.Repo, env, Git, "worktree", "remove", w.Root)
 	return err
 }

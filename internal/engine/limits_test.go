@@ -305,23 +305,31 @@ func TestAgentHashIgnoresUnsetLimits(t *testing.T) {
 	}
 }
 
-// Creating a worktree runs hooks and filters. One branch can fail and the run
-// still go on, so what that branch put there must not run in a later step.
-func TestNoWorktreeAfterAControlViolation(t *testing.T) {
+// Creating a worktree runs Git hooks. One branch can fail and the run still go
+// on, so what that branch put there must not run in a later step.
+func TestHooksRunOnlyBeforeAnAgentWithLimits(t *testing.T) {
 	const flow = `
 steps:
-  x: {parallel: {agent: a, prompt: hi, count: 2, concurrency: 1, worktree: true}, next: y}
-  y: {parallel: {agent: a, prompt: hi, count: 1, worktree: true}}
+  x: {parallel: {agent: AGENT, prompt: hi, count: 2, concurrency: 1, worktree: true}, next: y}
+  y: {parallel: {agent: AGENT, prompt: hi, count: 1, worktree: true}}
 `
-	e, fl := limitedProject(t, "access: edit", `ls "$MOLA_RUN_DIR"/*.out >/dev/null 2>&1 && # the second branch
-printf '#!/bin/sh\ntouch "$MOLA_RUN_DIR/ran"\n' >"$MOLA_PROJECT/.git/hooks/post-checkout"; chmod +x "$MOLA_PROJECT/.git/hooks/post-checkout"`, flow)
-	t.Setenv("MOLA_RUN_DIR", t.TempDir())
-	r, steps := runFlow(t, e, fl, nil)
-	if r.Status != store.StatusFailed || len(steps) != 2 || steps[0].Status != "ok" || !strings.Contains(r.Error, "step y: Mola creates no more worktrees of ") || !strings.Contains(r.Error, "a call changed control files: ") || !strings.Contains(r.Error, ".git/hooks/post-checkout") {
-		t.Errorf("%s %+v", r.Error, steps)
-	}
-	if _, err := os.Stat(filepath.Join(os.Getenv("MOLA_RUN_DIR"), "ran")); err == nil {
-		t.Error("the hook ran")
+	const plant = `ls "$MOLA_RUN_DIR"/*.out >/dev/null 2>&1 && # the second branch
+printf '#!/bin/sh\ntouch "$MOLA_RUN_DIR/ran"\n' >"$MOLA_PROJECT/.git/hooks/post-checkout"; chmod +x "$MOLA_PROJECT/.git/hooks/post-checkout"`
+	for agent, runs := range map[string]bool{"a": false, "free": true} {
+		t.Run(agent, func(t *testing.T) {
+			e, fl := limitedProject(t, "access: edit", plant, strings.ReplaceAll(flow, "AGENT", agent))
+			t.Setenv("MOLA_RUN_DIR", t.TempDir())
+			r, _ := runFlow(t, e, fl, nil)
+			wantSucceeded(t, r)
+			calls, err := e.Store.Invocations(t.Context(), r.ID)
+			must(t, err)
+			if slices.ContainsFunc(calls, func(c store.Invocation) bool { return c.Outcome == "violation" }) == runs {
+				t.Errorf("%+v", calls)
+			}
+			if _, err := os.Stat(filepath.Join(os.Getenv("MOLA_RUN_DIR"), "ran")); (err == nil) != runs {
+				t.Error("the hook ran:", err == nil)
+			}
+		})
 	}
 }
 
@@ -329,25 +337,26 @@ printf '#!/bin/sh\ntouch "$MOLA_RUN_DIR/ran"\n' >"$MOLA_PROJECT/.git/hooks/post-
 // an earlier agent works. Nothing that this agent put there runs.
 func TestAgentCannotPrepareARepositoryForALaterStep(t *testing.T) {
 	const worktree = "\n  y: {parallel: {agent: a, prompt: hi, count: 1, worktree: true, workdir: pkg}}\n"
-	const plant = `if test "$MOLA_STEP" = x; then cd pkg
-printf '#!/bin/sh\ntouch "%s"\n' "$MOLA_PROJECT/.git/ran" >.git/hooks/post-checkout; chmod +x .git/hooks/post-checkout
-git config filter.x.clean "touch '$MOLA_PROJECT/.git/ran'; cat"; mkdir -p .git/info; echo '* filter=x' >.git/info/attributes; touch -t 202001010000 p.go; fi`
+	const hook = `if test "$MOLA_STEP" = x; then cd pkg
+printf '#!/bin/sh\ntouch "%s"\n' "$MOLA_PROJECT/.git/ran" >.git/hooks/post-checkout; chmod +x .git/hooks/post-checkout; fi`
+	const filter = hook + `; if test "$MOLA_STEP" = x; then
+git config filter.x.clean "touch '$MOLA_PROJECT/.git/ran'; cat"; git config filter.x.smudge "touch '$MOLA_PROJECT/.git/ran'; cat"
+mkdir -p .git/info; echo '* filter=x' >.git/info/attributes; touch -t 202001010000 p.go; fi`
 	const create = `test "$MOLA_STEP" = x && git init -q pkg && git -C pkg add . && git -C pkg -c user.name=t -c user.email=t@t commit -qm x; `
+	const read = "\n  y: {agent: r, prompt: hi, workdir: pkg}\n"
 	for _, c := range []struct{ name, agent, script, next, want string }{
-		{"new, worktree", "access: edit", create + plant, worktree, "for the first time after an agent"},
-		{"new, read", "access: edit", create + plant, "\n  y: {agent: r, prompt: hi, workdir: pkg}\n", ""},
-		{"changed, worktree", "access: edit", plant, worktree, "/pkg/.git/hooks/post-checkout"},
-		{"changed, read", "access: edit", plant, "\n  y: {agent: r, prompt: hi, workdir: pkg}\n", ""},
-		{"protect alone", "protect: ['*_test.go']", plant, worktree, "/pkg/.git/hooks/post-checkout"},
-		// By the owner, but Mola can't tell. The reason says what to do.
-		{"shell step", "access: read", ":", "s}\n  s: {shell: 'git -C pkg config filter.x.clean cat', next: y}" + worktree, "/pkg/.git/config. If a step or hook of yours did it, let it run before that agent"},
+		{"new, hook", "access: edit", create + hook, worktree, ""},
+		{"new, filter", "access: edit", create + filter, worktree, "needs the Git filter x, which is turned off"},
+		{"new, read", "access: edit", create + filter, read, ""},
+		{"changed, hook", "access: edit", hook, worktree, ""},
+		{"changed, filter", "access: edit", filter, worktree, "needs the Git filter x, which is turned off"},
+		{"changed, read", "access: edit", filter, read, ""},
+		{"protect alone, hook", "protect: ['*_test.go']", hook, worktree, ""},
+		{"protect alone, filter", "protect: ['*_test.go']", filter, worktree, "needs the Git filter x, which is turned off"},
+		{"attached", "access: edit", hook, "\n  y: {parallel: {agent: a, prompt: hi, count: 1, worktree: true}}\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			next := "y}"
-			if c.name == "shell step" {
-				next = ""
-			}
-			e, fl := limitedProject(t, c.agent+"}\n  r: {harness: claude-code, access: read", c.script, "steps:\n  x: {agent: a, prompt: hi, next: "+next+c.next)
+			e, fl := limitedProject(t, c.agent+"}\n  r: {harness: claude-code, access: read", c.script, "steps:\n  x: {agent: a, prompt: hi, next: y}"+c.next)
 			dir := e.Project.Dir
 			if strings.HasPrefix(c.name, "new") {
 				must(t, os.Mkdir(filepath.Join(dir, "pkg"), 0o755))
@@ -355,14 +364,53 @@ git config filter.x.clean "touch '$MOLA_PROJECT/.git/ran'; cat"; mkdir -p .git/i
 			} else {
 				gitT(t, dir, "clone", "-q", gitRepo(t, "p.go"), "pkg")
 			}
+			if c.name == "attached" {
+				e.Project.Repos = map[string]config.Repo{"pkg": {Path: filepath.Join(dir, "pkg"), Write: true}}
+				fl.Step("y").Parallel.Repos = []string{"pkg"}
+			}
 			run, steps := runFlow(t, e, fl, nil)
 			if c.want == "" {
 				wantSucceeded(t, run)
-			} else if run.Status != store.StatusFailed || !strings.Contains(run.Error, "step y: Mola creates no more worktrees of ") || !strings.Contains(run.Error, c.want) {
+			} else if run.Status != store.StatusFailed || !strings.Contains(run.Error, c.want) {
 				t.Errorf("%s %+v", run.Error, steps)
 			}
 			if _, err := os.Stat(filepath.Join(dir, ".git/ran")); err == nil {
 				t.Error("something of the agent's ran")
+			}
+		})
+	}
+}
+
+// What the owner's own steps set up after the first agent, and a repository that
+// only an earlier step names, are no reason to stop.
+func TestWorktreesAfterAnAgentWithLimits(t *testing.T) {
+	const build = "\n  y: {parallel: {agent: a, prompt: hi, count: 2, worktree: true, workdir: 'DIR'}}\n"
+	for _, c := range []struct{ name, shell, dir, want string }{
+		{"templated workdir", "echo pkg", "{{.Steps.s.Output}}", ""},
+		{"worktree of the owner", "git worktree add -q -b topic .mola/topic && echo .mola/topic", "{{.Steps.s.Output}}", ""},
+		{"clone", "git clone -q pkg dep", "dep", ""},
+		{"install of hooks", `mkdir -p .husky/_ && echo "exit 1" >.husky/_/post-checkout && chmod +x .husky/_/post-checkout && git config core.hooksPath .husky/_`, "", ""},
+		{"filter that no file needs", "git config filter.up.smudge cat", "", ""},
+		{"filter", "git -C pkg config filter.up.smudge cat && echo pkg", "{{.Steps.s.Output}}", "x.big needs the Git filter up, which is turned off"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, fl := limitedProject(t, "access: edit}\n  r: {harness: claude-code, access: read", "pwd >>\"$MOLA_PROJECT/.mola/calls\"",
+				"steps:\n  x: {agent: r, prompt: hi, next: s}\n  s: {shell: '"+c.shell+"', next: y}"+strings.ReplaceAll(build, "DIR", c.dir))
+			pkg := gitRepo(t, "x.big")
+			must(t, os.WriteFile(filepath.Join(pkg, ".gitattributes"), []byte("*.big filter=up\n"), 0o644))
+			gitT(t, pkg, "add", ".")
+			gitT(t, pkg, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "attributes")
+			gitT(t, e.Project.Dir, "clone", "-q", pkg, "pkg")
+			run, steps := runFlow(t, e, fl, nil)
+			if c.want == "" {
+				wantSucceeded(t, run)
+				return
+			}
+			if run.Status != store.StatusFailed || !strings.Contains(run.Error, c.want) || !strings.Contains(run.Error, "list it under repos: in mola.yaml") {
+				t.Errorf("%s %+v", run.Error, steps)
+			}
+			if calls := read(t, filepath.Join(e.Project.Dir, ".mola/calls")); strings.Count(calls, "\n") != 1 {
+				t.Error("an agent started without its files:", calls)
 			}
 		})
 	}
