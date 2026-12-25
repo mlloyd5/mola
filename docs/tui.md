@@ -67,7 +67,7 @@ Pressing a decision key, such as `a` to approve, never acts by itself. The quest
 
 Press `y` to go ahead. Any other key cancels, except `q` and `Ctrl-C`, which quit the dashboard.
 
-A question about a list too long for one line, such as `f` close filed or any decision about several rows, shows the list in place of the rows. `↑`/`↓` scroll it, and `y` (or `Enter`, if it takes text) works only once its last line has been on screen. If the terminal is too small to show any of the list, make it taller.
+A question about a list too long for one line, such as `f` close filed or any decision about marked rows, shows the list in place of the rows. `↑`/`↓` scroll it, and `y` (or `Enter`, if it takes text) works only once its last line has been on screen. If the terminal is too small to show any of the list, make it taller.
 
 Some questions also take a line of text: a reason when closing a ticket, or a manual flow's [inputs](#starting-work). Type it, then press `Enter` to go ahead or `Esc` to cancel; `q` is typed like any other letter. `Backspace` deletes a character and `Ctrl-U` clears the line. Text that looks like it contains a secret is refused: the line above says so, and `Enter` does nothing until you remove it.
 
@@ -104,7 +104,7 @@ While anything is marked, a mark column appears, and decision keys act on the ma
  5 marked: a approve  x close  h hold   esc unmark   ↑↓ select   ←→ tabs   q quit
 ```
 
-The question is about a list, with one line for each row: what will happen to it and, for a ticket, its flow and title. Approving starts with a count for each flow. Marked rows that don't offer the decision are left alone, and the question says how many:
+The question is about a list, with one line for each row, even if only one is marked: what will happen to it and, for a ticket, its flow and title. Approving several starts with a count for each flow. Marked rows that don't offer the decision are left alone, and the question says how many:
 
 ```text
  MOLA  / mission control    16:38:56
@@ -135,9 +135,29 @@ For example, after a planning run whose tickets you don't want, mark the project
 
 `n` starts a worker without waiting for `mola serve` or the next poll. It is offered on `routed` and `queued` tickets in [Work](#2-work) and on each flow in [Flows](#4-flows).
 
-- **Run now** on a ticket, or on a flow that receives tickets, runs `mola poll FLOW` once. That runs everything ready for the flow, not only the selected ticket. Marked tickets of the same flow start one worker.
+- **Run now** on a ticket, or on a flow that receives tickets, runs `mola poll FLOW` once. That runs everything ready for the flow, not only the selected or marked tickets. Marked tickets of the same flow start one worker, and the question also lists up to ten tickets that are ready but not marked:
+
+```text
+ MOLA  / mission control    16:59:20
+ 1 Attention  2 Work  3 Live  4 Flows  5 Runs  6 Inbox  7 Experiments  8 Pools
+ all projects · tickets read 16:59:20
+ 2 to poll fix in web
+
+ w-cwaq  poll fix in web  ·  Dark mode
+ w-yems  poll fix in web  ·  Faster search
+
+ Ready but not marked, and will run too:
+ w-j1jo  poll fix in web  ·  Export button
+ w-s8y9  poll fix in web  ·  Crash on empty input
+
+
+ Run now 2 marked, as listed above? Starts 1 worker, which keeps going if you quit. A ticket flow's
+ worker runs everything ready for it, not only what is marked.
+ ↑↓ scroll   y yes   esc cancel
+```
+
 - **Poll now** on a flow with another trigger also runs `mola poll FLOW` once. There may be nothing to run: a `cron` flow runs only if a scheduled time has passed since its last poll, and its first poll only starts counting.
-- **Run** on a manual flow asks for inputs as `key=value` pairs, as `mola run FLOW -set key=value` would take them. A word without `=` continues the previous value, so `question=why is it slow n=2` gives two inputs. Put a value in double quotes to keep it as typed; inside them, write `\"` for a quote and `\\` for a backslash. The line above the text names the fields it gives:
+- **Run** on a manual flow asks for inputs as `key=value` pairs, as `mola run FLOW -set key=value` would take them. A word without `=` continues the previous value, so `question=why is it slow n=2` gives two inputs. Put a value in double quotes to keep it as typed; inside them, write `\"` for a quote and `\\` for a backslash. Several marked manual flows all get the same inputs. The line above the text names the fields it gives:
 
 ```text
  Run ask now in the background? It keeps going if you quit.

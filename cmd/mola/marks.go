@@ -239,7 +239,7 @@ func (m dashboard) ask(key string, selected entry) (*prompt, string) {
 		items = append(items, it)
 	}
 	if len(items) > 0 {
-		return question(items, len(rows)-len(items)), ""
+		return question(items, len(rows)-len(items), len(marked) > 0), ""
 	}
 	for _, r := range m.screen.rows {
 		if it, ok := r.offer(key); ok && len(marked) > 0 {
@@ -266,15 +266,25 @@ func (p *prompt) typed(text string) {
 	}
 }
 
-// question asks once about every item. Several are listed, one line each
-// with what happens to it, because the question has no room to say it.
-func question(items []item, skipped int) *prompt {
+// question asks once about every item. Marked ones are listed, one line each
+// with what happens to it, because the question has no room to say it. That
+// goes for a single one too: the cursor has usually moved on to another row,
+// and a delivery's number is the same in two projects.
+func question(items []item, skipped int, marked bool) *prompt {
 	p := &prompt{items: items}
 	stopped, workers := false, map[string]bool{}
+	var also []string
+	manual := map[string]bool{} // flows that get the typed inputs
 	for _, it := range items {
 		stopped = stopped || it.stopped
 		if it.worker != "" {
 			workers[it.worker] = true
+			if it.input != "" {
+				manual[it.worker] = true
+			}
+		}
+		if it.also != "" && !slices.Contains(also, it.also) {
+			also = append(also, it.also)
 		}
 		if p.input == "" {
 			p.input = it.input
@@ -282,6 +292,9 @@ func question(items []item, skipped int) *prompt {
 	}
 	if len(items) == 1 {
 		p.ask, p.list = items[0].ask, items[0].list
+		if marked {
+			p.list = listed(items)
+		}
 		if stopped {
 			p.ask = "Worker stopped and effects checked? " + p.ask
 		}
@@ -291,8 +304,17 @@ func question(items []item, skipped int) *prompt {
 		if stopped {
 			p.ask = "Workers stopped and effects checked? " + p.ask
 		}
-		if n := len(workers); n > 0 {
-			p.ask += fmt.Sprintf(" Starts %s, one per flow, that keep going if you quit.", plural(n, "worker"))
+		switch n := len(workers); {
+		case n == 1:
+			p.ask += " Starts 1 worker, which keeps going if you quit."
+		case n > 1:
+			p.ask += fmt.Sprintf(" Starts %d workers, one per flow, that keep going if you quit.", n)
+		}
+		if len(manual) > 1 {
+			also = append(also, "The same inputs go to every manual flow.")
+		}
+		for _, s := range also {
+			p.ask += " " + s
 		}
 	}
 	switch {
@@ -310,19 +332,54 @@ func question(items []item, skipped int) *prompt {
 // listed is one line for each item, under a count of where they will run.
 func listed(items []item) []string {
 	var out []string
-	if to := counts(items, func(i item) string { return i.to }, "%d to %s", ", "); to != "" {
+	if to := counts(items, func(i item) string { return i.to }, "%d to %s", ", "); to != "" && len(items) > 1 {
 		out = append(out, to, "")
 	}
 	for _, it := range items {
+		out = append(out, it.line())
 		if it.list != nil {
 			out = append(append(out, it.list...), "")
+		}
+	}
+	if more := unmarkedReady(items); len(more) > 0 {
+		const most = 10 // y waits for the last line
+		out = append(out, "", "Ready but not marked, and will run too:")
+		for _, it := range more[:min(most, len(more))] {
+			out = append(out, it.line())
+		}
+		if n := len(more) - most; n > 0 {
+			out = append(out, fmt.Sprintf("and %d more", n))
+		}
+	}
+	return out
+}
+
+// line is what will happen to the item, in a list of several.
+func (i item) line() string {
+	line := i.name + "  " + i.does
+	if i.title != "" {
+		line += "  ·  " + i.title
+	}
+	return line
+}
+
+// unmarkedReady is what the items' workers will run besides the items.
+func unmarkedReady(items []item) []item {
+	var out []item
+	listed, asked := map[string]bool{}, map[string]bool{}
+	for _, it := range items {
+		listed[it.worker+"\x00"+it.name] = true
+	}
+	for _, it := range items {
+		if it.ready == nil || asked[it.worker] {
 			continue
 		}
-		line := it.name + "  " + it.does
-		if it.title != "" {
-			line += "  ·  " + it.title
+		asked[it.worker] = true
+		for _, r := range it.ready() {
+			if !listed[it.worker+"\x00"+r.name] {
+				out = append(out, r)
+			}
 		}
-		out = append(out, line)
 	}
 	return out
 }

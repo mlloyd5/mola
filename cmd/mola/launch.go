@@ -278,13 +278,17 @@ func readyFor(rows []routeRow, flow, does string) func() []item {
 func pollNow(e *engine.Engine, project, flow string) action {
 	p, to := e.Project, "poll "+flow+" in "+project
 	verb, runs := "poll now", "It polls once, runs whatever is new, and keeps going if you quit."
+	does, also := to, ""
 	switch p.Flows[flow].Trigger.Type {
 	case config.TriggerTicket:
 		verb, runs = "run now", "It polls once, runs everything ready for that flow, and keeps going if you quit."
+		also = "A ticket flow's worker runs everything ready for it, not only what is marked."
 	case "cron":
-		runs = "It runs only if a scheduled time has passed since the last poll; the first poll only starts counting. It keeps going if you quit."
+		const only = "only if a scheduled time has passed since the last poll; the first poll only starts counting"
+		runs = "It runs " + only + ". It keeps going if you quit."
+		does += ", which runs " + only
 	}
-	return action{key: "n", verb: verb, worker: p.Dir + "\x00" + flow, does: to, to: to,
+	return action{key: "n", verb: verb, worker: p.Dir + "\x00" + flow, does: does, also: also, to: to,
 		ask:   fmt.Sprintf("Start a worker for %s in %s now? %s", flow, project, runs),
 		start: func(string) (*worker, error) { return launch(p, "poll", flow) }}
 }
