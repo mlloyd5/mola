@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -33,40 +35,67 @@ var ErrNoFile = errors.New("there is no such file")
 // counts its lines. name can be absolute, or relative to dir or to the top of
 // its checkout, as in a diff. The path it returns is relative to the top. A
 // file that only the last commit still has counts too: its removal can be what
-// name is about. Nothing outside the checkout is read.
+// name is about. Nothing outside the checkout is read. An error other than
+// ErrNoFile says nothing about whether the file exists.
 func CountLines(ctx context.Context, dir, name string) (path string, lines int, err error) {
-	if name == "" || strings.ContainsAny(name, "\x00\n") {
-		return "", 0, ErrNoFile
-	}
 	top := Top(dir)
-	var paths []string
-	if filepath.IsAbs(name) {
-		name = filepath.Join(realPath(filepath.Dir(name)), filepath.Base(name))
-		if name, err = filepath.Rel(top, name); err != nil {
-			return "", 0, ErrNoFile
+	for _, p := range Paths(dir, name) {
+		lines, diskErr := countIn(top, p)
+		if diskErr == nil {
+			return p, lines, nil
 		}
-	} else if below, err := filepath.Rel(top, realPath(dir)); err == nil {
-		paths = append(paths, filepath.Join(below, name))
-	}
-	for _, p := range unique(append(paths, filepath.Clean(name))) {
-		if filepath.IsLocal(p) && p != "." {
-			if lines, err = countIn(top, p); err == nil {
-				return p, lines, nil
-			}
-			if text, err := committed(ctx, top, p); err != nil {
-				return "", 0, err
-			} else if text != "" {
-				return p, strings.Count(strings.TrimSuffix(text, "\n"), "\n") + 1, nil
-			}
+		text, ok, err := committed(ctx, top, p)
+		switch {
+		case err != nil:
+			return "", 0, err
+		case ok && text == "":
+			return p, 0, nil
+		case ok:
+			return p, strings.Count(strings.TrimSuffix(text, "\n"), "\n") + 1, nil
+		case !errors.Is(diskErr, ErrNoFile):
+			return "", 0, diskErr
 		}
 	}
 	return "", 0, ErrNoFile
 }
 
+// Paths lists the files that name can mean for someone who works in dir, the
+// likeliest first, as paths from the top of the checkout. None needs to exist.
+func Paths(dir, name string) []string {
+	if name == "" || strings.ContainsAny(name, "\x00\n") {
+		return nil
+	}
+	top := Top(dir)
+	var paths []string
+	if filepath.IsAbs(name) {
+		rel, err := filepath.Rel(top, filepath.Join(realPath(filepath.Dir(name)), filepath.Base(name)))
+		if err != nil {
+			return nil
+		}
+		paths = append(paths, rel)
+	} else {
+		if below, err := filepath.Rel(top, realPath(dir)); err == nil {
+			paths = append(paths, filepath.Join(below, name))
+		}
+		// The last is a name copied from a diff's header.
+		paths = append(paths, filepath.Clean(name), filepath.Clean(WithoutPrefix(name)))
+	}
+	return slices.DeleteFunc(unique(paths), func(p string) bool { return !filepath.IsLocal(p) || p == "." })
+}
+
+// WithoutPrefix cuts what git diff puts before a path: a/ and b/, or one of the
+// letters that diff.mnemonicPrefix chooses.
+func WithoutPrefix(name string) string {
+	if len(name) > 2 && name[1] == '/' && strings.Contains("abciow", name[:1]) {
+		return name[2:]
+	}
+	return name
+}
+
 // committed is readCommitted for a directory that may be outside Git.
-func committed(ctx context.Context, top, path string) (string, error) {
+func committed(ctx context.Context, top, path string) (text string, ok bool, err error) {
 	if in, err := InGit(ctx, top); err != nil || !in {
-		return "", err
+		return "", false, err
 	}
 	return readCommitted(ctx, top, filepath.ToSlash(path))
 }
@@ -79,7 +108,9 @@ func countIn(top, path string) (int, error) {
 	}
 	defer root.Close()
 	// A pipe would block the open.
-	if info, err := root.Stat(path); err != nil || !info.Mode().IsRegular() {
+	if info, err := root.Stat(path); errors.Is(err, fs.ErrPermission) {
+		return 0, err
+	} else if err != nil || !info.Mode().IsRegular() {
 		return 0, ErrNoFile
 	}
 	f, err := root.Open(path)
