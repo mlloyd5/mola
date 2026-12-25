@@ -1,0 +1,23 @@
+# One agent changes code, and your own commands decide whether it may start and
+# whether its work counts. No API key or model calls: the agent is a script.
+# README.md shows how to use a real one.
+agents:
+  builder:
+    harness: scripted
+    # Files the agent may not change. A call that changes one ends as
+    # `violation`, whatever the tests say.
+    protect: ["tests/**", test.sh]
+
+harnesses:
+  # The prompt arrives on stdin, and what the script prints is the answer.
+  scripted: {command: [sh, scripts/builder.sh]}
+
+checks:
+  # Exit code 1 says that the work is refused. Any other code but 0 would say
+  # that the check itself is broken, and end the run.
+  test: {run: ./test.sh, timeout: 1m}
+
+# These hooks run around every call of the agent, in all flows.
+hooks:
+  - {name: own-branch, on: before, run: ./scripts/own-branch.sh, match: {agent: builder}}
+  - {name: tests, on: after, check: test, match: {agent: builder}, retries: 2}

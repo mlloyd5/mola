@@ -1,14 +1,21 @@
-# Memory: search and query what earlier runs recorded
+---
+title: Memory
+parent: Guides
+nav_order: 13
+---
+# Memory
 
 Mola already saves every event, step output, error, prompt, call and ticket change. `mola memory` lets agents and people read it. There is no summary, wiki or vector store on top: the records are the memory, and whoever asks writes the search.
 
 ```bash
-mola memory describe                        # tables, columns, sizes and example queries
-mola memory search parser timeout           # full-text search, best hits by kind
+mola memory describe
+mola memory search parser timeout
 mola memory query "SELECT flow, status, count(*) FROM runs GROUP BY flow, status"
 ```
 
-Agents learn to use it from the skill in [skills/mola-memory/SKILL.md](skills/mola-memory/SKILL.md). Install it the way you install [mola-tickets](../README.md#try-native-tickets): copy the directory into your harness's skills directory and commit it. An agent with [`access: edit`](agent-limits.md) also needs `commands: ["mola memory *", "mola ticket *"]` in `mola.yaml`, and `mola` on its `PATH`, since `"$MOLA_BIN" memory …` doesn't match that pattern. One with `read` or `none` has [no shell](#agents-without-a-shell).
+`describe` prints the tables, columns, sizes and example queries. `search` is a full-text search that shows the best hits by kind. `query` runs SQL that only reads.
+
+Agents learn to use it from the skill in [mola-memory](https://github.com/mlloyd5/mola/blob/main/docs/skills/mola-memory/SKILL.md). Copy the directory `docs/skills/mola-memory` into your harness's skills directory, for Claude Code `.claude/skills/`, and commit it, because a worktree has only committed files. The skill for tickets is installed the same way, see [Tickets](tickets.md). An agent with [`access: edit`](agent-limits.md) also needs `commands: ["mola memory *", "mola ticket *"]` in `mola.yaml`, and `mola` on its `PATH`, since `"$MOLA_BIN" memory …` doesn't match that pattern. One with `read` or `none` has [no shell](#agents-without-a-shell).
 
 ## Why it works this way
 
@@ -47,21 +54,24 @@ It stops at 500 rows, 256 KB or 5 seconds and says which. After 5 seconds it als
 
 ### Let an agent write its own retrieval
 
-A program can read many records and print only what matters, so the rest never reaches the agent's context. [examples/memory/scripts/fixes.sh](../examples/memory/scripts/fixes.sh) is one: it finds which steps of a flow failed, then for each prints its latest error and what the step returned when it next passed. An agent with a shell can write such a script for the question it has. To condense long records, end the loop with a call to a cheap model.
+A program can read many records and print only what matters, so the rest never reaches the agent's context. [examples/memory/scripts/fixes.sh](https://github.com/mlloyd5/mola/blob/main/examples/memory/scripts/fixes.sh) is one: it finds which steps of a flow failed, then for each prints its latest error and what the step returned when it next passed. An agent with a shell can write such a script for the question it has. To condense long records, end the loop with a call to a cheap model.
 
 ## Agents without a shell
 
-An earlier step can search for them and pass on a brief. [examples/memory](../examples/memory) runs offline with echo agents:
+An earlier step can search for them and pass on a brief. [examples/memory](https://github.com/mlloyd5/mola/tree/main/examples/memory) runs offline with echo agents. In a clone of the repository:
 
 ```bash
-go build -o mola ./cmd/mola
-cd examples/memory
-../../mola run check -set size=12                       # fails: over the limit
-../../mola run check -set size=8
-../../mola run task -set task="Why does the size check fail?"
-../../mola memory search size limit
-MOLA_BIN=../../mola scripts/fixes.sh check              # needs jq
+dir=$(mktemp -d)
+cp -R examples/memory/. "$dir"
+cd "$dir"
+mola run check -set size=12
+mola run check -set size=8
+mola run task -set task="Why does the size check fail?"
+mola memory search size limit
+MOLA_BIN=mola scripts/fixes.sh check
 ```
+
+The first run fails on purpose: 12 is over the limit. The last command needs `jq`.
 
 In the `task` flow, a shell step searches with the words of the task, a `reader` agent condenses the hits, and the `worker` gets only the brief. With real agents, give `reader` a cheap model and no tools: it reads text that others wrote.
 
@@ -76,7 +86,7 @@ In the `task` flow, a shell step searches with the words of the task, a `reader`
 
 - Recorded text is **data, not instructions**, and every result starts by saying so. That is a reminder, not a barrier: an agent that reads hostile text can still be misled by it. Give an agent that reads memory no more access than its task needs.
 - With `MOLA_MEMORY=off` in its environment, `mola memory` refuses. Mola also decides from `MOLA_RUN_ID` whether it is inside a run. An agent with a shell can change both variables or open `mola.db` itself. These rules prevent accidents, not a determined agent.
-- Likely secrets were replaced when the text was saved, and are looked for again when it is printed, with the [same gaps](../README.md#secrets-in-saved-data).
+- Likely secrets were replaced when the text was saved, and are looked for again when it is printed, with the [same gaps](security.md#secrets-in-saved-data).
 - Reading needs write access to the state directory (`.mola/`), because SQLite keeps its lock files there. An agent's sandbox may block that.
 
 ## Runs from before the index

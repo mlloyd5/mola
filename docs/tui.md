@@ -1,6 +1,16 @@
-# Terminal dashboard (`mola ui`)
+---
+title: Dashboard screens
+parent: Reference
+nav_order: 6
+---
 
-This page shows every screen of `mola ui` as it works today. Start it with `mola ui` in a project, or `mola -C PROJECT ui`. Outside a project it opens the first one in `mola projects`. It takes no other arguments.
+# Dashboard screens
+
+<!-- {% raw %} -->
+
+This page shows every screen of `mola ui` and lists every key. For daily use, start with [Dashboard](dashboard.md), which is shorter.
+
+Start it with `mola ui` in a project, or `mola -C PROJECT ui`. Outside a project it opens the first one in `mola projects`. It takes no other arguments.
 
 **What it can change:** nothing without asking. Decisions such as applying a plan, starting a ticket, closing one or stopping a run each show a [question](#answering-a-question) first. You can [mark several rows](#deciding-for-several-rows) and decide for all of them at once. Closing the dashboard doesn't stop runs, including the ones it [started](#starting-work).
 
@@ -12,14 +22,7 @@ This page shows every screen of `mola ui` as it works today. Start it with `mola
 - [Empty, loading and error states](#empty-loading-and-error-states)
 - [Small terminals](#small-terminals)
 - [Key reference](#key-reference)
-
-## How these mockups were made
-
-The mockups are screen text captured from the real program in a pseudo-terminal, 100 columns wide unless stated, with some of the blank lines in the middle left out. The data comes from disposable copies of [examples/plans](../examples/plans) (`web`), [examples/tickets](../examples/tickets) (`api`), [examples/starter](../examples/starter) and [examples/experiment](../examples/experiment) (`counter`) and [examples/review](../examples/review) (`shop`), with no model calls. Exceptions:
-
-- **Live** and the active timeline use two small flows added to `starter`, `slow-par` and `slow-worker`, whose shell agents sleep so there is something to see. The worker of the stale run was killed. `api` has one more flow, `ask`.
-- **Inbox** rows and the interrupted ticket were written into Mola's database, because they otherwise need a crashed worker or an unusable payload.
-- **The database error** was forced by renaming a table while the dashboard was open.
+- [How these drawings were made](#how-these-drawings-were-made)
 
 ## From a plan to closed tickets
 
@@ -223,7 +226,7 @@ While anything is marked, a mark column appears, and decision keys act on the ma
  6 marked: c complete  r release  h hold  x close  n start  a approve   esc unmark   / filt…  ? keys
 ```
 
-The question is about a list, with one line for each row, even if only one is marked: what will happen to it and, for a ticket, its flow and title. Approving several starts with a count for each flow. Marked rows that don't offer the decision are left alone, and the question says how many. When you accept work, the line of a ticket whose run failed says `accept FAILED run` and why, and the question counts them. When you approve, it also says how many of the others wait for the [council](../README.md#routing-by-council), since they have no flow yet:
+The question is about a list, with one line for each row, even if only one is marked: what will happen to it and, for a ticket, its flow and title. Approving several starts with a count for each flow. Marked rows that don't offer the decision are left alone, and the question says how many. When you accept work, the line of a ticket whose run failed says `accept FAILED run` and why, and the question counts them. When you approve, it also says how many of the others wait for the [council](councils.md), since they have no flow yet:
 
 ```text
  MOLA  / mission control    21:00:48    9 need you
@@ -279,7 +282,7 @@ If the ticket has changed since its row was drawn, nothing starts, and the messa
 
 - **Run now** on a flow that receives tickets runs `mola poll FLOW` once. That runs everything ready for the flow, and the question lists those tickets.
 - **Poll now** on a flow with another trigger also runs `mola poll FLOW` once. There may be nothing to run: a `cron` flow runs only if a scheduled time has passed since its last poll, and its first poll only starts counting.
-- **Triage now** on the flow that `tickets.council` names runs `mola triage`: the [council](../README.md#routing-by-council) judges every `triaging` ticket in the project, one at a time, also those Mola stopped trying. Tickets aren't approved by it, and `triaging` tickets on Work don't offer `n`. To judge a single one, use `mola triage TICKET`.
+- **Triage now** on the flow that `tickets.council` names runs `mola triage`: the [council](councils.md) judges every `triaging` ticket in the project, one at a time, also those Mola stopped trying. Tickets aren't approved by it, and `triaging` tickets on Work don't offer `n`. To judge a single one, use `mola triage TICKET`.
 - **Run** on a manual flow asks for inputs as `key=value` pairs, as `mola run FLOW -set key=value` would take them. A word without `=` continues the previous value, so `question=why is it slow n=2` gives two inputs. Put a value in double quotes to keep it as typed; inside them, write `\"` for a quote and `\\` for a backslash. Several marked manual flows all get the same inputs. The line above the text names the fields it gives:
 
 ```text
@@ -366,7 +369,7 @@ A failed run says how it ended if that isn't an ordinary error: `stopped by you`
 | `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
 | `review` | A run finished a ticket and its result needs checking | `a` advance, `c` complete, `r` release, `f` close filed, `x` close |
 | `unrouted` | An approved ticket that no route matches | `h` hold, `x` close |
-| `council` | A ticket whose [council](../README.md#routing-by-council) gave no verdict, and that Mola stopped trying. The detail line says why and what to do: `mola triage`, or `n` on the council's flow in [Flows](#5-flows), tries again, unless the ticket is at the council's run limit. | `h` hold if approved, `x` close |
+| `council` | A ticket whose [council](councils.md) gave no verdict, and that Mola stopped trying. The detail line says why and what to do: `mola triage`, or `n` on the council's flow in [Flows](#5-flows), tries again, unless the ticket is at the council's run limit. | `h` hold if approved, `x` close |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |
 
 Rows appear in that order, with `interrupted` and `quarantined` together, and `unrouted` and `council` too. A ticket appears once: as `failed` if its run failed, with the decisions for a `review` ticket, and as `interrupted` if its run lost its worker, in place of the run and its delivery. Tickets that still have the approval label also offer `h` hold.
@@ -381,7 +384,7 @@ A failed run disappears by itself once a later run of the same flow for the same
 
 ## 2 Work
 
-Every project's tickets, with where each one is or would go. A project needs [routes](../README.md#routing-tickets) to list any.
+Every project's tickets, with where each one is or would go. A project needs [routes](tickets.md#routes) to list any.
 
 ```text
  MOLA  / mission control    21:00:28    9 need you
@@ -417,7 +420,7 @@ Every project's tickets, with where each one is or would go. A project needs [ro
 | `routed` | Approved; its flow picks it up at the next poll | `h` hold, `n` start, `x` close |
 | `at limit` | Its flow has run it as often as `max_objective_runs` or `max_objective_cost_usd` allows. The detail line names the way on: a new `limits.objective_group`, since changing the number isn't enough. | `h` hold if approved, `x` close |
 | `unrouted` | No route matches its type, labels and priority | `h` hold if approved, `x` close |
-| `triaging` | A route needs the [council](../README.md#routing-by-council)'s verdict first; the detail line says if it failed | `h` hold if approved, `x` close |
+| `triaging` | A route needs the [council](councils.md)'s verdict first; the detail line says if it failed | `h` hold if approved, `x` close |
 | `unapproved` | Ready, but not approved, or approved for a flow it no longer goes to | `a` approve, `n` approve and start, `h` hold if it has the label, `x` close |
 | `in progress` | Started, but not by a run that this project knows | `h` hold if approved |
 | `waiting` | Blocked, deferred (with or without a date) or assigned to someone | `h` hold if approved, `x` close |
@@ -659,7 +662,7 @@ The 40 most recently started runs, newest first.
 
 **Detail line:** the two commands that show more about the run. On wide terminals its error, last output and steps stand beside the list, as `mola show` prints them.
 
-**Reviews:** after a [review](reviews.md), the text lists what each reviewer decided, then every finding with its severity, status and place. A review that didn't finish says `incomplete, so it says nothing about the code`. This is [examples/review](../examples/review), 120 columns wide:
+**Reviews:** after a [review](reviews.md), the text lists what each reviewer decided, then every finding with its severity, status and place. A review that didn't finish says `incomplete, so it says nothing about the code`. This is [examples/review](https://github.com/mlloyd5/mola/tree/main/examples/review), 120 columns wide:
 
 ```text
  MOLA  / mission control    23:26:43
@@ -729,7 +732,7 @@ Deliveries from triggers that aren't finished, in arrival order. Completed deliv
 | `queued` | Waiting for a worker | `attempt N ·` |
 | `claimed` | A worker has reserved it but no run has started. If the worker disappears, it is requeued, up to three attempts. | `attempt N ·` |
 | `running` | A run has started | `attempt N · RUN_ID` |
-| `review` | The worker stopped reporting after the run started, or three claims expired. Mola won't retry it by itself. | `Stop worker and check effects first: mola inbox ack\|retry N · RUN_ID` |
+| `review` | The worker stopped reporting after the run started, or three claims expired. Mola won't retry it by itself. | `Stop worker and check effects first:`, then the command to settle it (`mola inbox ack N` or `mola inbox retry N`) and `RUN_ID` |
 | `quarantined` | The payload can't be used safely. It can be acknowledged, not retried. | `Unusable payload · ack only: mola inbox ack N` |
 
 An abandoned delivery moves to `review` only when a worker next looks for work in that flow. Until then it still says `running`.
@@ -776,7 +779,7 @@ After two promotions and a third competition, most candidate states are visible:
 
 **Experiment row:** name, generation (`g0`, then up by one for each accepted change), `best` score and accepted attempt. `best` is the score of the **accepted** baseline, not the highest candidate. It reads `unmeasured` until a baseline has a score.
 
-**Candidate row:** state, agent, score and attempt ID (`RUN_ID:step:branch`). A missing score is `—`. `6 → 6` means a score of 6 that was measured again as 6 during promotion; this appears only in flows with `measure_seed: true`.
+**Candidate row:** state, agent, score and attempt ID (`RUN_ID:step:branch`). A missing score is a long dash. `6 → 6` means a score of 6 that was measured again as 6 during promotion; this appears only in flows with `measure_seed: true`.
 
 | State | Meaning |
 |---|---|
@@ -1135,3 +1138,13 @@ Questions wrap instead of being cut off (60 by 16):
 | `Enter`, `Esc` | Question with text | Go ahead, cancel |
 | `Ctrl-C` | Everywhere | Quit, including from a question. Press it twice while a decision is being carried out |
 | `q` | Everywhere, except while typing text | The same |
+
+## How these drawings were made
+
+The drawings are screen text captured from the real program in a pseudo-terminal, 100 columns wide unless stated, with some of the blank lines in the middle left out. The data comes from disposable copies of [examples/plans](https://github.com/mlloyd5/mola/tree/main/examples/plans) (`web`), [examples/tickets](https://github.com/mlloyd5/mola/tree/main/examples/tickets) (`api`), [examples/starter](https://github.com/mlloyd5/mola/tree/main/examples/starter) and [examples/experiment](https://github.com/mlloyd5/mola/tree/main/examples/experiment) (`counter`) and [examples/review](https://github.com/mlloyd5/mola/tree/main/examples/review) (`shop`), with no model calls. Exceptions:
+
+- **Live** and the active timeline use two small flows added to `starter`, `slow-par` and `slow-worker`, whose shell agents sleep so there is something to see. The worker of the stale run was killed. `api` has one more flow, `ask`.
+- **Inbox** rows and the interrupted ticket were written into Mola's database, because they otherwise need a crashed worker or an unusable payload.
+- **The database error** was forced by renaming a table while the dashboard was open.
+
+<!-- {% endraw %} -->

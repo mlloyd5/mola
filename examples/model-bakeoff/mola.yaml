@@ -1,0 +1,19 @@
+# A pool of three "models" that learns which one is better at which kind of
+# task. No API key or model calls: the models are scripts that make the same
+# mistakes each time. README.md shows how to use real ones.
+agents:
+  amber: {harness: scripted, args: [amber]}     # good at sums
+  birch: {harness: scripted, args: [birch]}     # good at words
+  cedar: {harness: scripted, args: [cedar]}     # fair at both
+  models:
+    pool: [amber, birch, cedar]
+    strategy: thompson        # mostly picks what has won so far, and tries the others now and then
+    reward: winner            # 1 for the branch that won, 0 for the other
+    by_task: true             # learn for each task_class by itself
+  referee: {harness: referee}
+
+harnesses:
+  # The prompt arrives on stdin, and what a script prints is the answer. An
+  # agent's args come after the command.
+  scripted: {command: [sh, scripts/model.sh]}
+  referee:  {command: [sh, scripts/referee.sh]}

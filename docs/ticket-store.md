@@ -1,4 +1,12 @@
-# Native ticket store
+---
+title: Ticket store design
+parent: Reference
+nav_order: 7
+---
+
+# Ticket store design
+
+**This is a design document, for people who change Mola.** To use tickets, read [Tickets and routing](tickets.md) and [Moving a project from Beads](moving-from-beads.md).
 
 Mola keeps a project's tickets in SQLite, read and written by Mola itself
 (`internal/ticketdb`, `mola ticket`). It is the only ticket source. Until
@@ -25,7 +33,7 @@ doesn't need to:
 What we give up: Beads' Git/Dolt sync of tickets between machines, and the
 fact that agents already know `bd`. The first is out of scope while Mola has
 one local scheduler. The second is covered by the agent skill
-([skills/mola-tickets/SKILL.md](skills/mola-tickets/SKILL.md)).
+([skills/mola-tickets/SKILL.md](https://github.com/mlloyd5/mola/blob/main/docs/skills/mola-tickets/SKILL.md)).
 
 No new dependencies. `modernc.org/sqlite` v1.64.0 is built with FTS5, JSON1
 and the session extension.
@@ -234,7 +242,7 @@ Details the SQL leaves open:
   `{"kind","other"}`; `claim` `{"owner"}`; `release` `{"from"}`; `defer`
   `{"until"}` or `{}`. Any kind may also carry `"note"`: the dashboard's
   complete is one `close` event with the note "Operator accepted Mola run
-  <id>", and its close one with "Closed from the Mola dashboard without
+  `<id>`", and its close one with "Closed from the Mola dashboard without
   doing it" and the operator's reason, if any. Every note gets a
   `ticket_search` row with field `note`.
 - **Search rows.** An edit deletes and re-inserts the rows of the fields it
@@ -260,13 +268,13 @@ type Actor struct{ Run string }
 
 In order: scan `text` (every new title, description, acceptance, note and
 label) and the actor's run ID before taking the lock, refusing likely
-secrets and invalid UTF-8; begin; `UPDATE tickets SET revision = revision +
-1, updated_at = max(?, updated_at) WHERE id = ? AND <guard> RETURNING ...`
+secrets and invalid UTF-8; begin;
+`UPDATE tickets SET revision = revision + 1, updated_at = max(?, updated_at) WHERE id = ? AND <guard> RETURNING ...`
 (`updated_at` never goes back, even if the clock does, since import refuses
 a ticket updated before it was created); run `fn`; insert the event; refresh
 search; commit. The guard is part of the `UPDATE` itself, so two processes
 can't both pass it. No row back means
-`ticket.ErrChanged` if the ID exists and "no ticket <id>" otherwise. Creating
+`ticket.ErrChanged` if the ID exists and `no ticket <id>` otherwise. Creating
 a ticket is the same steps around an `INSERT`. `fn` changes the ticket in
 memory and may query `tx` to check a rule; `change` writes the fields, labels
 and links that differ. A write that would change nothing (a label already
@@ -423,8 +431,8 @@ the flow. The inbox runs each `(flow, event ID)` once (`store.Enqueue`). With
   is queued. If the older revision already ran, the ticket runs again. Ticket
   flows therefore still need `limits.objective_fields: [issue]`
   (`config.validateRoutes`), and should still claim in their first step.
-- **Label and link changes count**, which they didn't under Beads: `bd label
-  add|remove` and `bd dep add` change neither `revision` nor `updated_at`
+- **Label and link changes count**, which they didn't under Beads: `bd label add`,
+  `bd label remove` and `bd dep add` change neither `revision` nor `updated_at`
   (checked on 1.4.0), so there a queued ticket ran with its current labels and
   re-approval was not a new event. Natively, a label change drops and
   re-queues the ticket, and holding then approving a ticket that already ran
@@ -581,24 +589,24 @@ and changes nothing another writer read, so it takes no guard.
 | `context <id>` | agents | Compact prompt-ready summary: the ticket and who created it, open blockers, parents, recent notes, and the top related search hits. |
 | `claim [<id> -rev N]` | flow step | Guarded claim of an approved ticket as `mola:$MOLA_RUN_ID`; when the run's event names a ticket, only of that one. With no arguments, takes `.issue` and `.revision` from `$MOLA_EVENT_FILE`. Prints the new revision. |
 | `note <id> [--] <text>` | claim owner, operator | Append to memory. The words after the ID are the text; words starting with `-` go after `--`. |
-| `link <id> -blocked-by\|-blocks\|-related\|-from\|-parent <other>` | operator; a run from its own tickets, never `-parent` | One kind per call. `-parent` makes `<id>` part of `<other>`. |
+| `link <id> -blocked-by <other>`, or `-blocks`, `-related`, `-from` or `-parent` | operator; a run from its own tickets, never `-parent` | One kind per call. `-parent` makes `<id>` part of `<other>`. |
 | `unlink` (same flags), `edit <id> [-title -d -acceptance -type -p]`, `label <id> <label> [-remove]`, `defer <id> [-until time]`, `reopen <id>` | operator | `edit` changes only the flags given. |
 | `release <id> [-force]` | operator; claim owner | The operator needs `-force` while the run that holds it is at work. |
-| `start <id> [-dry-run] [-yes]` | operator | Shows the flow the ticket goes to, asks if it needs approval, and runs only that ticket in the background. See [plans.md](plans.md#starting). |
+| `start <id> [-dry-run] [-yes]` | operator | Shows the flow the ticket goes to, asks if it needs approval, and runs only that ticket in the background. See [Plans](plans.md#starting). |
 | `close <id> [-force] [-note text]` | operator | |
 | `close -filed-by <run-id> [-note text] [-yes]` | operator | Lists every open or deferred ticket that run created and that no one has claimed, asks unless `-yes`, then closes exactly the tickets listed (`ticketdb.CloseFiled`): each close is guarded by the revision shown and an empty assignee. Tickets claimed or edited since the list, or with open children, are skipped and listed with the reason; skips don't fail the command. Tickets the run filed after the list stay open, and the command says how many. The question goes to stderr; without a terminal on stdin (`/dev/null` counts as none) it refuses and says to pass `-yes`. A run is refused before anything is listed. The run ID may be given as `mola:<run-id>`, as `show` prints it; an empty one is refused, since it would mean the operator. |
 | `export [-o file]` | operator | Every ticket with its labels, links and events, one JSON line each, sorted by ID. Without a `tickets.db` it writes nothing, and `-o` leaves its file as it was. `-o` replaces the file only once the export is complete, and refuses the store or any path in `state_dir`. |
-| `import <file\|->` | operator | Restores an export into a store with no tickets, in one transaction. Checks every line first, so a refused file creates nothing. |
-| `import -from-beads [-default-type T] [file\|-]` | operator | Imports a `bd export` with the mapping under Decisions: the file named, stdin for `-`, or else the output of `bd export` run in the project. Prints what it mapped. |
+| `import <file>`, or `import -` for stdin | operator | Restores an export into a store with no tickets, in one transaction. Checks every line first, so a refused file creates nothing. |
+| `import -from-beads [-default-type T] [file or -]` | operator | Imports a `bd export` with the mapping under Decisions: the file named, stdin for `-`, or else the output of `bd export` run in the project. Prints what it mapped. |
 
 Conventions:
 
-- Flags use one dash and follow the leading ID or title, as `mola run <flow>
-  -set k=v` already allows.
+- Flags use one dash and follow the leading ID or title, as
+  `mola run <flow> -set k=v` already allows.
 - `-blocked-by X` on ticket T stores `(T, X, 'waits_for')`: T waits for X.
   `-blocks X` stores `(X, T, 'waits_for')` and so changes X.
-- `--` ends the flags; every argument after it is positional, so `label --
-  <id> -weird` adds the label `-weird`. A flag whose value is `--` needs
+- `--` ends the flags; every argument after it is positional, so
+  `label -- <id> -weird` adds the label `-weird`. A flag whose value is `--` needs
   `-flag=--`.
 - A text argument of `-` reads stdin, which keeps ticket text out of shell
   source. Only one argument per call can. `note` parses flags like every
@@ -674,10 +682,10 @@ dashboard, or `mola ticket release` and `close` from a terminal.
 - `discovered_from` links keep the trail from a run to what it found.
 - `mola ticket context` gives an agent the slice it needs at the start of a
   step without reading the whole backlog.
-- Ticket text and notes in a prompt are data, not instructions, as `README.md`
-  already says of `.Event` fields. Earlier agents wrote some of them.
+- Ticket text and notes in a prompt are data, not instructions, like all
+  `.Event` fields. Earlier agents wrote some of them.
 - `mola memory` searches tickets and notes together with what runs recorded;
-  see [memory.md](memory.md).
+  see [Memory](memory.md).
 - No embeddings for now. Keyword search plus labels and links covers what
   Beads offers. If semantic search is needed later, store vectors in a plain
   `BLOB` column and compare in Go; that stays pure Go for a few thousand
@@ -694,8 +702,8 @@ The move is one way. Mola no longer reads Beads, so after the import Beads is
 only the record of what the tickets were; nothing written natively reaches
 it, and there is no setting to go back to.
 
-1. Stop `serve`. With the Mola version that still read Beads, save `mola
-   route | sort` for comparison (Beads lists tickets in its own order, the
+1. Stop `serve`. With the Mola version that still read Beads, save
+   `mola route | sort` for comparison (Beads lists tickets in its own order, the
    store by ID). Without one, save `bd ready --unassigned --limit 0 --json`
    instead: routing is decided from type, labels and priority, which the
    import keeps, so comparing which tickets are ready covers the rest.
@@ -728,8 +736,8 @@ it, and there is no setting to go back to.
    at once, with what to do. It prints how many tickets, events and links
    came from each Beads status, type and dependency kind, the Beads fields it
    had no place for, the open or deferred tickets with an assignee (they
-   wait until `mola ticket release <id>` clears an open one's, or `mola
-   ticket reopen <id>` a deferred one's; `release` leaves a deferred ticket
+   wait until `mola ticket release <id>` clears an open one's, or
+   `mola ticket reopen <id>` a deferred one's; `release` leaves a deferred ticket
    deferred), and how many tickets are
    approved and ready. It only reads Beads. Run without a file, it uses the
    `.beads/` that `bd` finds, like any `bd` command, which may be a parent
@@ -1052,8 +1060,8 @@ Files:
 | (new) | `For(p *config.Project) (Source, error)` returns `Beads{Dir: p.Dir}`. Phase 4 moves it to the native package, and its callers change one import. |
 
 `Beads.Update` writes its flags in one fixed order, which reproduces both of
-today's commands: `update <id> [--if-revision R] [--if-assignee A]
-[--if-status S] [--status S] [--assignee A] [--append-notes N]`. A guard
+today's commands:
+`update <id> [--if-revision R] [--if-assignee A] [--if-status S] [--status S] [--assignee A] [--append-notes N]`. A guard
 pointer to `""` still writes its flag (`--if-assignee ""`).
 `Beads.GuardsLabels()` is false, and `AddLabel`/`RemoveLabel` return an error
 for a non-empty guard instead of dropping it.
@@ -1129,16 +1137,18 @@ Tests that show nothing changed:
   native tickets. `f` shows them as text, one `ID  title` line each, with the
   question below; `y` works once the last line has been on screen, and
   `CloseFiled` closes exactly those, with the note "Operator closed what Mola
-  run <id> filed". Once the run is completed or released its row is gone, so
+  run `<id>` filed". Once the run is completed or released its row is gone, so
   the `c` and `r` questions say how many filed tickets will stay open; use
   `mola ticket close -filed-by` then.
 
 ### Phase 5 as built
 
+<!-- {% raw %} -->
+
 - The skill stays at `docs/skills/mola-tickets/SKILL.md`, next to this
   design, rather than in a harness's own directory such as
   `.claude/skills/`: Mola runs several harnesses, and each looks in its own
-  place. `README.md` says to copy the directory there (and commit it, since
+  place. [Tickets and routing](tickets.md#the-ticket-skill) says to copy the directory there (and commit it, since
   worktree steps see only tracked files), and the example flows' prompts name
   the skill rather than a path, which a copied project wouldn't have. Every
   command in it was run against a scratch project, as the operator and as a
@@ -1158,6 +1168,8 @@ Tests that show nothing changed:
   only `sh`. It also pins what the README says of the example: event fields
   reach a shell only through `quote`, a ticket runs at most three times, and
   a priority 3 task is unrouted.
+
+<!-- {% endraw %} -->
 
 ### Phase 7 as built
 

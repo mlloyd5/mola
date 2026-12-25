@@ -1,6 +1,6 @@
 # Mola implementation plan
 
-Mola should be able to answer three questions after a run: **What did we try? Did it work? Can we reproduce or continue it with another agent?** This plan distinguishes the existing engine from proposed work. `README.md` is the reference for features available today.
+Mola should be able to answer three questions after a run: **What did we try? Did it work? Can we reproduce or continue it with another agent?** This plan distinguishes the existing engine from proposed work. The [documentation](docs/index.md) describes the features available today.
 
 ## Product and architecture
 
@@ -115,6 +115,8 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 - [x] Attention and Work screens across listed projects, with confirmed operator decisions that act on the item as it was shown.
 - [ ] Herdr plugin that opens the dashboard and planning chats.
 - [ ] Reload and pause flows without restarting `serve`.
+- [ ] Idea, not planned: a native Slack trigger that watches a channel or a thread.
+- [ ] Idea, not planned: explicit session resumption when a handoff isn't enough.
 - [x] Compact JSON handoffs with flow description, candidate outcomes and digests, current baselines and objective budget. Consume as an event without requiring a harness transcript.
 - [x] Include declared task constraints and decision stages in handoffs. Do not export raw events, transcripts, verifier errors or free-text judge rationales.
 - [x] Show unfinished flows, steps, visits, elapsed time, completed costs and stale heartbeats in `mola status -watch` or JSON.
@@ -134,6 +136,8 @@ The [decisions](docs/decisions/2026-12-24-agent-flows.md) behind this round are 
 - [x] Hooks and named checks around agent calls, with retries. See [docs/hooks.md](docs/hooks.md).
 - [x] Keep what reviewers find as findings that a command can prove, and never count an incomplete review as a clean one. See [docs/reviews.md](docs/reviews.md).
 - [x] Carry a plan from file to closed tickets in the dashboard. See [docs/tui.md](docs/tui.md).
+- [x] Documentation as one set of pages in `docs/`, for github.com and GitHub Pages: a first run, a tutorial, guides, a reference and troubleshooting. Tests check its links, that the reference has every command and YAML key, and that the project files shown in full load.
+- [x] An example for each main use that runs offline, and a block in its README for real agents. Tests run the commands of the README and load both versions.
 - [ ] Check the Claude Code, Codex and Antigravity limits with real calls (`mola doctor -live`). The Codex and Antigravity adapters have only run against stand-ins.
 - [ ] Isolate an agent from the settings of an attached outside repository when its workdir is in there.
 
@@ -155,7 +159,7 @@ The [decisions](docs/decisions/2026-12-24-agent-flows.md) behind this round are 
 
 ## Verification and release criteria
 
-Use temporary projects, local Git repos and simulated CLIs by default. Run `go test ./...`, `go test -race ./...`, `go vet ./...` and validate `examples/starter`. Keep existing YAML working without optional binaries. Each milestone needs negative tests (interruption, malformed output, dirty checkout, failed evaluation or missing tool) and a documented way to inspect the result. Live model calls, pushes, merges and deleting user work are never prerequisites for CI.
+Use temporary projects, local Git repos and simulated CLIs by default. Run `go test ./...`, `go test -race ./...` and `go vet ./...`. The tests also load every project in `examples/`, run the commands of the READMEs there that start in a copy, and check the documentation. Keep existing YAML working without optional binaries. Each milestone needs negative tests (interruption, malformed output, dirty checkout, failed evaluation or missing tool) and a documented way to inspect the result. Live model calls, pushes, merges and deleting user work are never prerequisites for CI.
 
 ### Offline verification record
 

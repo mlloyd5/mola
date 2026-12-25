@@ -1,0 +1,4 @@
+Hello = hello
+Hello World = hello-world
+Hello, World = hello-world
+Version 2 = version-2

@@ -1,0 +1,27 @@
+# A plan whose tasks are built, tested, committed and reviewed, one ticket at a
+# time. No API key or model calls: the agents are scripts, and the files that
+# they change are real. README.md shows how to use real ones.
+agents:
+  builder:  {harness: builder}
+  reviewer: {harness: reviewer}
+
+harnesses:
+  # The prompt arrives on stdin, and what a script prints is the answer.
+  builder:  {command: [sh, scripts/builder.sh]}
+  reviewer: {command: [sh, scripts/reviewer.sh]}
+
+# A task of the plan names one of these as its check. The build flow runs it
+# after the agent, and exit code 1 sends the work back.
+checks:
+  tests: {run: ./test.sh, timeout: 2m}
+
+# mola advance <ticket> accepts a run's work and moves the ticket's label from
+# stage:build to stage:review.
+tickets: {prefix: demo, approve_label: approved, stages: [build, review]}
+
+# Tried in order; the first match wins. Check with `mola route`.
+routes:
+  - match: {labels: ["stage:review"]}
+    flow: review
+  - match: {type: [bug, feature, task, chore]}
+    flow: build

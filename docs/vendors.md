@@ -1,9 +1,31 @@
+---
+title: Vendors, prices and mola doctor
+parent: Guides
+nav_order: 9
+---
+
 # Vendors, prices and `mola doctor`
 
 Agents can run on CLIs from different companies. This page covers which companies a project allows, what their calls cost, the Codex and Antigravity adapters, and how to check that a CLI does what Mola expects of it.
 
+Unless you say otherwise, only Anthropic may receive code and prompts. To let OpenAI have them too, add one line to `mola.yaml`:
+
 ```yaml
-vendors: [anthropic, openai]     # who may receive code and prompts; default: [anthropic]
+vendors: [anthropic, openai]
+```
+
+**The adapters for Codex and Antigravity have never run with the real CLIs.** Run `mola doctor -live` before you rely on one of them.
+
+- [Vendors](#vendors)
+- [Prices](#prices)
+- [Codex](#codex)
+- [Antigravity](#antigravity)
+- [Checking a CLI](#checking-a-cli)
+
+A project with a second vendor and its price looks like this:
+
+```yaml
+vendors: [anthropic, openai]     # who may receive code and prompts
 
 prices:                          # USD per million tokens
   gpt-6.2-sol: {in: 2, out: 10, cache_read: 0.2, cache_write: 2.5}   # an example: look up the real prices
@@ -13,11 +35,11 @@ agents:
   second-look: {harness: codex, model: gpt-6.2-sol, access: read, effort: high}
 ```
 
-```bash
-mola agents             # which vendor each agent sends to, and what its cost is based on
-mola doctor             # is each CLI installed and signed in, and what would it get
-mola doctor -live       # test the limits with real calls; asks first
-```
+| Command | What it does |
+|---|---|
+| `mola agents` | Shows which vendor each agent sends to, and what its cost is based on |
+| `mola doctor` | Checks that each CLI is installed and signed in, and shows what it would get |
+| `mola doctor -live` | Tests the limits **with real calls**. It asks first |
 
 ## Vendors
 
@@ -29,11 +51,13 @@ mola doctor -live       # test the limits with real calls; asks first
 | `pi`, `opencode`, custom commands | unknown, since it depends on how you set them up |
 | `echo` | none; it calls no model |
 
-If an agent's vendor isn't in `vendors`, the project doesn't load. Unknown vendors are allowed, and `mola agents` shows them as `unknown vendor`.
+Unknown vendors are allowed, and `mola agents` shows them as `unknown vendor`. If an agent's vendor is known and isn't in `vendors`, the project doesn't load.
 
-**If your project already uses `codex`**, every command now stops with an error until you add the line it prints, for example:
+Every command then stops with an error that has the line to add:
 
-```yaml
+```text
+mola: agent second-look: harness codex sends code and prompts to openai, which this project doesn't allow. To allow that, add this line to mola.yaml:
+
 vendors: [anthropic, openai]
 ```
 
@@ -52,7 +76,7 @@ Claude Code, Pi and OpenCode report what a call costs. Codex and Antigravity rep
 - `in` and `out` are required. Without `cache_read`, tokens read from the cache cost as much as `in`, so leaving out the discount makes the estimate too high. Without `cache_write`, tokens written to it cost 1.25 times `in`. That is OpenAI's rate since GPT-5.6 for its default cache lifetime; the 12-hour one costs 2.5 times `in`. Set the real price if your model has another.
 - Every input token is charged once: as read from the cache, written to it, or ordinary. Reasoning tokens are part of the output. Antigravity doesn't say which tokens it wrote to the cache, so those cost what `in` does.
 - `mola calls` marks an estimate with `"cost_estimated": true`. It counts towards limits and pool rewards like a reported cost.
-- An estimate can be wrong: Codex can switch to another model, long contexts and service tiers have their own prices, and a ChatGPT plan isn't billed by token. If a turn fails, Codex doesn't say what it used, so the cost of that call stays unknown.
+- An estimate can be wrong: Codex can switch to another model, long contexts and service tiers have their own prices, and a ChatGPT plan isn't billed by token. If a turn fails, Codex doesn't say what it used, so the cost of that call stays unknown. The same goes for a call whose output Mola couldn't read to the end.
 
 A call without a known cost counts as **$0** towards `max_cost_usd`, so that limit doesn't hold it back. `mola validate` warns about each flow where that applies. `max_objective_cost_usd` stops instead, since it can't tell what is left. Custom commands report neither cost nor tokens, so a price doesn't help there: limit them with `timeout`, `max_steps` or `max_duration`.
 

@@ -2,10 +2,12 @@
 
 Three reviewers read the same change, each looking for something else, and none sees what the others wrote. A fourth agent then tries to show each problem with a command. What is left is a list of findings for you. Nothing here edits code, approves anything or touches a ticket.
 
-It runs offline, with scripts in place of the agents:
+It runs offline, with scripts in place of the agents. Start in a copy, so that nothing stays in this repository:
 
 ```bash
-cp -R examples/review /tmp/review && cd /tmp/review   # so that its records don't stay in the repository
+dir=$(mktemp -d)
+cp -R examples/review/. "$dir"
+cd "$dir"
 mola run review
 mola findings
 mola finding show 1
@@ -55,4 +57,4 @@ mola run review -set base=main
 
 That reviews what your checkout has and `main` doesn't, uncommitted changes included. Files that Git doesn't track yet aren't in it, so `git add` them first.
 
-How reviews work, and what else a flow can do with findings: [docs/reviews.md](../../docs/reviews.md).
+More: [Reviews and findings](../../docs/reviews.md).

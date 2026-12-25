@@ -1,0 +1,54 @@
+# GitHub Pages builds this folder with Jekyll 3.10 and the plugins it supports.
+# There is no build step and no GitHub Action.
+title: Mola
+description: Run coding agents in repeatable flows, on your own machine.
+url: https://mlloyd5.github.io
+baseurl: /mola
+repository: mlloyd5/mola
+permalink: pretty
+
+# Version 0.10.1. A commit can't be moved to other code later, as a tag can.
+remote_theme: just-the-docs/just-the-docs@7fc56e2016fe4615331db2ae13f2f65abb03153f
+plugins:
+  - jekyll-remote-theme
+  - jekyll-include-cache
+  - jekyll-relative-links
+  - jekyll-seo-tag
+
+defaults:
+  - scope: {path: "", type: pages}
+    values: {layout: default}
+
+# In this folder, but not pages of the site. Link to them on github.com.
+exclude:
+  - decisions/
+  - skills/
+
+# Light is the default. _includes/head_custom.html adds the dark colors for
+# browsers that ask for them.
+color_scheme: light
+search_enabled: true
+search:
+  heading_level: 3
+  previews: 3
+  preview_words_before: 5
+  preview_words_after: 10
+  tokenizer_separator: /[\s/]+/
+  rel_url: true
+  button: false
+heading_anchors: true
+enable_copy_code_button: true
+back_to_top: true
+back_to_top_text: Back to top
+nav_error_report: true
+
+aux_links:
+  Mola on GitHub:
+    - https://github.com/mlloyd5/mola
+
+gh_edit_link: true
+gh_edit_link_text: Edit this page on GitHub
+gh_edit_repository: https://github.com/mlloyd5/mola
+gh_edit_branch: main
+gh_edit_source: docs
+gh_edit_view_mode: edit
