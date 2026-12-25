@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -41,7 +42,7 @@ func findingHelp(args []string, w io.Writer) (bool, error) {
 	if len(args) == 0 {
 		return true, errors.New(findingUsage)
 	}
-	if args[0] == "help" || args[0] == "-h" {
+	if args[0] == "help" || asksHelp(args) {
 		_, err := io.WriteString(w, findingUsage)
 		return true, err
 	}
@@ -352,7 +353,7 @@ func (e exitWith) ExitCode() int { return e.code }
 // with 0 may end with it, not even a mola.yaml that doesn't load.
 func reproduceErr(err error) error {
 	var own exitWith
-	if err == nil || errors.As(err, &own) {
+	if err == nil || errors.As(err, &own) || errors.Is(err, flag.ErrHelp) {
 		return err
 	}
 	return exitWith{err, 2}

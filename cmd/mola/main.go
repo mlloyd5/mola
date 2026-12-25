@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -38,7 +39,7 @@ import (
 const usage = `mola: a small AI factory
 
 Usage:
-  mola [-C dir] <command> [flags]
+  mola [-C dir] [-v] <command> [flags]
 
 Commands:
   validate [-v]          load and check the project; warn about secrets in its YAML
@@ -57,6 +58,7 @@ Commands:
   advance <ticket>       accept a run's work and send its ticket to the next stage
   projects [add|remove]  list the projects covered by route -all
   run <flow>             run a flow once (-event file.json | -data '{...}' | -set k=v)
+    -id ID               the event's ID (default manual:<time>)
     -pin pool=agent      force a configured pool member for this run (repeatable)
   poll <flow>            poll the flow's trigger once and run new events
     -ticket ID           run only this ticket (repeatable)
@@ -77,7 +79,7 @@ Commands:
   calls -hooks <run-id>  results of the hooks around the calls (JSON)
   memory <command>       search and query what was recorded: describe, search,
                          query (mola memory help)
-  findings [-run ID] [-status S] [-json]  what reviewers found
+  findings [-run ID] [-status S] [-n N] [-json]  what reviewers found
   finding <command>      show, reproduce, confirm or dismiss one (mola finding help)
   purge -prompts [-before YYYY-MM-DD] [-yes]  delete saved prompt text, keep hashes
   inbox                  pending, interrupted and quarantined deliveries (JSON)
@@ -86,6 +88,9 @@ Commands:
   experiments -history NAME  list baseline changes and repeated measurements
   promote <run-id> <seq> verify and accept the winning patch for a step visit
   arms [-class NAME] [pool] show agent pool (bandit) statistics
+  version                the version or commit that mola was built from
+
+-v, before the command, logs more. -h after a command prints its flags.
 
 The project dir defaults to $MOLA_DIR or the current directory; mola ticket,
 plan, advance, memory, findings and finding use $MOLA_PROJECT first, which runs
@@ -136,6 +141,9 @@ func run(args []string) (result error) {
 	// Before a project loads, only process credentials and formats are known.
 	var scan *secret.Scanner
 	defer func() {
+		if errors.Is(result, flag.ErrHelp) {
+			result = nil // the flag package has printed it
+		}
 		if result == nil {
 			return
 		}
@@ -148,10 +156,14 @@ func run(args []string) (result error) {
 	global.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	dir := global.String("C", envOr("MOLA_DIR", "."), "project directory")
 	verbose := global.Bool("v", false, "debug logging")
+	version := global.Bool("version", false, "print the version")
 	if err := global.Parse(args); err != nil {
 		return err
 	}
 	rest := global.Args()
+	if *version {
+		rest = append([]string{"version"}, rest...)
+	}
 	if len(rest) == 0 {
 		global.Usage()
 		return nil
@@ -167,6 +179,13 @@ func run(args []string) (result error) {
 	}
 	if cmd == "help" || cmd == "-h" {
 		global.Usage()
+		return nil
+	}
+	if cmd == "version" {
+		if _, err := plainArgs(cargs, 0, 0, "version"); err != nil {
+			return err
+		}
+		fmt.Println(versionText(debug.ReadBuildInfo()))
 		return nil
 	}
 	// The list must stay usable when the current project doesn't load.
@@ -187,24 +206,29 @@ func run(args []string) (result error) {
 		if done, err := help(cargs, os.Stdout); done {
 			return err
 		}
-		if err := isProject(*dir); err != nil {
+		if err := isProject(*dir); err != nil && !asksHelp(cargs) {
 			return err
 		}
 	}
-	// The dashboard covers every listed project, so it can open from anywhere.
-	if _, err := os.Stat(filepath.Join(*dir, "mola.yaml")); cmd == "ui" && errors.Is(err, os.ErrNotExist) {
+	// The dashboard covers every listed project, so it can open from any
+	// directory that exists.
+	_, noDir := os.Stat(*dir)
+	if _, err := os.Stat(filepath.Join(*dir, "mola.yaml")); cmd == "ui" && noDir == nil && errors.Is(err, os.ErrNotExist) {
 		if refs, err := config.Projects(); err == nil {
 			*dir = uiProject(refs, *dir)
 		}
 	}
 	proj, err := config.Load(*dir)
+	if err != nil && asksHelp(cargs) {
+		proj, err = &config.Project{}, nil // help needs none
+	}
 	if err != nil {
 		return err
 	}
 	scan = proj.Secrets()
 	if cmd == "scan" {
-		if len(cargs) != 0 {
-			return fmt.Errorf("usage: mola scan < text")
+		if _, err := plainArgs(cargs, 0, 0, "scan < text"); err != nil {
+			return err
 		}
 		return cmdScan(scan, os.Stdin)
 	}
@@ -212,6 +236,9 @@ func run(args []string) (result error) {
 		fs := newFlags("validate")
 		fs.BoolVar(verbose, "v", *verbose, "list the hooks around each agent call")
 		if err := fs.Parse(cargs); err != nil {
+			return err
+		}
+		if err := wantArgs(fs.Args(), 0, 0, "validate [-v]"); err != nil {
 			return err
 		}
 		// What route and serve would refuse. A project with no ticket flow
@@ -248,6 +275,9 @@ func run(args []string) (result error) {
 		return nil
 	}
 	if cmd == "flows" {
+		if _, err := plainArgs(cargs, 0, 0, "flows"); err != nil {
+			return err
+		}
 		return listFlows(proj)
 	}
 	if cmd == "agents" {
@@ -292,8 +322,15 @@ func run(args []string) (result error) {
 		defer stop()
 		return cmdRoute(ctx, proj, cargs, os.Stdout)
 	}
+	if cmd == "serve" {
+		if _, err := plainArgs(cargs, 0, 0, "serve"); err != nil {
+			return err
+		}
+	}
 
-	st, temp, err := openState(proj, cmd == "ui")
+	// Only what starts runs creates the database.
+	starts := slices.Contains([]string{"run", "poll", "serve", "triage"}, cmd) && len(proj.Flows) > 0 && !asksHelp(cargs)
+	st, temp, err := openState(proj, !starts)
 	if err != nil {
 		return err
 	}
@@ -320,53 +357,69 @@ func run(args []string) (result error) {
 		}
 		return err
 	case "reconcile":
-		if len(cargs) != 1 {
-			return fmt.Errorf("usage: mola reconcile <full-run-id>")
+		pos, err := plainArgs(cargs, 1, 1, "reconcile <full-run-id>")
+		if err != nil {
+			return err
 		}
-		return st.ReconcileManual(ctx, cargs[0])
+		return st.ReconcileManual(ctx, pos[0])
 	case "cleanup":
-		if len(cargs) != 1 && !(len(cargs) == 2 && cargs[1] == "--apply") {
-			return fmt.Errorf("usage: mola cleanup <run-id> [--apply]")
+		fs := newFlags("cleanup")
+		apply := fs.Bool("apply", false, "remove the eligible checkouts")
+		pos, err := parseArgs(fs, cargs)
+		if err != nil {
+			return err
 		}
-		results, err := eng.Cleanup(ctx, cargs[0], len(cargs) == 2)
+		if err := wantArgs(pos, 1, 1, "cleanup <run-id> [--apply]"); err != nil {
+			return err
+		}
+		results, err := eng.Cleanup(ctx, pos[0], *apply)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(results)
 	case "handoff":
-		if len(cargs) != 1 {
-			return fmt.Errorf("usage: mola handoff <run-id>")
+		pos, err := plainArgs(cargs, 1, 1, "handoff <run-id>")
+		if err != nil {
+			return err
 		}
-		return writeHandoff(ctx, eng, cargs[0], os.Stdout)
+		return writeHandoff(ctx, eng, pos[0], os.Stdout)
 	case "calls":
 		return cmdCalls(ctx, st, cargs, os.Stdout)
 	case "purge":
 		return cmdPurge(ctx, st, cargs, os.Stdin, os.Stdout)
 	case "inbox":
-		if len(cargs) == 0 {
+		const usage = "inbox [ack|retry ID]"
+		pos, err := plainArgs(cargs, 0, 2, usage)
+		if err != nil {
+			return err
+		}
+		if len(pos) == 0 {
 			items, err := st.Inbox(ctx)
 			if err != nil {
 				return err
 			}
 			return json.NewEncoder(os.Stdout).Encode(items)
 		}
-		if len(cargs) != 2 {
-			return fmt.Errorf("usage: mola inbox [ack|retry ID]")
+		if len(pos) != 2 || pos[0] != "ack" && pos[0] != "retry" {
+			return fmt.Errorf("usage: mola %s", usage)
 		}
-		id, err := strconv.ParseInt(cargs[1], 10, 64)
+		id, err := strconv.ParseInt(pos[1], 10, 64)
 		if err != nil {
-			return err
+			return fmt.Errorf("%q is not the number of a delivery; mola inbox lists them", pos[1])
 		}
-		return st.Resolve(ctx, id, cargs[0])
+		return st.Resolve(ctx, id, pos[0])
 	case "ui":
 		return cmdUI(ctx, eng, temp, cargs)
 	case "status":
-		return cmdStatus(ctx, st, cargs)
+		return cmdStatus(ctx, proj, st, temp, cargs)
 	case "runs":
 		fs := newFlags("runs")
 		flow := fs.String("flow", "", "filter by flow")
 		n := fs.Int("n", 20, "how many")
 		if err := fs.Parse(cargs); err != nil {
+			return err
+		}
+		if err := wantArgs(fs.Args(), 0, 0, "runs [-flow name] [-n N]"); err != nil {
 			return err
 		}
 		runs, err := st.ListRuns(ctx, *flow, os.Getenv("MOLA_RUN_ID"), *n)
@@ -381,29 +434,42 @@ func run(args []string) (result error) {
 		}
 		return w.Flush()
 	case "show":
-		if len(cargs) != 1 {
-			return fmt.Errorf("usage: mola show <run-id>")
+		pos, err := plainArgs(cargs, 1, 1, "show <run-id>")
+		if err != nil {
+			return err
 		}
-		return cmdShow(ctx, st, cargs[0], os.Stdout)
+		return cmdShow(ctx, st, pos[0], os.Stdout)
 	case "experiments":
+		fs := newFlags("experiments")
+		name := fs.String("name", "", "show this experiment's candidates across runs")
+		history := fs.String("history", "", "list this experiment's baseline changes and measurements")
+		pos, err := parseArgs(fs, cargs)
+		if err != nil {
+			return err
+		}
+		const usage = "experiments [<run-id> | -name NAME | -history NAME]"
+		if err := wantArgs(pos, 0, 1, usage); err != nil {
+			return err
+		}
+		if len(pos)+fs.NFlag() > 1 {
+			return fmt.Errorf("usage: mola %s", usage)
+		}
 		var data any
 		switch {
-		case len(cargs) == 0:
-			data, err = st.Experiments(ctx)
-		case len(cargs) == 2 && cargs[0] == "-history":
-			data, err = st.History(ctx, cargs[1])
-		case len(cargs) == 2 && cargs[0] == "-name":
-			if _, err = st.Experiment(ctx, cargs[1]); err == nil {
-				data, err = st.ExperimentCandidates(ctx, cargs[1])
+		case flagSet(fs, "history"):
+			data, err = st.History(ctx, *history)
+		case flagSet(fs, "name"):
+			if _, err = st.Experiment(ctx, *name); err == nil {
+				data, err = st.ExperimentCandidates(ctx, *name)
 			}
-		case len(cargs) == 1 && !strings.HasPrefix(cargs[0], "-"):
-			r, lookupErr := lookupRun(ctx, st, cargs[0])
+		case len(pos) == 1:
+			r, lookupErr := lookupRun(ctx, st, pos[0])
 			if lookupErr != nil {
 				return lookupErr
 			}
 			data, err = st.RunCandidates(ctx, r.ID)
 		default:
-			return fmt.Errorf("usage: mola experiments [<run-id> | -name NAME]")
+			data, err = st.Experiments(ctx)
 		}
 		if err != nil {
 			return err
@@ -412,19 +478,21 @@ func run(args []string) (result error) {
 		enc.SetIndent("", "  ")
 		return enc.Encode(data)
 	case "rollback":
-		if len(cargs) != 2 {
-			return fmt.Errorf("usage: mola rollback NAME <attempt-id|seed>")
+		pos, err := plainArgs(cargs, 2, 2, "rollback NAME <attempt-id|seed>")
+		if err != nil {
+			return err
 		}
-		return eng.Rollback(ctx, cargs[0], cargs[1])
+		return eng.Rollback(ctx, pos[0], pos[1])
 	case "promote":
-		if len(cargs) != 2 {
-			return fmt.Errorf("usage: mola promote <run-id> <seq>")
+		pos, err := plainArgs(cargs, 2, 2, "promote <run-id> <seq>")
+		if err != nil {
+			return err
 		}
-		seq, err := strconv.Atoi(cargs[1])
+		seq, err := strconv.Atoi(pos[1])
 		if err != nil || seq < 1 {
 			return fmt.Errorf("expected positive step sequence number")
 		}
-		c, err := eng.Promote(ctx, cargs[0], seq)
+		c, err := eng.Promote(ctx, pos[0], seq)
 		if err != nil {
 			return err
 		}
@@ -500,21 +568,14 @@ func cmdRun(ctx context.Context, eng *engine.Engine, args []string) error {
 	var sets, pins multi
 	fs.Var(&pins, "pin", "force pool=agent for this run (repeatable)")
 	fs.Var(&sets, "set", "event field k=v (repeatable)")
-	// Allow `mola run <flow> -flags` as well as `mola run -flags <flow>`.
-	var flowName string
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		flowName, args = args[0], args[1:]
-	}
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseArgs(fs, args)
+	if err != nil {
 		return err
 	}
-	if flowName == "" {
-		if fs.NArg() != 1 {
-			return fmt.Errorf("usage: mola run <flow> [-event file] [-data json] [-set k=v] [-pin pool=agent]")
-		}
-		flowName = fs.Arg(0)
+	if err := wantArgs(pos, 1, 1, "run <flow> [-event file | -data json] [-set k=v] [-id ID] [-pin pool=agent]"); err != nil {
+		return err
 	}
-	fl, err := flowArg(eng.Project, []string{flowName})
+	fl, err := flowNamed(eng.Project, pos[0])
 	if err != nil {
 		return err
 	}
@@ -654,8 +715,8 @@ func cmdArms(ctx context.Context, eng *engine.Engine, args []string) error {
 		return err
 	}
 	args = fs.Args()
-	if len(args) > 1 {
-		return fmt.Errorf("usage: mola arms [-class NAME] [pool]")
+	if err := wantArgs(args, 0, 1, "arms [-class NAME] [pool]"); err != nil {
+		return err
 	}
 	var pools []string
 	for name, a := range eng.Project.Agents {
@@ -708,13 +769,10 @@ func listFlows(p *config.Project) error {
 	return w.Flush()
 }
 
-func flowArg(p *config.Project, args []string) (*config.Flow, error) {
-	if len(args) != 1 {
-		return nil, fmt.Errorf("expected exactly one flow name")
-	}
-	fl := p.Flows[args[0]]
+func flowNamed(p *config.Project, name string) (*config.Flow, error) {
+	fl := p.Flows[name]
 	if fl == nil {
-		return nil, fmt.Errorf("unknown flow %q", args[0])
+		return nil, fmt.Errorf("unknown flow %q", name)
 	}
 	return fl, nil
 }
@@ -762,8 +820,8 @@ func uiOpens(dir string) bool {
 
 // openState opens p's database. Only viewing a project that has never run
 // uses an empty in-memory store instead, so that it creates no state, and
-// reports temp; the dashboard moves to the database once a run creates it
-// (see site.handoff). Callers must use temp rather than check the file
+// reports temp; the dashboard and mola status -watch move to the database once
+// a run creates it (see site.handoff). Callers must use temp rather than check the file
 // again, as a run may create it in between.
 func openState(p *config.Project, viewing bool) (st *store.Store, temp bool, err error) {
 	if viewing && noDatabase(p) {
@@ -794,6 +852,57 @@ func commandContext(cmd string) (context.Context, context.CancelFunc) {
 func noDatabase(p *config.Project) bool {
 	_, err := os.Stat(filepath.Join(p.Settings.StateDir, "mola.db"))
 	return errors.Is(err, os.ErrNotExist)
+}
+
+// plainArgs parses the arguments of a command that has no flags but -h.
+func plainArgs(args []string, least, most int, usage string) ([]string, error) {
+	fs := newFlags("")
+	fs.Usage = func() { fmt.Fprintln(os.Stderr, "usage: mola "+usage) }
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return nil, err
+	}
+	return pos, wantArgs(pos, least, most, usage)
+}
+
+// wantArgs refuses too few arguments, and names those that are too many.
+func wantArgs(pos []string, least, most int, usage string) error {
+	if len(pos) > most {
+		return fmt.Errorf("unexpected argument %q; usage: mola %s", strings.Join(pos[most:], " "), usage)
+	}
+	if len(pos) < least {
+		return fmt.Errorf("usage: mola %s", usage)
+	}
+	return nil
+}
+
+// asksHelp reports whether a command's arguments ask only for its help.
+func asksHelp(args []string) bool {
+	return len(args) > 0 && slices.Contains([]string{"-h", "-help", "--help"}, args[0])
+}
+
+// versionText is the version that the go command recorded, which ends in the
+// commit for a build in a checkout. Without one it is the commit alone.
+func versionText(info *debug.BuildInfo, ok bool) string {
+	if !ok {
+		return "mola, built without version information"
+	}
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		return "mola " + v
+	}
+	var commit, modified string
+	for _, s := range info.Settings {
+		switch {
+		case s.Key == "vcs.revision":
+			commit = s.Value
+		case s.Key == "vcs.modified" && s.Value == "true":
+			modified = ", modified"
+		}
+	}
+	if commit == "" {
+		return "mola, built without version information"
+	}
+	return "mola commit " + commit + modified
 }
 
 func flagSet(fs *flag.FlagSet, name string) bool {

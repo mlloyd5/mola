@@ -103,8 +103,8 @@ type dashboard struct {
 }
 
 func cmdUI(ctx context.Context, e *engine.Engine, temp bool, args []string) error {
-	if len(args) != 0 {
-		return fmt.Errorf("usage: mola ui")
+	if _, err := plainArgs(args, 0, 0, "ui"); err != nil {
+		return err
 	}
 	sites, err := openSites(e, temp)
 	if err != nil {

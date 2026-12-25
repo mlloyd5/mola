@@ -9,7 +9,7 @@ nav_order: 1
 Every command of `mola`, with its flags and an example. For a short list in the terminal, run `mola help`.
 
 ```text
-mola [-C dir] <command> [flags]
+mola [-C dir] [-v] <command> [flags]
 ```
 
 **Sections:** [overview](#overview) · [run and watch](#run-and-watch) · [project checks](#project-checks) · [tickets and plans](#tickets-and-plans) · [review and memory](#review-and-memory) · [experiments and pools](#experiments-and-pools) · [operations](#operations) · [the project directory](#the-project-directory) · [flags](#flags) · [inside a run](#inside-a-run) · [environment](#environment) · [exit codes](#exit-codes)
@@ -51,6 +51,7 @@ mola [-C dir] <command> [flags]
 | [`inbox`](#mola-inbox) | Events that wait or were cut off | `ack`, `retry` | no | yes |
 | [`reconcile`](#mola-reconcile) | Ends a run that lost its worker | the run's status | no | yes |
 | [`purge`](#mola-purge) | Deletes saved prompts | deletes text | yes | no |
+| [`version`](#mola-version) | Which build of Mola this is | no | no | yes |
 
 "Yes" for a run only means that Mola doesn't refuse. If an agent shouldn't be able to `promote` or to start runs, don't let it run `mola` freely: list what it needs in [`commands`](agent-limits.md#access).
 
@@ -112,7 +113,7 @@ If there is nothing to do, it prints `no new events`. **It exits with 0 even if 
 mola serve
 ```
 
-Asks the triggers of all flows, each at its own interval, and runs what is new until you stop it with Ctrl-C. It also has the council judge tickets. It writes only a log, to standard error. It reads the configuration when it starts, so restart it after a change. **It ignores any arguments, so `mola serve -h` starts it too.**
+Asks the triggers of all flows, each at its own interval, and runs what is new until you stop it with Ctrl-C. It also has the council judge tickets. It writes only a log, to standard error. It reads the configuration when it starts, so restart it after a change.
 
 ### mola triage
 
@@ -475,7 +476,7 @@ Goes back to an attempt that was promoted before, or to the original commit with
 mola cleanup <run-id> [--apply]
 ```
 
-Lists the worktrees of a successful run, with `keep`, `eligible` or `removed` for each. With `--apply` it removes the eligible ones: those that lost and have no changes. Git branches stay.
+Lists the worktrees of a successful run, with `keep`, `eligible` or `removed` for each. With `--apply` it removes the eligible ones: those that lost and have no changes. Git branches stay. The flag can also come before the ID.
 
 ### mola handoff
 
@@ -536,6 +537,18 @@ mola purge -prompts [-before YYYY-MM-DD] [-yes]
 Delete the text of 2 saved prompts (1 KB)? This can't be undone. [y/N]
 ```
 
+### mola version
+
+```text
+mola version
+```
+
+Prints the version. If Mola was built in a Git checkout, that has the date and the start of the commit, and `+dirty` if the checkout had changes that weren't committed. `mola --version` is the same. Both work outside a project.
+
+```text
+mola v0.0.0-20261225191642-caec644e072e
+```
+
 ## The project directory
 
 Mola looks for `mola.yaml` in one directory and doesn't search the ones above it:
@@ -545,16 +558,16 @@ Mola looks for `mola.yaml` in one directory and doesn't search the ones above it
 3. `$MOLA_DIR`.
 4. The current directory.
 
-The commands under 2 refuse a directory without `mola.yaml`. **The others take any directory as an empty project**, and some create `.mola/` there. Only `mola ui` first looks for a project in the list of [`mola projects`](#mola-projects), and opens that instead. If `mola flows` or `mola runs` prints only a heading, you are probably in the wrong place.
+The commands under 2 refuse a directory without `mola.yaml`. **The others take any directory that exists as a project**, an empty one if it has no `flows/` either. Only `mola ui` first looks for a project in the list of [`mola projects`](#mola-projects), and opens that instead. A directory that doesn't exist is an error. Only `run`, `poll`, `serve`, `triage` and commands that write tickets or plans create `.mola/`; a command that reads doesn't. If `mola flows` or `mola runs` prints only a heading, you are probably in the wrong place.
 
 ## Flags
 
 - `-C dir` and `-v` (more log lines) belong to `mola` itself, so they come before the command: `mola -C /path/to/project runs`.
-- One dash or two, a space or `=`: `-n 5`, `--n 5` and `-n=5` are the same. Three forms are exceptions and work only as written here: `mola cleanup <run-id> --apply`, `mola experiments -name NAME` and `mola experiments -history NAME`.
-- With `ticket`, `plan`, `advance`, `memory`, `findings`, `finding`, `poll` and `run <flow>`, flags can follow the other arguments. With `route`, `calls`, `doctor`, `arms` and `triage` they come first.
-- `validate`, `flows`, `runs` and `run` ignore arguments that they don't expect.
+- One dash or two, a space or `=`: `-n 5`, `--n 5` and `-n=5` are the same.
+- With `ticket`, `plan`, `advance`, `memory`, `findings`, `finding`, `poll`, `run`, `cleanup` and `experiments`, flags can follow the other arguments. With `route`, `calls`, `doctor`, `arms` and `triage` they come first.
+- An argument that a command doesn't expect is an error: `mola flows shop` says `unexpected argument "shop"`.
 
-For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory help`, `mola finding help` or `mola advance help`. These exit with 0. `mola -h`, and `-h` after most other commands, print help too, but then `flag: help requested`, and exit with 1. You did nothing wrong.
+For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory help`, `mola finding help` or `mola advance help`. `-h` or `--help` after any command prints how to call it and its flags. Help does nothing else, and exits with 0.
 
 ## Inside a run
 

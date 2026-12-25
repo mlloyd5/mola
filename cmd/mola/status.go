@@ -10,23 +10,32 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/printable"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
-func cmdStatus(ctx context.Context, st *store.Store, args []string) error {
+func cmdStatus(ctx context.Context, p *config.Project, st *store.Store, temp bool, args []string) error {
 	fs := newFlags("status")
 	watch := fs.Bool("watch", false, "refresh every second until interrupted")
 	asJSON := fs.Bool("json", false, "print a JSON array per snapshot")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 {
-		return fmt.Errorf("usage: mola status [-watch] [-json]")
+	if err := wantArgs(fs.Args(), 0, 0, "status [-watch] [-json]"); err != nil {
+		return err
 	}
 	info, err := os.Stdout.Stat()
 	clear := *watch && !*asJSON && err == nil && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
 	for {
+		if temp && !noDatabase(p) { // the project's first run has begun
+			db, _, err := openState(p, false)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			st, temp = db, false
+		}
 		rows, err := st.Active(ctx)
 		if ctx.Err() != nil {
 			return nil

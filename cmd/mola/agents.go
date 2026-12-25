@@ -20,7 +20,11 @@ import (
 
 // cmdAgents prints what each agent may do, and who sees to it: its CLI, Mola
 // afterwards, or nobody.
-func cmdAgents(ctx context.Context, p *config.Project, scan *secret.Scanner, names []string, out io.Writer) error {
+func cmdAgents(ctx context.Context, p *config.Project, scan *secret.Scanner, args []string, out io.Writer) error {
+	names, err := plainArgs(args, 0, len(args), "agents [name...]")
+	if err != nil {
+		return err
+	}
 	for _, name := range names {
 		if _, ok := p.Agents[name]; !ok {
 			return fmt.Errorf("unknown agent %q; mola agents lists them", name)

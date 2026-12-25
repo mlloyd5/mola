@@ -104,7 +104,7 @@ ok: 6 agents, 1 flow
 
 ## Rules for the whole file
 
-- Every key is optional. Without a `mola.yaml`, a directory counts as an empty project, and `mola validate` says `ok: 0 agents, 0 flows`.
+- Every key is optional. Without a `mola.yaml`, a directory counts as an empty project, and `mola validate` says `ok: 0 agents, 0 flows`. A directory that doesn't exist is an error.
 - An unknown key is an error, so a typo can't go unnoticed.
 - Durations are text with a unit: `90s`, `30m`, `1h30m`. A bare number is an error.
 - Relative paths start at the project directory, not at the directory where you run `mola`.

@@ -34,8 +34,12 @@ func cmdCalls(ctx context.Context, st *store.Store, args []string, out io.Writer
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 1 || *prompts && *hooks {
-		return fmt.Errorf("usage: mola calls [-prompts | -hooks] <run-id>")
+	const usage = "calls [-prompts | -hooks] <run-id>"
+	if err := wantArgs(fs.Args(), 1, 1, usage); err != nil {
+		return err
+	}
+	if *prompts && *hooks {
+		return fmt.Errorf("usage: mola %s", usage)
 	}
 	run, err := lookupRun(ctx, st, fs.Arg(0))
 	if err != nil {

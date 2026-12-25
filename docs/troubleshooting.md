@@ -39,7 +39,7 @@ These commands change nothing in your project and call no model:
 mola: "/path/to/directory" has no mola.yaml; run this in the project directory or pass -C <project dir>
 ```
 
-You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `findings` and `finding` say so. **The other commands take such a directory as an empty project**, without an error:
+You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `findings` and `finding` say so. **The other commands take such a directory as an empty project**, without an error, since a project can also have only `flows/`:
 
 | What you see | Command |
 |---|---|
@@ -51,15 +51,19 @@ You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `fin
 
 `mola ui` is different: it opens a project from the list of [`mola projects`](cli.md#mola-projects), if there is one.
 
-Go to the project, or use `mola -C <directory> <command>`. Some of these commands leave an empty `.mola/` behind, which you can delete.
+Go to the project, or use `mola -C <directory> <command>`.
 
 ### `flag provided but not defined: -C`
 
 `-C` goes before the command: `mola -C <directory> run <flow>`.
 
-### `flag: help requested`
+### `there is no directory`
 
-`-h` prints the help, then this line, and exits with 1. Nothing is wrong. `mola help` exits with 0.
+The directory after `-C`, in `MOLA_DIR` or in the list of [`mola projects`](cli.md#mola-projects) doesn't exist. Check the path. If you moved the project, remove the old entry with `mola projects remove NAME` and add the new one.
+
+### `unexpected argument`
+
+The command doesn't take what the message quotes. Look for a missing `-` before a flag, or missing quotes around a text with spaces. `-h` after the command shows what it takes.
 
 ### `field ... not found in type`
 

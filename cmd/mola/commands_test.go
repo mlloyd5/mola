@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/mlloyd5/mola/internal/store"
 )
 
+// flowProject is a project with a flow that works and one that fails.
 func flowProject(t *testing.T) string {
 	t.Helper()
 	ticketEnv(t)
@@ -28,6 +31,133 @@ func flowProject(t *testing.T) string {
 	return dir
 }
 
+func missing(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created %s: %v", path, err)
+	}
+}
+
+// reading are commands that must work before the first run.
+var reading = [][]string{{"runs"}, {"status"}, {"experiments"}, {"inbox"}, {"arms"}, {"flows"}, {"validate"}, {"agents"}, {"route"}, {"findings"}}
+
+func TestMissingDirectory(t *testing.T) {
+	ticketEnv(t)
+	dir := filepath.Join(t.TempDir(), "typo")
+	for _, args := range append([][]string{{"ui"}, {"serve"}, {"run", "f"}, {"poll", "f"}, {"scan"}, {"doctor"}, {"ticket", "list"}}, reading...) {
+		if _, err := mola(t, "", append([]string{"-C", dir}, args...)...); err == nil || !strings.Contains(err.Error(), dir) {
+			t.Errorf("%v: %v", args, err)
+		}
+		missing(t, dir)
+	}
+}
+
+func TestReadingCreatesNoState(t *testing.T) {
+	dir := flowProject(t)
+	for _, args := range append([][]string{{"run", "-h"}, {"serve", "-h"}}, reading...) {
+		if _, err := mola(t, "", append([]string{"-C", dir}, args...)...); err != nil && args[0] != "findings" {
+			t.Errorf("%v: %v", args, err)
+		}
+		missing(t, filepath.Join(dir, ".mola"))
+	}
+	empty := t.TempDir()
+	for _, args := range [][]string{{"runs"}, {"run", "f"}, {"serve"}} {
+		mola(t, "", append([]string{"-C", empty}, args...)...)
+		missing(t, filepath.Join(empty, ".mola"))
+	}
+	// Runs still get their database.
+	if _, err := mola(t, "", "-C", dir, "run", "good"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := mola(t, "", "-C", dir, "runs"); err != nil || !strings.Contains(out, "succeeded") {
+		t.Fatal(out, err)
+	}
+}
+
+func TestHelpSucceeds(t *testing.T) {
+	dir := flowProject(t)
+	broken := ticketProject(t, "agents: 1\n") // also of a project that doesn't load
+	commands := strings.Fields("validate scan flows agents doctor route ticket plan advance projects run poll serve triage ui " +
+		"status runs show experiments reconcile cleanup handoff calls memory findings finding purge inbox rollback promote arms version")
+	for _, cmd := range commands {
+		for _, h := range []string{"-h", "--help"} {
+			for _, dir := range []string{dir, broken, t.TempDir()} {
+				if _, err := mola(t, "", "-C", dir, cmd, h); err != nil {
+					t.Errorf("mola %s %s: %v", cmd, h, err)
+				}
+				missing(t, filepath.Join(dir, ".mola"))
+			}
+		}
+	}
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"help"}, {"-C", dir, "finding", "reproduce", "-h"}, {"-C", dir, "ticket", "new", "-h"}, {"projects", "remove", "-h"}} {
+		if _, err := mola(t, "", args...); err != nil {
+			t.Errorf("mola %v: %v", args, err)
+		}
+	}
+}
+
+func TestUnexpectedArguments(t *testing.T) {
+	dir := flowProject(t)
+	for _, cmd := range []string{"validate", "scan", "flows", "runs", "run good", "poll good", "serve", "ui", "status", "show x",
+		"calls x", "handoff x", "reconcile x", "cleanup x", "inbox ack 1", "rollback a seed", "promote x 1", "arms a", "route t", "triage t",
+		"experiments x", "purge -prompts", "version"} {
+		args := append([]string{"-C", dir}, strings.Fields(cmd)...)
+		if _, err := mola(t, "", append(args, "stray")...); err == nil || !strings.Contains(err.Error(), `"stray"`) {
+			t.Errorf("mola %s stray: %v", cmd, err)
+		}
+	}
+	if _, err := mola(t, "", "-C", dir, "flows", "-C", "/other"); err == nil || !strings.Contains(err.Error(), "-C") {
+		t.Error(err)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	ticketEnv(t)
+	t.Chdir(t.TempDir())
+	for _, arg := range []string{"version", "--version"} {
+		if out, err := mola(t, "", arg); err != nil || !strings.HasPrefix(out, "mola") {
+			t.Errorf("%s: %q %v", arg, out, err)
+		}
+	}
+	if _, err := mola(t, "", "--version", "stray"); err == nil {
+		t.Error("ignored an argument")
+	}
+	info := &debug.BuildInfo{Main: debug.Module{Version: "v1.2.3"}}
+	if got := versionText(info, true); got != "mola v1.2.3" {
+		t.Error(got)
+	}
+	info = &debug.BuildInfo{Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: "abc123"}, {Key: "vcs.modified", Value: "true"}}}
+	if got := versionText(info, true); got != "mola commit abc123, modified" {
+		t.Error(got)
+	}
+}
+
+// An agent must not accept its own work, or clear away what it did.
+func TestFlagsOnEitherSide(t *testing.T) {
+	dir := flowProject(t)
+	out, err := mola(t, "", "-C", dir, "run", "-set", "a=b", "good", "-id", "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Fields(out)[0]
+	for _, args := range [][]string{{id, "--apply"}, {"--apply", id}, {"-apply", id}, {id}} {
+		if out, err := mola(t, "", append([]string{"-C", dir, "cleanup"}, args...)...); err != nil || strings.TrimSpace(out) != "[]" {
+			t.Errorf("cleanup %v: %q %v", args, out, err)
+		}
+	}
+	for _, args := range [][]string{{"-name=x"}, {"--name", "x"}, {"-name", "x"}} {
+		if _, err := mola(t, "", append([]string{"-C", dir, "experiments"}, args...)...); err == nil || strings.Contains(err.Error(), "usage") {
+			t.Errorf("experiments %v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"-name=x", "-history=x"}, {id, "-name=x"}} {
+		if _, err := mola(t, "", append([]string{"-C", dir, "experiments"}, args...)...); err == nil || !strings.Contains(err.Error(), "-history NAME") {
+			t.Errorf("experiments %v: %v", args, err)
+		}
+	}
+}
+
+// A step with an error ends the run, also if it has an edge.
 func TestShowEndsAtTheError(t *testing.T) {
 	dir := flowProject(t)
 	out, err := mola(t, "", "-C", dir, "run", "bad")
