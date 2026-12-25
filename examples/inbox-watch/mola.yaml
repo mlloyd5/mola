@@ -1,0 +1,10 @@
+# Runs a flow for each file that appears in inbox/. No API key or model calls:
+# the agents are one script. README.md shows how to use real ones.
+agents:
+  summarizer: {harness: scripted, args: [summary]}
+  editor:     {harness: scripted, args: [digest]}
+
+harnesses:
+  # The prompt arrives on stdin, and what the script prints is the answer. An
+  # agent's args come after the command.
+  scripted: {command: [sh, scripts/writer.sh]}

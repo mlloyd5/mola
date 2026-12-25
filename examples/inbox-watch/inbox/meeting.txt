@@ -1,0 +1,2 @@
+We move the release to Thursday.
+Ana writes the notes, and Ben checks the upgrade from the last version.

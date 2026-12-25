@@ -1,0 +1,12 @@
+description: Change slug.sh until the tests pass, with two more tries at most
+limits: {max_steps: 4}      # every try is a step: up to three, and `report`
+steps:
+  build:
+    agent: builder
+    prompt: |
+      Make slug.sh print a title as part of a web address: lower case letters
+      and digits, with one dash between the words. ./test.sh shows what is
+      wanted. Don't commit.
+    next: report
+  report:
+    shell: git diff --stat

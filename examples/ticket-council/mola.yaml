@@ -1,0 +1,35 @@
+# Three agents size up each ticket, and their votes decide which flow it goes
+# to. No API key or model calls: the agents are scripts, or `echo`, which
+# repeats its prompt. README.md shows how to use real ones.
+agents:
+  # They read tickets that nobody has approved. Never give such agents tools.
+  sizer-1: {harness: sizer, args: [bold]}
+  sizer-2: {harness: sizer, args: [plain]}
+  sizer-3: {harness: sizer, args: [wary]}
+  planner: {harness: echo}
+  worker:  {harness: echo}
+
+harnesses:
+  # The prompt arrives on stdin, and what the script prints is the answer. An
+  # agent's args come after the command.
+  sizer: {command: [sh, scripts/sizer.sh]}
+
+tickets:
+  prefix: demo
+  approve_label: approved     # a ticket runs only after someone adds this label
+  council:
+    flow: size                # the flow that judges tickets
+    step: vote                # its parallel step
+    fields:                   # what it decides, and the answers that count
+      effort: [easy, medium, hard]
+      scope: [narrow, broad]
+
+# Tried in order; the first match wins. Check with `mola route`.
+routes:
+  - match: {council: {effort: easy, scope: narrow}}
+    flow: quick-fix
+  - match: {council: {effort: [medium, hard]}}
+    flow: careful
+  # Everything else, such as a ticket on whose effort the council split.
+  - match: {}
+    flow: clarify

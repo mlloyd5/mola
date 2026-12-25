@@ -1,0 +1,23 @@
+description: Two members of the pool do the same sums, and the better answer wins
+task_class: sums                # what `by_task` keeps apart
+steps:
+  read:
+    shell: cat tasks/sums.txt
+    next: answers
+  answers:
+    parallel:
+      count: 2                  # two branches; the pool picks a member for each
+      agent: models
+      prompt: |
+        Work out each line. Print only the results, one on a line.
+
+        {{ .Steps.read.Output }}
+      select: best
+      score: sh scripts/score.sh tasks/sums.answers   # the share of right lines
+    next: report
+  report:
+    shell: |
+      {{ range .Steps.answers.Branches }}
+      echo "branch {{ .Index }}: {{ .Agent }}, score {{ .Score }}"
+      {{ end }}
+      echo "winner: branch {{ .Steps.answers.Winner }}"

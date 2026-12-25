@@ -1,0 +1,11 @@
+# One agent writes a change, and an agent of another company reviews it. No API
+# key or model calls: both agents are scripts with fixed answers. README.md
+# shows how to use real ones.
+agents:
+  author:   {harness: author}
+  reviewer: {harness: reviewer}
+
+harnesses:
+  # The prompt arrives on stdin, and what a script prints is the answer.
+  author:   {command: [sh, scripts/author.sh]}
+  reviewer: {command: [sh, scripts/reviewer.sh]}

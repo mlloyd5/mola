@@ -1,0 +1,16 @@
+description: All three answer a question without a right answer, and a judge picks
+steps:
+  slogans:
+    parallel:
+      branches: [{agent: amber}, {agent: birch}, {agent: cedar}]
+      prompt: |
+        Write a slogan of one line for a library that is open at night.
+      select: judge
+      judge: referee
+      blind: true               # the judge sees numbers instead of names
+    next: report
+  report:
+    # quote: what a model wrote must never become shell code.
+    shell: |
+      printf 'winner: %s\n' {{ (index .Steps.slogans.Branches .Steps.slogans.Winner).Agent | quote }}
+      printf '%s\n' {{ trim .Steps.slogans.Output | quote }}
