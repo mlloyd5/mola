@@ -57,13 +57,28 @@ func cmdPlan(ctx context.Context, o operator, args []string) error {
 	return run(ctx, args[1:])
 }
 
-// planName takes a plan's name, or its file's as a shell completes it.
-func planName(arg string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(filepath.ToSlash(arg), plan.Dir+"/"), ".md")
+// named finds the plan that arg names: a bare word, or the path of a file in
+// the project's plans, as a shell completes it. Any other path isn't a plan of
+// the project, even if one has its name: the wrong file must not pass a check.
+func (o operator) named(arg string) (name string, ok bool) {
+	if plan.ValidName(arg) == nil {
+		return arg, true
+	}
+	name, ok = strings.CutSuffix(filepath.Base(arg), ".md")
+	return name, ok && plan.ValidName(name) == nil && sameDir(filepath.Dir(arg), filepath.Join(o.p.Dir, plan.Dir))
+}
+
+// planPath is where plan name is, in full unless that is relative to the
+// current directory: a run in a worktree reaches the main project's plans.
+func (o operator) planPath(name string) string {
+	if sameDir(".", o.p.Dir) {
+		return plan.Rel(name)
+	}
+	return filepath.Join(o.p.Dir, plan.Dir, name+".md")
 }
 
 // onePlan parses args that must name exactly one plan.
-func onePlan(fs *flag.FlagSet, args []string, usage string) (string, error) {
+func (o operator) onePlan(fs *flag.FlagSet, args []string, usage string) (string, error) {
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return "", err
@@ -71,7 +86,15 @@ func onePlan(fs *flag.FlagSet, args []string, usage string) (string, error) {
 	if len(pos) != 1 {
 		return "", errors.New("usage: mola plan " + usage)
 	}
-	return planName(pos[0]), nil
+	return o.planName(pos[0])
+}
+
+func (o operator) planName(arg string) (string, error) {
+	name, ok := o.named(arg)
+	if !ok {
+		return "", fmt.Errorf("%s isn't one of this project's plans; pass a plan's name, such as csv-export, or make a plan from a file with mola plan new <name> -from <file>", displayName(arg))
+	}
+	return name, nil
 }
 
 func (o operator) planNew(_ context.Context, args []string) error {
@@ -84,7 +107,7 @@ func (o operator) planNew(_ context.Context, args []string) error {
 	if len(pos) < 1 || len(pos) > 2 || *from != "" && len(pos) > 1 {
 		return errors.New("usage: mola plan new <name> [title | -from file]")
 	}
-	name := planName(pos[0])
+	name := strings.TrimSuffix(strings.TrimPrefix(filepath.ToSlash(pos[0]), plan.Dir+"/"), ".md")
 	if err := plan.ValidName(name); err != nil {
 		return err
 	}
@@ -103,15 +126,15 @@ func (o operator) planNew(_ context.Context, args []string) error {
 	}
 	path := filepath.Join(o.p.Dir, plan.Dir, name+".md")
 	if err := writeNew(path, text); errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("%s exists already; edit it, or choose another name", plan.Rel(name))
+		return fmt.Errorf("%s exists already; edit it, or choose another name", displayName(o.planPath(name)))
 	} else if err != nil {
 		return err
 	}
 	if *from != "" {
-		o.printf("wrote %s; read it, then: mola plan apply %s\n", plan.Rel(name), name)
+		o.printf("wrote %s; read it, then: mola plan apply %s\n", displayName(o.planPath(name)), name)
 		return nil
 	}
-	o.printf("wrote %s; fill it in, then: mola plan check %s\n", plan.Rel(name), name)
+	o.printf("wrote %s; fill it in, then: mola plan check %s\n", displayName(o.planPath(name)), name)
 	return nil
 }
 
@@ -180,14 +203,18 @@ func (o operator) planCheck(_ context.Context, args []string) error {
 	if len(pos) != 1 {
 		return errors.New("usage: mola plan check <name|file>")
 	}
-	name, path := planName(pos[0]), pos[0]
+	path := pos[0]
 	load := func() (*plan.Plan, []plan.Problem, error) { return plan.LoadFile(o.p, path) }
 	next := "mola plan new <name> -from " + path
-	if plan.ValidName(name) == nil {
-		path, next = plan.Rel(name), "mola plan apply "+name
+	name, ours := o.named(path)
+	if ours {
+		path, next = o.planPath(name), "mola plan apply "+name
 		load = func() (*plan.Plan, []plan.Problem, error) { return plan.Load(o.p, name) }
 	}
 	pl, ps, err := load()
+	if !ours && errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("there is no file %s here; mola plan check takes the path of a file, or a plan's name without .md", displayName(path))
+	}
 	if err != nil {
 		return err
 	}
@@ -209,7 +236,7 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 	fs := newFlags("plan apply")
 	dry := fs.Bool("dry-run", false, "show the difference, and change nothing")
 	yes := fs.Bool("yes", false, "don't ask")
-	name, err := onePlan(fs, args, "apply <name> [-dry-run] [-yes]")
+	name, err := o.onePlan(fs, args, "apply <name> [-dry-run] [-yes]")
 	if err != nil {
 		return err
 	}
@@ -220,9 +247,9 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	o.problems(plan.Rel(name), ps)
+	o.problems(o.planPath(name), ps)
 	if c == nil {
-		return badPlan(plan.Rel(name), ps)
+		return badPlan(o.planPath(name), ps)
 	}
 	for _, l := range c.Lines() {
 		o.printf("%s\n", l)
@@ -366,7 +393,7 @@ func (o operator) planStatus(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return o.planList(ctx)
 	}
-	name, err := onePlan(newFlags("plan status"), args, "status [name]")
+	name, err := o.onePlan(newFlags("plan status"), args, "status [name]")
 	if err != nil {
 		return err
 	}
@@ -489,7 +516,11 @@ func (o operator) planStart(ctx context.Context, args []string) error {
 	if err := ticketdb.CheckMoved(o.p); err != nil {
 		return err
 	}
-	name, keys := planName(pos[0]), pos[1:]
+	name, err := o.planName(pos[0])
+	if err != nil {
+		return err
+	}
+	keys := pos[1:]
 	pd, err := o.readPlan(ctx, name)
 	if err != nil {
 		return err

@@ -228,14 +228,20 @@ func TestPlansExample(t *testing.T) {
 func TestPlanNewAndCheck(t *testing.T) {
 	b := newPlans(t)
 	contains(t, b.ok("plan", "status"), "no plans yet")
-	contains(t, b.ok("plan", "new", "csv-export"), "wrote plans/csv-export.md", "mola plan check csv-export")
+	// From another directory, the path is given in full.
+	file := filepath.Join(b.dir, "plans/csv-export.md")
+	contains(t, b.ok("plan", "new", "csv-export"), "wrote "+file+";", "mola plan check csv-export")
+	contains(t, b.fails("1 error in "+file, "plan", "check", "csv-export"), file+":24: error")
+	t.Chdir(b.dir)
+	contains(t, b.ok("plan", "new", "other"), "wrote plans/other.md;")
 	b.fails("exists already", "plan", "new", "csv-export")
-	for _, name := range []string{"csv-export", "csv-export.md", "plans/csv-export.md"} {
+	for _, name := range []string{"csv-export", "./plans/csv-export.md", "plans/csv-export.md", file} {
 		contains(t, b.fails("1 error in plans/csv-export.md", "plan", "check", name), "plans/csv-export.md:24: error: this is still the template's task")
 	}
 	b.fails("a plan's name is", "plan", "new", "../x")
 	b.fails("a plan's name is", "plan", "new", "Up")
-	b.fails("there is no plans/none.md; write one with mola plan new none", "plan", "check", "none")
+	b.fails("there is no plans/none.md in "+b.dir+"; write one with mola plan new none", "plan", "check", "none")
+	b.fails("there is no file csv-export.md here", "plan", "check", "csv-export.md")
 	b.fails("usage", "plan", "new", "x", "title", "-from", "y")
 	b.fails("unknown command", "plan", "go")
 
@@ -245,7 +251,18 @@ func TestPlanNewAndCheck(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(b.dir, "plans/bad.md")); !os.IsNotExist(err) {
 		t.Error("a bad draft was written", err)
 	}
-	contains(t, b.ok("plan", "check", filepath.Join(b.dir, "draft.md")), "ok: 3 tasks", "mola plan new <name> -from")
+	for _, name := range []string{"draft.md", "./draft.md", filepath.Join(b.dir, "draft.md")} {
+		contains(t, b.ok("plan", "check", name), "ok: 3 tasks", "mola plan new <name> -from "+name)
+	}
+	// The file that is named is the one that counts, whatever plan has its name.
+	b.write("csv-export.md", threeTasks)
+	b.write("worktree/plans/csv-export.md", threeTasks)
+	contains(t, b.ok("plan", "check", "csv-export.md"), "ok: 3 tasks", "mola plan new <name> -from csv-export.md")
+	for _, command := range []string{"apply", "status", "start"} {
+		b.fails("csv-export.md isn't one of this project's plans", "plan", command, "csv-export.md")
+	}
+	t.Chdir(filepath.Join(b.dir, "worktree"))
+	contains(t, b.ok("plan", "check", "plans/csv-export.md"), "ok: 3 tasks", "mola plan new <name> -from plans/csv-export.md")
 	// A run may draft a plan, from any directory.
 	t.Setenv("MOLA_RUN_ID", "r1")
 	t.Setenv("MOLA_PROJECT", b.dir)

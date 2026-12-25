@@ -53,7 +53,7 @@ func Load(p *config.Project, name string) (*Plan, []Problem, error) {
 	}
 	b, err := read(filepath.Join(p.Dir, Dir, name+".md"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, fmt.Errorf("there is no %s; write one with mola plan new %s", Rel(name), name)
+		return nil, nil, fmt.Errorf("there is no %s in %s; write one with mola plan new %s", Rel(name), p.Dir, name)
 	}
 	if err != nil {
 		return nil, nil, err

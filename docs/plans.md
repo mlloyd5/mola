@@ -71,11 +71,11 @@ The rest is the description, for an agent that has read nothing else. What follo
 
 The text outside the tasks, all but the open questions, goes into an epic: a ticket that groups the others and never runs itself. Text in code blocks is never read as headings. An HTML comment that starts a line is a note to yourself and reaches no ticket.
 
-`check` refuses duplicate or malformed keys, unknown settings, an `after` that names no task or goes in a circle, and a task that no route takes. It also refuses what would be lost without a word: a setting below a blank line, and a `### key: title` under a `##` heading after the tasks. It warns about open questions that are left, and about two tasks that name the same files while neither waits for the other. It also takes the path of any file, so a flow can check a draft.
+`check` refuses duplicate or malformed keys, unknown settings, an `after` that names no task or goes in a circle, and a task that no route takes. It also refuses what would be lost without a word: a setting below a blank line, and a `### key: title` under a `##` heading after the tasks. It warns about open questions that are left, and about two tasks that name the same files while neither waits for the other. It also takes the path of any file, so a flow can check a draft: `check csv-export` is the project's plan, and `check csv-export.md` is that file in the current directory.
 
 A plan can be written by a model, so `check` also refuses likely secrets, characters you couldn't see (terminal escapes, text direction marks, zero-width spaces) and the approval label. A file has at most 128 KB and 100 tasks, and a task at most 32 KB of text. Read the plan before applying it all the same: its text becomes the agents' instructions.
 
-`mola plan new <name> -from <file>` copies a file that passes `check` into `plans/`. It never overwrites a plan.
+`mola plan new <name> -from <file>` copies a file that passes `check` into `plans/`. It never overwrites a plan. A run in a worktree gets the main project's plans, so `new` and `check` print the full path there.
 
 ## Applying
 

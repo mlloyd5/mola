@@ -124,8 +124,9 @@ mola ticket link "$TICKET" -blocked-by t-8k2p
 ```
 
 If your task is to split work into tasks, write a plan file rather than many
-tickets. `mola plan new <name>` writes a template to `plans/<name>.md` that
-shows the format, and `mola plan check <name>` lists what is wrong by line. The
+tickets. `mola plan new <name>` writes a template that shows the format, in the
+main project's `plans/` even if you work in a worktree: edit the file whose path
+it prints. `mola plan check <name>` lists what is wrong in it by line. The
 operator reads the plan and applies it.
 
 ## Finding related work
