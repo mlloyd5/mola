@@ -38,15 +38,19 @@ type kept struct {
 	recorded []string          // the commits that the outer checkout had for this one
 	staged   map[string]string // in the index
 	held     map[string]string // on disk
-	complete bool              // held has every file there was
-	ignore   *ignoreRules      // for a protected scope
-	lfs      map[item][]string // as in Snapshot
+	// The modes that go with these IDs. An executable file, a link and a plain
+	// file can have the same one.
+	stagedMode, heldMode map[string]string
+	noExec               bool               // Git doesn't go by the disk for what is executable
+	complete             bool               // held has every file there was
+	ignore               *ignoreRules       // for a protected scope
+	lfs                  map[item]lfsWrites // as in Snapshot
 }
 
 // keep records a scope. For a frozen one, names are the files that weren't as
 // committed. For others it reads every file from disk that Git doesn't ignore.
 func (s scope) keep(ctx context.Context, names []string) (kept, error) {
-	k := kept{scope: s, staged: map[string]string{}, complete: s.kind != ChangeFrozen}
+	k := kept{scope: s, staged: map[string]string{}, stagedMode: map[string]string{}, heldMode: map[string]string{}, complete: s.kind != ChangeFrozen}
 	var err error
 	if k.head, err = headCommit(ctx, s.repo.root); err != nil {
 		return k, err
@@ -60,14 +64,42 @@ func (s scope) keep(ctx context.Context, names []string) (kept, error) {
 	}
 	for _, e := range entries {
 		if !e.untracked() {
-			k.staged[e.name] = e.id
+			k.staged[e.name], k.stagedMode[e.name] = e.id, e.mode
 		}
 		if k.complete {
 			names = append(names, e.name)
 		}
 	}
-	k.held, err = s.repo.blobIDs(ctx, names, k.staged)
-	return k, err
+	if k.held, err = s.repo.blobIDs(ctx, names, k.staged); err != nil {
+		return k, err
+	}
+	exec, _, err := tryGit(ctx, s.repo.root, "config", "--type=bool", "core.fileMode")
+	if err != nil {
+		return k, err
+	}
+	k.noExec = exec == "false\n"
+	for name := range k.held {
+		if info, err := os.Lstat(filepath.Join(s.repo.root, name)); err == nil {
+			k.heldMode[name] = k.gitMode(name, info.Mode())
+		}
+	}
+	return k, nil
+}
+
+// gitMode returns the mode that Git gives a file when it stages it.
+func (k kept) gitMode(name string, mode fs.FileMode) string {
+	staged := k.stagedMode[name]
+	switch {
+	case mode.IsDir():
+		return submoduleMode
+	case mode&fs.ModeSymlink != 0:
+		return "120000"
+	case k.noExec && strings.HasPrefix(staged, "100"):
+		return staged
+	case mode&0o100 != 0 && !k.noExec:
+		return "100755"
+	}
+	return "100644"
 }
 
 // canCompare returns an error if a file that isn't as it was staged needs a
@@ -92,12 +124,21 @@ func (k kept) canCompare(ctx context.Context) error {
 }
 
 // had reports whether a version of a file was there before the call, on disk
-// or in the index, or is a hook that Git LFS added. An empty ID stands for no file.
-func (k kept) had(name, id string) bool {
-	if held, ok := k.held[name]; (ok || k.complete) && held == id {
+// or in the index, or is a hook that Git LFS wrote. An empty ID stands for no
+// file.
+func (k kept) had(b blob) bool {
+	if held, ok := k.held[b.name]; (ok || k.complete) && held == b.id && (b.id == "" || k.heldMode[b.name] == b.mode) {
 		return true
 	}
-	return k.staged[name] == id || slices.ContainsFunc(k.lfs[k.repo.file(name)], func(text string) bool { return k.repo.blobID([]byte(text)) == id })
+	if k.staged[b.name] == b.id && (b.id == "" || k.stagedMode[b.name] == b.mode) {
+		return true
+	}
+	w := k.lfs[k.repo.file(b.name)]
+	mode := fs.FileMode(0o644)
+	if w.exec {
+		mode = 0o755
+	}
+	return k.gitMode(b.name, mode) == b.mode && slices.ContainsFunc(w.texts, func(text string) bool { return k.repo.blobID([]byte(text)) == b.id })
 }
 
 // changed lists the files of which another version was staged or committed.
@@ -141,7 +182,7 @@ func (k kept) changed(ctx context.Context) ([]item, error) {
 			return nil, err
 		}
 		for _, b := range blobs {
-			if !k.had(b.name, b.id) {
+			if !k.had(b) {
 				out = append(out, k.repo.file(b.name))
 			}
 		}
@@ -336,7 +377,7 @@ func enter(pattern []string, name string) [][]string {
 }
 
 // blob is one version of a file. The ID is empty if there is no file.
-type blob struct{ name, id string }
+type blob struct{ name, id, mode string }
 
 // diff lists what differs from the first commit or tree in args, with the ID
 // of the other side. For plain git diff, that side is on disk and has no ID.
@@ -364,7 +405,7 @@ func (c *checkout) diff(ctx context.Context, dir string, specs []string, args ..
 				before[fields[i+1]] = f[2]
 			}
 		}
-		blobs = append(blobs, blob{fields[i+1], id})
+		blobs = append(blobs, blob{fields[i+1], id, f[1]})
 	}
 	// Git tells those apart only if it may write the index.
 	now, err := c.blobIDs(ctx, touched, before)

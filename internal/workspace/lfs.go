@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,10 +32,33 @@ git lfs NAME "$@"
 	return out
 }
 
+// oldPrePush has the other texts that version 3.8.1 brings up to date. Versions
+// from 2015 and early 2016 wrote them, when this was their only hook.
+var oldPrePush = []string{
+	"#!/bin/sh\ngit lfs push --stdin $*\n",
+	"#!/bin/sh\ngit lfs push --stdin \"$@\"\n",
+	"#!/bin/sh\ngit lfs pre-push \"$@\"\n",
+	`#!/bin/sh
+command -v git-lfs >/dev/null 2>&1 || { echo >&2 "\nThis repository has been set up with Git LFS but Git LFS is not installed.\n"; exit 0; }
+git lfs pre-push "$@"
+`,
+	`#!/bin/sh
+command -v git-lfs >/dev/null 2>&1 || { echo >&2 "\nThis repository has been set up with Git LFS but Git LFS is not installed.\n"; exit 2; }
+git lfs pre-push "$@"
+`,
+}
+
+// lfsWrites is what Git LFS can write as one hook. A new one is executable, and
+// one that was there stays as it was.
+type lfsWrites struct {
+	texts []string
+	exec  bool
+}
+
 // writableByLFS returns the hooks of repos that Git LFS may add or bring up to
 // date, with what it can write there. It leaves alone what isn't its own.
-func writableByLFS(repos []*checkout) map[item][]string {
-	out := map[item][]string{}
+func writableByLFS(repos []*checkout) map[item]lfsWrites {
+	out := map[item]lfsWrites{}
 	for _, repo := range repos {
 		if repo == nil {
 			continue
@@ -45,11 +69,11 @@ func writableByLFS(repos []*checkout) map[item][]string {
 			if err == nil && info.Mode().IsRegular() {
 				old, err := os.ReadFile(path)
 				is := func(text string) bool { return strings.TrimSpace(text) == strings.TrimSpace(string(old)) }
-				if err == nil && (is("") || slices.ContainsFunc(texts, is)) {
-					out[item{"", path}] = texts
+				if err == nil && (is("") || slices.ContainsFunc(texts, is) || name == "pre-push" && slices.ContainsFunc(oldPrePush, is)) {
+					out[item{"", path}] = lfsWrites{texts, info.Mode()&0o111 != 0}
 				}
 			} else if missing(err) {
-				out[item{"", path}] = texts
+				out[item{"", path}] = lfsWrites{texts, true}
 			}
 		}
 	}
@@ -57,9 +81,10 @@ func writableByLFS(repos []*checkout) map[item][]string {
 }
 
 // fromLFS reports whether the file at i, with this fingerprint, is a hook that Git
-// LFS could write there, and is exactly that.
+// LFS could write there, and is exactly that, with the right mode.
 func (s *Snapshot) fromLFS(i item, sum string) bool {
-	return slices.ContainsFunc(s.lfs[i], func(text string) bool { return sum == "true:"+hash([]byte(text)) })
+	w := s.lfs[i]
+	return slices.ContainsFunc(w.texts, func(text string) bool { return sum == fmt.Sprintf("%t:%s", w.exec, hash([]byte(text))) })
 }
 
 // frozenFromLFS is fromLFS for a frozen checkout, where state is what addStatus or

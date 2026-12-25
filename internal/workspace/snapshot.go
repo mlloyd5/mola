@@ -57,7 +57,7 @@ type Snapshot struct {
 	trusted trusted
 	before  state
 	kept    []kept
-	lfs     map[item][]string // the hooks that Git LFS may write, with what
+	lfs     map[item]lfsWrites // the hooks that Git LFS may write
 }
 
 // agentConfig names what the agent CLIs load from a directory: settings,
