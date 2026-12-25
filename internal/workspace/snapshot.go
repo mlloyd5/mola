@@ -2,16 +2,12 @@ package workspace
 
 import (
 	"context"
-	"crypto/sha256"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -117,12 +113,12 @@ func (s *Snapshot) keep(ctx context.Context) error {
 	leaveOut := func(repo *checkout) []string { return append(exclude(repo, s.plan.rules.State), otherCheckouts) }
 	var scopes []scope
 	for _, w := range s.plan.works {
-		if specs := append(w.control, literal(w.repo, s.before.control.links)...); len(w.control) > 0 {
+		if specs := append(w.control, literal(w.repo, s.before.control.targets())...); len(w.control) > 0 {
 			scopes = append(scopes, scope{kind: ChangeControl, repo: w.repo, dir: w.dir, specs: append(specs, leaveOut(w.repo)...)})
 		}
 	}
 	for _, p := range s.before.scopes {
-		p.specs = append(p.specs, literal(p.repo, s.before.protected.links)...)
+		p.specs = append(p.specs, literal(p.repo, s.before.protected.targets())...)
 		scopes = append(scopes, p)
 	}
 	for _, sc := range scopes {
@@ -153,13 +149,20 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 	if err != nil {
 		return nil, err
 	}
-	protected, err := s.unexpected(ctx, differ(s.before.protected.files, after.protected.files))
+	control, err := s.before.control.changes(after.control)
 	if err != nil {
+		return nil, err
+	}
+	protected, err := s.before.protected.changes(after.protected)
+	if err != nil {
+		return nil, err
+	}
+	if protected, err = s.unexpected(ctx, protected); err != nil {
 		return nil, err
 	}
 	found := map[string][]item{
 		ChangeProtected: protected,
-		ChangeControl:   differ(s.before.control.files, after.control.files),
+		ChangeControl:   control,
 		ChangeFrozen:    differ(s.before.frozen, after.frozen),
 	}
 	for _, k := range s.kept {
@@ -426,125 +429,6 @@ func (p plan) show(i item) string {
 		return rel
 	}
 	return path
-}
-
-// differ returns what was added, removed or changed.
-func differ(before, after map[item]string) []item {
-	var out []item
-	for i, v := range before {
-		if now, ok := after[i]; !ok || now != v {
-			out = append(out, i)
-		}
-	}
-	for i := range after {
-		if _, ok := before[i]; !ok {
-			out = append(out, i)
-		}
-	}
-	slices.SortFunc(out, func(a, b item) int {
-		return strings.Compare(a.root+"\x00"+a.name, b.root+"\x00"+b.name)
-	})
-	return out
-}
-
-// tree holds the content of files, and of what the links among them lead to.
-type tree struct {
-	files map[item]string
-	links []string // what links lead to
-}
-
-func newTree() *tree { return &tree{files: map[item]string{}} }
-
-// add records a file, or every file in a directory. A missing one leaves no
-// entry, so creating it shows as a change.
-func (t *tree) add(path string) error {
-	info, err := os.Lstat(path)
-	if missing(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return t.addFile(path)
-	}
-	return filepath.WalkDir(path, func(file string, d fs.DirEntry, err error) error {
-		if missing(err) {
-			return nil // removed while we looked
-		}
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if d.Name() == "worktrees" && filepath.Base(filepath.Dir(file)) == ".claude" {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		return t.addFile(file)
-	})
-}
-
-// addFile records a file. Where a link points matters, and so does what is
-// there: editing a script that a Git hook links to changes the hook.
-func (t *tree) addFile(path string) error {
-	sum, err := fingerprint(path)
-	if err != nil || sum == "" {
-		return err
-	}
-	t.files[item{"", path}] = sum
-	if !strings.HasPrefix(sum, "link:") {
-		return nil
-	}
-	target, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return nil // it leads nowhere, or in a circle
-	}
-	target = trueCase(target)
-	// A link to a directory around itself would make everything there count.
-	if slices.Contains(t.links, target) || below(target, path) {
-		return nil
-	}
-	t.links = append(t.links, target)
-	return t.add(target)
-}
-
-// fingerprint sums up one file as its kind, a colon and a hash of what it
-// holds. It is empty for a missing file and for a directory.
-func fingerprint(path string) (string, error) {
-	info, err := os.Lstat(path)
-	if missing(err) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	switch {
-	case info.IsDir():
-		return "", nil
-	case info.Mode()&fs.ModeSymlink != 0:
-		target, err := os.Readlink(path)
-		return "link:" + hash([]byte(target)), err
-	case !info.Mode().IsRegular():
-		return "other:" + info.Mode().String(), nil
-	case info.Size() > maxHashed:
-		return fmt.Sprintf("large:%d %d", info.Size(), info.ModTime().UnixNano()), nil
-	}
-	data, err := os.ReadFile(path)
-	if missing(err) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%t:%s", info.Mode()&0o111 != 0, hash(data)), nil
-}
-
-func hash(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
-
-// missing also covers a path below something that is no longer a directory.
-func missing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // checkout is one working tree of a Git repository. The paths are real ones.

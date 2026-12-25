@@ -197,6 +197,43 @@ func TestProtectedFilesHideNowhere(t *testing.T) {
 	})
 }
 
+// A link says something about itself, not about the file it leads to.
+func TestLinksMadeOrRemovedByTheCall(t *testing.T) {
+	testGaps(t, func(dir string) Rules { return protectRules(dir, "**/*_test.go", ".env") }, []gap{
+		{"ignored link", func(dir string) { os.Remove(filepath.Join(dir, ".env")); write(t, dir, "real/env", "K=1\n") },
+			func(dir string) { link(t, "real/env", dir, ".env") }, ""},
+		{"ignored links in a row", func(dir string) {
+			os.Remove(filepath.Join(dir, ".env"))
+			write(t, dir, "real/env", "K=1\n")
+			link(t, "env", dir, "real/link")
+		}, func(dir string) { link(t, "real/link", dir, ".env") }, ""},
+		{"new link", nil, func(dir string) { link(t, "main.go", dir, "new_test.go") }, "protected new_test.go"},
+		{"new link to a new protected file", func(dir string) { os.Remove(filepath.Join(dir, ".env")) }, func(dir string) {
+			write(t, dir, "new_test.go", "x")
+			link(t, "new_test.go", dir, ".env")
+		}, "protected new_test.go"},
+		{"new link to a protected file that changed", func(dir string) { os.Remove(filepath.Join(dir, ".env")) }, func(dir string) {
+			link(t, "main_test.go", dir, ".env")
+			write(t, dir, "main_test.go", "no\n")
+		}, "protected main_test.go"},
+		{"second link to a file that changed", func(dir string) {
+			os.Remove(filepath.Join(dir, ".env"))
+			write(t, dir, "real/env", "1")
+			link(t, "real/env", dir, "z_test.go")
+		}, func(dir string) { link(t, "real/env", dir, ".env"); write(t, dir, "real/env", "2") }, "protected real/env"},
+		{"removed link", func(dir string) { link(t, "main.go", dir, "l_test.go") },
+			func(dir string) { os.Remove(filepath.Join(dir, "l_test.go")) }, "protected l_test.go"},
+		{"removed link to a file that changed", func(dir string) { link(t, "main.go", dir, "l_test.go") },
+			func(dir string) { os.Remove(filepath.Join(dir, "l_test.go")); write(t, dir, "main.go", "x") }, "protected l_test.go, protected main.go"},
+		{"link to somewhere else", func(dir string) { link(t, "main.go", dir, "l_test.go") }, func(dir string) {
+			os.Remove(filepath.Join(dir, "l_test.go"))
+			link(t, "dirty.go", dir, "l_test.go")
+		}, "protected l_test.go"},
+		{"new link in control files", func(dir string) { write(t, dir, "skills/a.md", "1") },
+			func(dir string) { link(t, "../skills", dir, ".claude/skills") }, "control .claude/skills"},
+	})
+}
+
 func TestCommitBelowTheTopWithRelativeDiffs(t *testing.T) {
 	dir := guarded(t)
 	run(t, dir, "config", "diff.relative", "true")
