@@ -217,6 +217,11 @@ func TestPlansExample(t *testing.T) {
 	b.ok("ticket", "close", id["button"])
 	contains(t, b.ok("plan", "status", "drafted"), "every task is closed", "mola ticket close "+id[""])
 	b.ok("ticket", "close", id[""])
+	// The build ran the check, not the review that came after it.
+	contains(t, b.ok("plan", "status", "drafted"), "(epic "+id[""]+", closed)", "answered pass")
+	if out := b.ok("plan", "status"); !regexp.MustCompile(`(?m)^drafted +3 of 3 +closed$`).MatchString(out) {
+		t.Error(out)
+	}
 
 	// The reviewer was told which run did the work.
 	st, err := openExisting(p)

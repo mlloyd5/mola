@@ -37,7 +37,7 @@ const (
 func (pd *planned) standing() string {
 	epic := pd.tickets.Epic
 	switch {
-	case epic != nil && epic.Status == ticketdb.StatusClosed:
+	case pd.closed():
 		return planClosed
 	case pd.invalid:
 		return planErrors

@@ -491,7 +491,7 @@ Every project's [plans](plans.md), with their tasks. This is `mola plan apply`, 
 | `done` | Every task is closed | `x` close the plan's epic, `e` edit, `c` check |
 | `closed` | The epic is closed. These come last, without their tasks. | `e` edit, `c` check |
 
-**Task row:** state, name, ticket, flow, the tasks it waits for, how its check ended, and title. The states are those of `mola plan status`: `ready` can start, `blocked` waits for the tasks it names, and `unrouted`, `running`, `review`, `failed`, `interrupted` and `closed` are as on [Work](#2-work). The row has the same decisions as there, so `n` starts only that task. A closed task keeps the time and cost of its last run, and `t` opens its timeline.
+**Task row:** state, name, ticket, flow, the tasks it waits for, how its check ended in the last run that ran it, and title. The states are those of `mola plan status`: `ready` can start, `blocked` waits for the tasks it names, and `at limit`, `unrouted`, `running`, `review`, `failed`, `interrupted` and `closed` are as on [Work](#2-work). The row has the same decisions as there, so `n` starts only that task. A closed task keeps the time and cost of its last run, and `t` opens its timeline.
 
 - **Apply** lists exactly what would change, the same lines as `mola plan apply`, and any warnings above them. If a ticket or the file changes while you read, nothing is written and the message says why.
 

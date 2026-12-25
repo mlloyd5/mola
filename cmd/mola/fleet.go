@@ -270,8 +270,8 @@ func (s *site) readWork(ctx context.Context, eng *engine.Engine) siteWork {
 			pd.err = cmp.Or(err, ranErr)
 		}
 		for key, m := range pd.tickets.Tasks {
-			if r, open := work[m.ID]; open && pd.err == nil {
-				pd.checks[key], pd.err = checkResult(ctx, eng.Store, m.Labels, r)
+			if pd.err == nil {
+				pd.checks[key], pd.err = checkResult(ctx, eng.Store, m.Labels, runs[m.ID], work[m.ID])
 			}
 		}
 	}
