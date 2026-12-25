@@ -192,6 +192,9 @@ func (p *Project) ControlFiles() []string {
 			}
 		}
 	}
+	for _, script := range p.hookScripts() {
+		add(script)
+	}
 	slices.Sort(out)
 	return out
 }
