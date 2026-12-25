@@ -522,6 +522,16 @@ func InGit(ctx context.Context, dir string) (bool, error) {
 	return c != nil, err
 }
 
+// Root returns the top of the Git working tree that holds dir, or "" outside
+// Git. Unlike Top it asks Git, so a stray .git can't end the tree early.
+func Root(ctx context.Context, dir string) (string, error) {
+	c, err := findCheckout(ctx, dir)
+	if c == nil {
+		return "", err
+	}
+	return c.root, err
+}
+
 func headCommit(ctx context.Context, dir string) (string, error) {
 	commit, _, err := tryGit(ctx, dir, "rev-parse", "-q", "--verify", "HEAD^{commit}")
 	return strings.TrimSpace(commit), err // empty before the first commit

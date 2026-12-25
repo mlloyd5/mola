@@ -32,9 +32,9 @@ type Request struct {
 	Timeout   time.Duration
 	Policy    Policy
 	// Schema asks for an answer that matches this JSON schema. The answer is in
-	// Result.Structured. Claude Code and Codex take one.
+	// Result.Structured. Claude Code, Codex and Antigravity take one.
 	Schema json.RawMessage
-	// Price, if set, is for a CLI that reports tokens but no cost: so far Codex.
+	// Price, if set, is for a CLI that reports tokens but no cost: Codex and Antigravity.
 	Price *Price
 	// Redact, if set, cleans CLI output quoted in errors. It runs before the
 	// text is shortened, so a cut can't leave part of a secret behind.
@@ -68,6 +68,7 @@ type Harness interface {
 var builtins = map[string]Harness{
 	"claude-code": ClaudeCode{},
 	"codex":       Codex{},
+	"antigravity": Antigravity{},
 	"echo":        Echo{},
 	"pi":          Pi{},
 	"opencode":    OpenCode{},

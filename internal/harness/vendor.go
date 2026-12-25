@@ -12,12 +12,12 @@ import (
 var vendorKeys = map[string][]string{
 	"anthropic": {"ANTHROPIC_*", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"},
 	"openai":    {"OPENAI_API_KEY", "OPENAI_ADMIN_KEY", "AZURE_OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"},
-	"google":    {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"},
+	"google":    {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"},
 	"others":    {"OPENROUTER_API_KEY", "XAI_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY", "DEEPSEEK_API_KEY"},
 }
 
 // vendors names whose credentials a built-in harness needs.
-var vendors = map[string]string{"claude-code": "anthropic", "codex": "openai"}
+var vendors = map[string]string{"claude-code": "anthropic", "codex": "openai", "antigravity": "google"}
 
 // Vendors are the companies that an owner can allow in mola.yaml.
 var Vendors = []string{"anthropic", "openai", "google"}
@@ -33,6 +33,7 @@ var (
 		"CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD"}
 	codexRedirects = []string{"model_provider", "model_providers", "openai_base_url", "chatgpt_base_url", "oss_provider",
 		"--oss", "--local-provider", "--profile", "--remote"}
+	agyRedirect = "GOOGLE_GEMINI_BASE_URL" // its other ones are in settings that args can't have
 )
 
 // Redirect names a setting in an agent's own args or env that can send code and
@@ -57,6 +58,10 @@ func Redirect(name string, args []string, env map[string]string) string {
 			if o.covers(codexRedirects) {
 				return o.String() + " in args"
 			}
+		}
+	case "antigravity":
+		if env[agyRedirect] != "" {
+			return agyRedirect + " in env"
 		}
 	}
 	return ""

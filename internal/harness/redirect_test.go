@@ -27,6 +27,8 @@ func TestRedirect(t *testing.T) {
 		{"codex", "--local-provider=ollama", nil, "--local-provider in args"},
 		{"codex", "-p ci", nil, "--profile in args"},
 		{"codex", "--remote ws://x", nil, "--remote in args"},
+		{"antigravity", "", map[string]string{"GOOGLE_GEMINI_BASE_URL": "https://example.invalid"}, "GOOGLE_GEMINI_BASE_URL in env"},
+		{"antigravity", "", map[string]string{"GOOGLE_GEMINI_BASE_URL": "", "AGY_ADC_AUTH": "true"}, ""},
 		{"pi", "--oss", map[string]string{"ANTHROPIC_BASE_URL": "x"}, ""},
 	} {
 		if got := Redirect(c.harness, strings.Fields(c.args), c.env); got != c.want {

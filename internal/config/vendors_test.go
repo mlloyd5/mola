@@ -20,6 +20,7 @@ func TestVendors(t *testing.T) {
 		// Mola can't tell where these send anything, or they send nothing.
 		{"unknown vendors", "vendors: []\nharnesses: {mine: {command: [cat]}}\nagents: {a: {harness: pi}, b: {harness: opencode}, c: {harness: echo}, d: {harness: mine}}\n", nil},
 		// It may go elsewhere, but Mola can't tell, so openai must be allowed.
+		{"antigravity", "agents: {b: {harness: antigravity, model: gemini-4-neon-high, access: read}}\n", []string{"sends code and prompts to google", "vendors: [anthropic, google]"}},
 		{"codex with another provider", "agents: {b: {harness: codex, args: [--profile, ci]}}\n", []string{"vendors: [anthropic, openai]"}},
 		{"custom command named codex", "harnesses: {codex: {command: [cat]}}\nagents: {b: {harness: codex}}\n", nil},
 	} {
