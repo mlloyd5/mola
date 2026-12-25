@@ -72,9 +72,9 @@ Model, limits, `access`, `env`, `timeout` and everything else belong to the memb
 | Strategy | Picks |
 |---|---|
 | `thompson` | At random, in proportion to how likely each member is to be the best. It explores less as it gets surer. A good default |
-| `ucb` | The highest mean plus a bonus for members with few results |
-| `epsilon` | The highest mean, except for a share of `epsilon` at random. Without `epsilon` it never explores after `min_pulls`, and `mola validate` warns |
-| `round_robin` | The member with the fewest results. It learns nothing, and is good for an even comparison |
+| `ucb` | The highest mean plus a bonus for members that were tried less often |
+| `epsilon` | The highest mean, except for a share of `epsilon` at random. With `epsilon` left out or 0 it never explores after `min_pulls`, so a member without a result by then isn't tried again while another has one. `mola validate` warns if it is left out |
+| `round_robin` | The member that was tried least often. It learns nothing, and is good for an even comparison |
 
 A pool doesn't retry. If the member it picked fails, the step fails.
 
@@ -236,6 +236,6 @@ Any other run that doesn't succeed counts as a loss with `reward: run`. That inc
 
 What an `after` hook refused does count. With `reward: run` a refusal alone is no loss: the pool learns how the whole run ended, also for the attempts that were refused on the way. With the other rewards, a refused branch of a parallel step earns 0.
 
-**A member that never gets a result is picked again and again.** `min_pulls` waits for results, not attempts. So if the first member times out every time, the pool never moves on to the second. If `mola arms` shows no pulls after several runs, look at `mola calls <run-id>`. Then fix the member, or take it out of the list.
+**A run without a result still counts as a try.** `min_pulls`, `ucb` and `round_robin` go by tries, so a first member that times out every time doesn't keep the pool from the others. But the pool doesn't learn that the member is bad either, and `thompson` can still pick it. If `mola arms` shows no pulls for a member after several runs, look at `mola calls <run-id>`. Then fix the member, or take it out of the list.
 
 Mola keeps the results by the pool's name. It doesn't reinterpret old ones when you change `reward`, a member's model or the task. Use a new pool name for that.

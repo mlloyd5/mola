@@ -104,3 +104,31 @@ func TestStatsClamp(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 }
+
+// Tries that gave no result say nothing about how good an arm is, but they
+// must not keep a strategy on it.
+func TestUnsettledTries(t *testing.T) {
+	arm := func(name string, pulls int, reward float64, unsettled int) ArmStats {
+		a := NewArmStats(name, pulls, reward, 0)
+		a.Unsettled = unsettled
+		return a
+	}
+	for _, c := range []struct {
+		strategy string
+		arms     []ArmStats
+		want     string
+	}{
+		{Thompson, []ArmStats{arm("a", 0, 0, 1), arm("b", 0, 0, 0)}, "b"}, // min_pulls
+		{RoundRobin, []ArmStats{arm("a", 0, 0, 2), arm("b", 1, 1, 0)}, "b"},
+		{UCB, []ArmStats{arm("a", 0, 0, 1), arm("b", 1, 1, 0)}, "b"},
+		{UCB, []ArmStats{arm("a", 0, 0, 2), arm("b", 0, 0, 1)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 0, 0, 3), arm("b", 2, 0, 0)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 0, 0, 3), arm("b", 2, -1, 0)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 0, 0, 2), arm("b", 0, 0, 1)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 3, 3, 2), arm("b", 2, 0, 0)}, "a"},
+	} {
+		if got := Choose(c.strategy, c.arms, Options{MinPulls: 1}, rand.New(rand.NewSource(1))); got != c.want {
+			t.Errorf("%s %+v: got %s, want %s", c.strategy, c.arms, got, c.want)
+		}
+	}
+}

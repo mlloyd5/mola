@@ -7,9 +7,11 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/mlloyd5/mola/internal/bandit"
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/event"
 	"github.com/mlloyd5/mola/internal/store"
@@ -230,4 +232,43 @@ steps:
 	if used["a"] == 0 || used["b"] == 0 {
 		t.Fatalf("want both arms used across branches, got %v", used)
 	}
+}
+
+// A member whose runs never give a result must not keep the pool from trying
+// the others.
+func TestPoolMovesOnWithoutResults(t *testing.T) {
+	for name, c := range map[string]struct{ agents, pool, step string }{
+		"timeout":      {"  bad: {harness: hang, timeout: 50ms}\n  good: {harness: echo}\n", "", ""},
+		"before hook":  {"  bad: {harness: echo}\n  good: {harness: echo}\n", "", `, before: [{name: h, run: 'test "$MOLA_AGENT" != bad'}]`},
+		"after hook":   {"  bad: {harness: echo}\n  good: {harness: echo}\n", "", `, after: [{name: h, run: 'test "$MOLA_AGENT" != bad || exit 2'}]`},
+		"unknown cost": {"  bad: {harness: free}\n  good: {harness: free}\n", ", cost_weight: 1", ""},
+	} {
+		for _, strategy := range bandit.Strategies {
+			e, fl := setupProject(t, "harnesses:\n  hang: {command: [sleep, \"5\"]}\n  free: {command: [cat]}\nagents:\n"+c.agents+
+				"  p: {pool: [bad, good], strategy: "+strategy+c.pool+"}\n", "steps:\n  x: {agent: p, prompt: hi"+c.step+"}\n")
+			var arms []string
+			for range 6 {
+				r, _ := runFlow(t, e, fl, nil)
+				arms = append(arms, pulls(t, e, r.ID)[0].Arm)
+			}
+			if arms[0] != "bad" || arms[1] != "good" || !slices.Contains(arms[2:], "good") {
+				t.Errorf("%s, %s: picked %v", name, strategy, arms)
+			}
+			// Only which member is next changed, not what counts.
+			stats, sums, err := e.PoolStats(context.Background(), "p")
+			must(t, err)
+			if stats[0].Pulls != 0 || sums[0].Pending != 0 || sums[0].Unsettled != count(arms, "bad") {
+				t.Errorf("%s, %s: %+v after %v", name, strategy, sums[0], arms)
+			}
+		}
+	}
+}
+
+func count(arms []string, arm string) (n int) {
+	for _, a := range arms {
+		if a == arm {
+			n++
+		}
+	}
+	return n
 }

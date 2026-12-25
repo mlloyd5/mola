@@ -5,6 +5,7 @@ package bandit
 import (
 	"math"
 	"math/rand"
+	"slices"
 )
 
 // Strategies.
@@ -27,6 +28,7 @@ type ArmStats struct {
 	Successes float64 // RewardSum clamped to [0, Pulls]
 	Failures  float64 // Pulls - Successes
 	Pending   int     // in-flight pulls not yet settled (round robin / min_pulls only)
+	Unsettled int     // pulls that ended without a reward; they count as tries only
 }
 
 // NewArmStats fills Successes and Failures from pulls and rewardSum.
@@ -34,6 +36,10 @@ func NewArmStats(arm string, pulls int, rewardSum float64, pending int) ArmStats
 	s := math.Max(0, math.Min(rewardSum, float64(pulls)))
 	return ArmStats{Arm: arm, Pulls: pulls, RewardSum: rewardSum, Successes: s, Failures: float64(pulls) - s, Pending: pending}
 }
+
+// tries counts every pull, also those without a reward. An arm that never gives
+// one must not hold up the others.
+func (a ArmStats) tries() int { return a.Pulls + a.Pending + a.Unsettled }
 
 // Mean is the empirical mean reward (0 when never pulled).
 func (a ArmStats) Mean() float64 {
@@ -51,7 +57,7 @@ func (a ArmStats) PosteriorMean() float64 {
 // Options tune Choose.
 type Options struct {
 	Epsilon  float64 // exploration rate for epsilon-greedy
-	MinPulls int     // arms with fewer (settled + pending) pulls are tried first, in order
+	MinPulls int     // arms with fewer tries are tried first, in order
 }
 
 // Choose picks an arm. arms must be in config order (it breaks ties). It
@@ -61,40 +67,44 @@ func Choose(strategy string, arms []ArmStats, opts Options, rng *rand.Rand) stri
 		return ""
 	}
 	for _, a := range arms {
-		if a.Pulls+a.Pending < opts.MinPulls {
+		if a.tries() < opts.MinPulls {
 			return a.Arm
 		}
 	}
 	switch strategy {
 	case RoundRobin:
-		best := 0
-		for i, a := range arms {
-			if a.Pulls+a.Pending < arms[best].Pulls+arms[best].Pending {
-				best = i
-			}
-		}
-		return arms[best].Arm
+		return leastTried(arms)
 	case UCB:
 		total := 0
 		for _, a := range arms {
-			if a.Pulls == 0 {
+			if a.Pulls+a.Unsettled == 0 {
 				return a.Arm
 			}
-			total += a.Pulls
+			total += a.Pulls + a.Unsettled
 		}
 		return argmax(arms, func(a ArmStats) float64 {
-			return a.Mean() + math.Sqrt(2*math.Log(float64(total))/float64(a.Pulls))
+			return a.Mean() + math.Sqrt(2*math.Log(float64(total))/float64(a.Pulls+a.Unsettled))
 		})
 	case Epsilon:
 		if rng.Float64() < opts.Epsilon {
 			return arms[rng.Intn(len(arms))].Arm
 		}
-		return argmax(arms, ArmStats.Mean)
+		// Leave out arms that were tried and have no mean yet.
+		known := slices.DeleteFunc(slices.Clone(arms), func(a ArmStats) bool { return a.Pulls == 0 && a.Unsettled > 0 })
+		if len(known) == 0 {
+			return leastTried(arms)
+		}
+		return argmax(known, ArmStats.Mean)
 	default: // Thompson
 		return argmax(arms, func(a ArmStats) float64 {
 			return Beta(rng, 1+a.Successes, 1+a.Failures)
 		})
 	}
+}
+
+// leastTried returns the first arm with the fewest tries.
+func leastTried(arms []ArmStats) string {
+	return argmax(arms, func(a ArmStats) float64 { return -float64(a.tries()) })
 }
 
 // argmax returns the first arm with the highest value.
