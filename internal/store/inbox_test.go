@@ -145,7 +145,8 @@ func TestInboxAtomicAndFenced(t *testing.T) {
 	}
 	check(b.StartRun(ctx, r, c.Token))
 	expire()
-	check(b.Heartbeat(ctx, r.ID))
+	_, err = b.Heartbeat(ctx, r.ID)
+	check(err)
 	active, err := a.Claim(ctx, "f")
 	check(err)
 	if active != nil {

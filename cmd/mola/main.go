@@ -64,6 +64,8 @@ Commands:
   cleanup <run-id> [--apply]  preview or remove eligible clean losing checkouts
   handoff <run-id>       portable event with baselines, attempts and budget (JSON)
   calls <run-id>         agent timings, costs, usage and outcomes (JSON)
+  calls -prompts <run-id> print the prompt of each call
+  purge -prompts [-before YYYY-MM-DD] [-yes]  delete saved prompt text, keep hashes
   inbox                  pending, interrupted and quarantined deliveries (JSON)
   inbox <ack|retry> ID    reconcile a stopped delivery (quarantine: ack only)
   rollback NAME TARGET   re-verify and restore a prior attempt ID or seed
@@ -296,18 +298,9 @@ func run(args []string) (result error) {
 		}
 		return writeHandoff(ctx, eng, cargs[0], os.Stdout)
 	case "calls":
-		if len(cargs) != 1 {
-			return fmt.Errorf("usage: mola calls <run-id>")
-		}
-		run, err := st.LookupRun(ctx, cargs[0])
-		if err != nil {
-			return err
-		}
-		calls, err := st.Invocations(ctx, run.ID)
-		if err != nil {
-			return err
-		}
-		return json.NewEncoder(os.Stdout).Encode(calls)
+		return cmdCalls(ctx, st, cargs, os.Stdout)
+	case "purge":
+		return cmdPurge(ctx, st, cargs, os.Stdin, os.Stdout)
 	case "inbox":
 		if len(cargs) == 0 {
 			items, err := st.Inbox(ctx)
@@ -545,7 +538,7 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		return err
 	}
 	fmt.Printf("run      %s\nflow     %s\nstatus   %s\nsteps    %d\ncost     $%.4f\nevent    %s\nstarted  %s\n",
-		r.ID, r.Flow, r.Status, r.Steps, r.CostUSD, r.EventID, r.StartedAt.Local().Format(time.DateTime))
+		r.ID, displayName(r.Flow), r.Status, r.Steps, r.CostUSD, displayName(r.EventID), r.StartedAt.Local().Format(time.DateTime))
 	if r.Profile.TaskClass != "" || r.Profile.Holdout {
 		fmt.Printf("class    %s (holdout=%t)\n", displayName(r.Profile.TaskClass), r.Profile.Holdout)
 	}
@@ -553,7 +546,15 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		fmt.Printf("took     %s\n", r.FinishedAt.Sub(r.StartedAt).Round(time.Millisecond))
 	}
 	if r.Error != "" {
-		fmt.Printf("error    %s\n", st.Secrets.Redact(r.Error))
+		fmt.Printf("error    %s\n", displayText(st.Secrets.Redact(r.Error)))
+	}
+	calls, err := st.Invocations(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	bySeq := map[int][]store.Invocation{}
+	for _, c := range calls {
+		bySeq[c.Seq] = append(bySeq[c.Seq], c)
 	}
 	for _, s := range steps {
 		extra := ""
@@ -567,17 +568,25 @@ func cmdShow(ctx context.Context, st *store.Store, id string) error {
 		if next == "" {
 			next = "done"
 		}
-		fmt.Printf("\n── %d. %s (%s) %s → %s%s  [%s]\n", s.Seq, s.Step, s.Kind, s.Status, next, extra,
+		fmt.Printf("\n── %d. %s (%s) %s → %s%s  [%s]\n", s.Seq, displayName(s.Step), s.Kind, s.Status, displayName(next), extra,
 			s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond))
 		if s.Error != "" {
-			fmt.Printf("error: %s\n", st.Secrets.Redact(s.Error))
+			fmt.Printf("error: %s\n", displayText(st.Secrets.Redact(s.Error)))
 		}
+		showCalls(bySeq[s.Seq], s.Error, os.Stdout)
+		delete(bySeq, s.Seq)
 		if s.Judgment != "" {
 			fmt.Println("judge: " + displayName(truncate(s.Judgment, 2000)))
 		}
 		if out := strings.TrimSpace(s.Output); out != "" {
-			fmt.Println(indent(truncate(out, 4000)))
+			fmt.Println(indent(displayText(truncate(out, 4000))))
 		}
+	}
+	// A step is saved when it ends. Calls without one are still running, or
+	// their worker was lost.
+	for _, seq := range slices.Sorted(maps.Keys(bySeq)) {
+		fmt.Printf("\n── %d. %s unfinished\n", seq, displayName(bySeq[seq][0].Step))
+		showCalls(bySeq[seq], "", os.Stdout)
 	}
 	return nil
 }

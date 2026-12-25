@@ -82,11 +82,11 @@ Mola has no analytics service or external monitoring dependency. It keeps run da
 - Use `PI_OFFLINE=1` for Pi startup traffic and disable OpenCode updates and model catalog fetching. These do not disable model requests. Worktrunk [reports no analytics](https://worktrunk.dev/code-signing/); Mola skips Worktrunk hooks.
 - Disable Claude Code nonessential traffic/error reporting, GitHub CLI update notices and, for the built-in Codex adapter, analytics, feedback, updates and OTLP exporters via CLI config.
 
-New database and artifact files are created owner-only. Mola doesn't change permissions on existing state; check those separately. These controls apply to Mola-launched processes, not your global configuration. They are **not an outbound firewall**. Providers, session sharing, credentials, plugins, MCP, remote triggers and arbitrary scripts can still send data or override settings themselves. For confidential workloads use trusted local providers, disable external integrations, restrict network egress at the OS/container level and protect the state directory: events, outputs, errors and patches can contain sensitive data.
+New database and artifact files are created owner-only. Mola doesn't change permissions on existing state; check those separately. These controls apply to Mola-launched processes, not your global configuration. They are **not an outbound firewall**. Providers, session sharing, credentials, plugins, MCP, remote triggers and arbitrary scripts can still send data or override settings themselves. For confidential workloads use trusted local providers, disable external integrations, restrict network egress at the OS/container level and protect the state directory: events, prompts, outputs, errors and patches can contain sensitive data. Mola saves prompts by default; [turn that off or purge them](docs/calls.md#saved-prompts).
 
 ### Secrets in saved data
 
-Before saving, Mola replaces likely credentials with a marker such as `[REDACTED:github-token]`. This covers event payloads, step and branch outputs, judge replies and errors in SQLite, `event.json` and `.out` files, and log lines. Mola also redacts CLI and dashboard errors, including failed trigger and verification output. It looks for:
+Before saving, Mola replaces likely credentials with a marker such as `[REDACTED:github-token]`. This covers event payloads, prompts, step and branch outputs, judge replies and errors in SQLite, `event.json` and `.out` files, and log lines. Mola also redacts CLI and dashboard errors, including failed trigger and verification output. It looks for:
 
 - Values of at least 12 characters from environment variables or `agents.*.env` entries whose names look secret (`*_TOKEN`, `*_PASSWORD`, `*_API_KEY` and similar), including URLs used as credentials and webhook URLs. A bare address with no path, query or login, such as `https://registry.npmjs.org`, is left alone.
 - Complete JSON objects or arrays used as credentials, even with reordered object keys, changed indentation or different JSON string escapes. This applies to saved data, `mola scan` and checkpoints. Array order and number spelling still matter.
@@ -141,6 +141,10 @@ harnesses:                        # any CLI that reads the prompt on stdin
 ```
 
 `claude-code` runs `claude -p --output-format json` and records `total_cost_usd`, so cost limits work. `codex` runs `codex exec` (it has not been tested yet). Custom harnesses don't report cost.
+
+Claude Code's `--permission-mode plan` is not read-only: file edits are blocked, but a shell command it runs can still change files.
+
+Each call is recorded with how it ended, its prompt and, where the CLI reports them, turns, refused tools and session ID. On a timeout, Mola asks the CLI to exit and kills its process group 5 seconds later. Claude Code's command hooks run in their own process group, so neither signal reaches them. See [What Mola records about agent calls](docs/calls.md).
 
 ### Extra repos
 

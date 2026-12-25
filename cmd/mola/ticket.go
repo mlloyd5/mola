@@ -422,14 +422,15 @@ func printTicket(w io.Writer, v ticketView) {
 	}
 }
 
-// displayText is displayName for text that keeps its lines and tabs.
+// displayText is displayName for text that keeps its lines and tabs. Issue text
+// often ends its lines with \r\n, which is a line break like any other.
 func displayText(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r != '\n' && r != '\t' && unsafeRune(r) {
 			return '?'
 		}
 		return r
-	}, s)
+	}, strings.ReplaceAll(s, "\r\n", "\n"))
 }
 
 func (c *ticketCmd) list(ctx context.Context, args []string) error {

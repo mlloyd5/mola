@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -21,7 +22,7 @@ func TestPiFinalTurn(t *testing.T) {
 	if err := readPi(json.NewDecoder(strings.NewReader(input)), &r); err != nil {
 		t.Fatal(err)
 	}
-	if r != (Result{SessionID: "s", Text: "answer", CostUSD: 0.75}) {
+	if !reflect.DeepEqual(r, Result{SessionID: "s", Text: "answer", CostUSD: 0.75}) {
 		t.Fatalf("result: %+v", r)
 	}
 }
@@ -38,7 +39,7 @@ func TestOpenCodeFinalStep(t *testing.T) {
 	if err := readOpenCode(json.NewDecoder(strings.NewReader(input)), &r); err != nil {
 		t.Fatal(err)
 	}
-	if r != (Result{SessionID: "s", Text: "answer", CostUSD: 0.75, CostKnown: true}) {
+	if !reflect.DeepEqual(r, Result{SessionID: "s", Text: "answer", CostUSD: 0.75, CostKnown: true}) {
 		t.Fatalf("result: %+v", r)
 	}
 }

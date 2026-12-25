@@ -313,7 +313,7 @@ Runs that haven't finished, oldest first, with the agent calls in their current 
 | `stale` | No heartbeat for more than 30 seconds. The worker may be dead, suspended or blocked. Its calls still say `running`. |
 | `unverified` | No step has reported yet. The step shows as `#0  ×0`. |
 
-**Call rows (`└`):** role, agent, outcome, call duration and cost. The role is `worker` for a single agent, `branch N` for a parallel branch, or `judge`. Branches are listed by start time, not number. Outcomes are `running`, `ok`, `error`, `timeout`, `cancelled` and `interrupted`. `+ ?` means the cost isn't known, either because the call is still running or because its harness doesn't report one. Steps that don't call an agent, such as shell steps, have no call rows.
+**Call rows (`└`):** role, agent, outcome, call duration and cost. The role is `worker` for a single agent, `branch N` for a parallel branch, or `judge`. Branches are listed by start time, not number. The outcome is `running` until the call ends, then [one of these](calls.md#outcomes). `+ ?` means the cost isn't known, either because the call is still running or because its harness doesn't report one. Steps that don't call an agent, such as shell steps, have no call rows.
 
 **Detail line:** completed steps and the step kind for a run row; harness and model for a call row.
 

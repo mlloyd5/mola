@@ -52,6 +52,7 @@ type Settings struct {
 	Secrets struct {
 		Allow []string `yaml:"allow"` // harmless text that looks like a secret, e.g. fixture keys
 	} `yaml:"secrets"`
+	Log          Log      `yaml:"log"`
 	StateDir     string   `yaml:"state_dir"`     // default .mola
 	PollInterval Duration `yaml:"poll_interval"` // default poll cadence for triggers without `every`
 	Limits       Limits   `yaml:"limits"`        // defaults applied to every flow

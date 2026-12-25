@@ -29,6 +29,8 @@ import (
 
 const defaultStepTimeout = 30 * time.Minute
 
+var heartbeat = store.HeartbeatInterval // shorter in tests
+
 type Engine struct {
 	Project *config.Project
 	Store   *store.Store
@@ -168,10 +170,11 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 		noImprov: map[string]int{},
 	}
 
-	runCtx := ctx
+	runCtx, stopRun := context.WithCancelCause(ctx)
+	defer stopRun(nil)
 	if d := fl.Limits.MaxDuration.D(); d > 0 {
 		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, d)
+		runCtx, cancel = context.WithTimeoutCause(runCtx, d, fmt.Errorf("max_duration %s exceeded", d))
 		defer cancel()
 	}
 
@@ -179,15 +182,19 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)
-		tick := time.NewTicker(store.HeartbeatInterval)
+		tick := time.NewTicker(heartbeat)
 		defer tick.Stop()
 		for {
 			select {
 			case <-monitorCtx.Done():
 				return
 			case <-tick.C:
-				if err := e.Store.Heartbeat(monitorCtx, run.ID); err != nil && monitorCtx.Err() == nil {
+				stop, err := e.Store.Heartbeat(monitorCtx, run.ID)
+				if err != nil && monitorCtx.Err() == nil {
 					log.Warn("heartbeat", "err", err)
+				}
+				if stop {
+					stopRun(errStopped)
 				}
 			}
 		}
@@ -206,6 +213,9 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	}
 	if runErr != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		status, runErr = store.StatusLimit, fmt.Errorf("max_duration %s exceeded", fl.Limits.MaxDuration.D())
+	}
+	if errors.Is(context.Cause(runCtx), errStopped) {
+		status, runErr = store.StatusFailed, errStopped
 	}
 	interrupted := runCtx.Err() != nil || errors.Is(runErr, proc.ErrTimeout) || rs.timedOut.Load()
 	if interrupted && status == store.StatusSucceeded {
@@ -470,6 +480,9 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 			}
 		}
 	}
+	if e.Project.Settings.Log.SavePrompts() {
+		call.Prompt = prompt
+	}
 	if reason := rs.denied.Load(); reason != nil {
 		return harness.Result{}, agentName, errors.New(*reason)
 	}
@@ -481,16 +494,12 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		return harness.Result{}, agentName, err
 	}
 	r, err := h.Run(ctx, harness.Request{Prompt: prompt, Model: agent.Model, Args: agent.Args, Workdir: workdir, Dirs: dirs, WriteDirs: writeDirs, Env: env, Timeout: timeout, Redact: e.Store.Secrets.Redact})
-	call.Cost, call.Known, call.Input, call.Output = r.CostUSD, r.CostKnown, r.InputTokens, r.OutputTokens
-	call.Outcome = "ok"
-	switch {
-	case ctx.Err() != nil:
-		call.Outcome = "cancelled"
-	case errors.Is(err, proc.ErrTimeout):
-		call.Outcome = "timeout"
+	call.Cost, call.Known, call.Input, call.Output, call.CacheRead = r.CostUSD, r.CostKnown, r.InputTokens, r.OutputTokens, r.CacheReadTokens
+	call.SessionID, call.Turns, call.Denials = r.SessionID, r.Turns, r.Denials
+	r.Outcome, r.Detail = callOutcome(ctx, r, err, timeout)
+	call.Outcome, call.Detail = string(r.Outcome), r.Detail
+	if r.Outcome == harness.Timeout {
 		rs.timedOut.Store(true)
-	case err != nil:
-		call.Outcome = "error"
 	}
 	if selected != nil {
 		selected.cost, selected.known = call.Cost, call.Known
