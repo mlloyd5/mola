@@ -92,10 +92,10 @@ The call doesn't start if Mola may not read all of the directory, or if it has m
 
 Git runs filters, such as those of Git LFS, when it compares files and when it checks them out. Once an agent with limits has started (one with `access` or `protect`, or a reviewer), Mola's own Git runs only the filters that it knew before:
 
-- those in your own Git config, always
+- those in your own Git config, always. A file of it that is in one of the repositories below, or is a link to a file there, counts as config of that repository.
 - those in the config of the project, the repos in `mola.yaml` and the workdirs of all steps, from before that agent started. So its [`before` hooks](hooks.md) can still set one up.
 
-Git decides which of these applies in a checkout, also if the config includes other files or a worktree has config of its own. A filter that is new or whose setting changed is off, and so is one in a repository that Mola got to know late, for example because a `workdir` is the output of an earlier step, or because the repository is a submodule. The same goes for what Git LFS can start or go by in a repository's config: extensions, transfer agents, `core.sshCommand`, `credential.helper`, `lfs.storage`, `lfs.fetchinclude`, `lfs.fetchexclude` and `lfs.skipdownloaderrors`.
+Git decides which of these applies in a checkout, also if the config includes other files or a worktree has config of its own. A filter that is new is off. So is one whose setting in a checkout is no longer what it was before that agent started, also if your own setting now applies instead, or one from an include for another branch. If you switch branches during a run and that changes a filter, new worktrees can be refused. Also off is one in a repository that Mola got to know late, for example because a `workdir` is the output of an earlier step, or because the repository is a submodule. The same goes for what Git LFS can start or go by in a repository's config: extensions, transfer agents, `core.sshCommand`, `credential.helper`, `lfs.storage`, `lfs.fetchinclude`, `lfs.fetchexclude` and `lfs.skipdownloaderrors`. It also goes for `attr.tree`, which tells Git to take attributes from somewhere else.
 
 If a filter that was in use in a checkout changes or disappears, Mola still compares the files there with the old one. Where a filter is off, Mola compares files as they are on disk. If it needs the filter, it stops and names the file and the filter:
 

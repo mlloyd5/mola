@@ -26,7 +26,8 @@ type filters map[string][]string
 // the repository that it runs in. It starts extensions and, to download files,
 // transfer agents, ssh and whatever asks for a password. It writes to the
 // directory lfs.storage, and leaves files that it was told to exclude, or failed
-// to download, as they are in Git. Newer versions of Git also take hooks from config.
+// to download, as they are in Git. Newer versions of Git also take hooks from
+// config, and attributes from the tree that attr.tree names.
 func isFilter(key string) bool {
 	what := key[strings.LastIndex(key, ".")+1:]
 	switch section, rest, _ := strings.Cut(strings.ToLower(key), "."); section {
@@ -37,6 +38,8 @@ func isFilter(key string) bool {
 			slices.Contains([]string{"storage", "fetchinclude", "fetchexclude", "skipdownloaderrors"}, rest)
 	case "core":
 		return what == "sshcommand" || what == "askpass"
+	case "attr":
+		return rest == "tree"
 	case "credential":
 		return what == "helper"
 	case "hook":
@@ -89,13 +92,10 @@ func (c *checkout) filters(ctx context.Context) (config, error) {
 	return now, err
 }
 
-// overrides is the environment that turns off what isn't trusted in the config
-// that c has now. It leaves alone what is, so that Git decides what applies. off
-// has the names of the filters that then lack their program, also because it is
-// gone: smudge for a Git that writes files, or clean for one that only compares
-// them. For the second, what changed or is gone is as it was in c before, or files
-// that nobody touched would look changed.
-func (c *checkout) overrides(ctx context.Context, program string) (env []string, off map[string]bool, err error) {
+// changed returns the keys whose setting in c isn't trusted, or isn't as it was
+// before the first agent with limits, also if the new value is one that was known
+// from elsewhere. before has the settings from then.
+func (c *checkout) changed(ctx context.Context) (keys map[string]bool, before filters, err error) {
 	t, _ := ctx.Value(trustedKey{}).(trusted)
 	now, err := c.filters(ctx)
 	if err != nil {
@@ -106,12 +106,40 @@ func (c *checkout) overrides(ctx context.Context, program string) (env []string,
 			return !slices.Contains(t[c.common][key], v) && !slices.Contains(now.outside[key], v)
 		})
 	}
-	before := filters{}
+	before = filters{}
 	maps.Copy(before, t[c.root])
 	maps.DeleteFunc(before, func(key string, _ []string) bool { return !trusts(key, before.of(key)) })
-	keys := maps.Clone(now.own) // a hook can be in an include that isn't in effect here
-	maps.Copy(keys, now.here)
-	maps.Copy(keys, before)
+	all := maps.Clone(now.own) // a hook can be in an include that isn't in effect here
+	maps.Copy(all, now.here)
+	maps.Copy(all, before)
+	keys = map[string]bool{}
+	for key := range all {
+		here := now.here.of(key)
+		if strings.HasPrefix(key, "hook.") || !trusts(key, here) || t[c.root] != nil && !slices.Equal(here, before.of(key)) {
+			keys[key] = true
+		}
+	}
+	return keys, before, nil
+}
+
+// overrides is the environment that turns off what changed in the config of c, or
+// of the checkout that c came from. It leaves alone the rest, so that Git decides
+// what applies. off has the names of the filters that then lack their program,
+// also because it is gone: smudge for a Git that writes files, or clean for one
+// that only compares them. For the second, what changed or is gone is as it was in
+// c before, or files that nobody touched would look changed.
+func (c *checkout) overrides(ctx context.Context, program string, from ...*checkout) (env []string, off map[string]bool, err error) {
+	changed, before, err := c.changed(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, source := range from {
+		more, _, err := source.changed(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		maps.Copy(changed, more)
+	}
 	off = map[string]bool{}
 	// Not with -c, which can't name a filter with = in it. The owner's own
 	// settings of this kind come first.
@@ -120,15 +148,14 @@ func (c *checkout) overrides(ctx context.Context, program string) (env []string,
 		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, key), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, value))
 		n++
 	}
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		here, was := now.here.of(key), before.of(key)
+	for _, key := range slices.Sorted(maps.Keys(changed)) {
+		was := before.of(key)
 		dot := strings.LastIndex(key, ".")
 		name, what := key[:dot], key[dot+1:]
 		filter := strings.TrimPrefix(name, "filter.")
 		switch {
 		case strings.HasPrefix(key, "hook."): // core.hooksPath doesn't turn these off
 			set(name+".enabled", "false")
-		case trusts(key, here) && (len(here) > 0 || len(was) == 0):
 		case what == "helper":
 			set(key, "") // makes Git forget all of them
 		case program == "clean" && len(was) > 0:

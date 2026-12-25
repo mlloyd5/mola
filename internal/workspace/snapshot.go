@@ -701,7 +701,8 @@ type config struct {
 // and now. The sum leaves out what Git and Worktrunk record about each branch, and
 // Git LFS about its work: creating or pushing one is not a change of
 // configuration. The owner's config outside the repository counts only for files
-// that it includes from in here.
+// that it includes from in here, or from another repository of the run. A link to
+// such a file is one too.
 func (c *checkout) config(ctx context.Context) (out config, err error) {
 	main := filepath.Join(c.common, "config")
 	out = config{files: []string{filepath.Join(c.gitDir, "config.worktree")}, here: filters{}, own: filters{}, outside: filters{}}
@@ -714,8 +715,13 @@ func (c *checkout) config(ctx context.Context) (out config, err error) {
 		return out, err
 	}
 	var kept, named []string
+	t, _ := ctx.Value(trustedKey{}).(trusted)
+	inRepository := func(path string) bool {
+		target := realPath(path)
+		return c.holds(path) || c.holds(target) || t.hold(path) || t.hold(target)
+	}
 	include := func(from, entry string, mine bool) {
-		if path := includes(from, entry); path != "" && (mine || c.holds(path)) && !slices.Contains(named, path) {
+		if path := includes(from, entry); path != "" && (mine || inRepository(path)) && !slices.Contains(named, path) {
 			named = append(named, path)
 		}
 	}
@@ -737,7 +743,7 @@ func (c *checkout) config(ctx context.Context) (out config, err error) {
 			path = linkPath(path)
 			paths[origin] = path
 		}
-		mine := scope == "local" || scope == "worktree" || c.holds(path)
+		mine := scope == "local" || scope == "worktree" || inRepository(path)
 		include(path, entry, mine)
 		if !mine {
 			out.outside.add(entry)

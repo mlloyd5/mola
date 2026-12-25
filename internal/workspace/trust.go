@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"path/filepath"
 	"slices"
 	"sync"
 )
@@ -22,6 +23,16 @@ type Trust struct {
 // worktrees share, and those that were in effect in a checkout, by its top.
 // Contexts share it, so it never changes.
 type trusted map[string]filters
+
+// hold reports whether path is in one of these repositories.
+func (t trusted) hold(path string) bool {
+	for dir := range t {
+		if below(dir, path) || filepath.Base(dir) == ".git" && below(filepath.Dir(dir), path) {
+			return true
+		}
+	}
+	return false
+}
 
 // Begin is for just before an agent starts, after the hooks before it. The
 // context that it returns is for all that looks at the workspace because of that
@@ -48,6 +59,15 @@ func (t *Trust) Begin(ctx context.Context, limited bool, dirs ...string) context
 func (t *Trust) learn(ctx context.Context, repos ...*checkout) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// The owner's config can include a file from any of them.
+	known := trusted{}
+	for _, c := range repos {
+		if c != nil {
+			known[c.root], known[c.common] = nil, nil
+		}
+	}
+	maps.Copy(known, t.trusted)
+	ctx = context.WithValue(ctx, trustedKey{}, known)
 	var errs []error
 	for _, c := range repos {
 		if c == nil || t.started && t.trusted[c.root] != nil {

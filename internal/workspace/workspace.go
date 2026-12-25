@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,21 +99,19 @@ func (w *Checkout) fill(ctx context.Context, patch []byte, do func(env []string)
 	return errors.Join(w.unfetched("the new worktree", err), w.remove(ctx, "--force"))
 }
 
-// writing is overrides for a Git that writes files to w. What is off in the
-// checkout that w came from, or gone from there, is off here too.
+// writing is overrides for a Git that writes files to w. What changed in the
+// checkout that w came from counts here too.
 func (w *Checkout) writing(ctx context.Context) (c *checkout, env []string, off map[string]bool, err error) {
-	ctx, off = w.trust.Begin(ctx, false), map[string]bool{}
-	for _, dir := range []string{w.Repo, w.Root} {
-		if c, err = mustFind(ctx, dir); err != nil {
-			return nil, nil, nil, err
-		}
-		var more map[string]bool
-		if env, more, err = c.overrides(ctx, "smudge"); err != nil {
-			return nil, nil, nil, err
-		}
-		maps.Copy(off, more)
+	ctx = w.trust.Begin(ctx, false)
+	source, err := mustFind(ctx, w.Repo)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	return c, quiet(env), off, nil
+	if c, err = mustFind(ctx, w.Root); err != nil {
+		return nil, nil, nil, err
+	}
+	env, off, err = c.overrides(ctx, "smudge", source)
+	return c, quiet(env), off, err
 }
 
 func (b *Batch) Create(ctx context.Context, dir, runDir, runID, name string) (*Checkout, error) {

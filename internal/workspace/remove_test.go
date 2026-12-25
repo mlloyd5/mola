@@ -458,6 +458,24 @@ func TestNewWorktreeHasNoPointers(t *testing.T) {
 			begin(true, dir)
 			run(t, dir, "lfs", "install", "--local", "--force")
 		}, false},
+		"only this repository's own was removed": {"--skip-smudge", func(dir string, begin begin) {
+			run(t, dir, "lfs", "install", "--local")
+			begin(true, dir)
+			run(t, dir, "lfs", "uninstall", "--local")
+		}, false},
+		"what an include has for another branch": {"--force", func(dir string, begin begin) {
+			include(skip)(dir, begin)
+			run(t, dir, "config", "filter.lfs.smudge", "git-lfs smudge --skip -- %f")
+			run(t, dir, "config", "filter.lfs.process", "git-lfs filter-process --skip")
+		}, false},
+		"include for another branch, now for all": {"--force", func(dir string, begin begin) {
+			include("[lfs]\n\tfetchexclude = *\n")(dir, begin)
+			run(t, dir, "config", "include.path", "ci.inc")
+		}, true},
+		"attributes of another tree": {"--force", func(dir string, begin begin) {
+			begin(true, dir)
+			run(t, dir, "config", "attr.tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904") // the empty one
+		}, true},
 		"set up twice": {"--force", func(dir string, begin begin) {
 			begin(true, dir)
 			run(t, dir, "lfs", "install", "--local")
@@ -480,6 +498,68 @@ func TestNewWorktreeHasNoPointers(t *testing.T) {
 				if err == nil && readFile(t, w.Root+"/a.bin") != "content\n" {
 					t.Error(backend, readFile(t, w.Root+"/a.bin"))
 				}
+			}
+		})
+	}
+}
+
+// A file in one of the run's repositories belongs to that, also if the owner's
+// own config is a link to it or includes it.
+func TestGlobalConfigInARepository(t *testing.T) {
+	for name, c := range map[string]struct {
+		attached bool
+		global   func(file, global string)
+	}{
+		"link": {false, func(file, global string) { link(t, file, filepath.Dir(global), filepath.Base(global)) }},
+		"include of a link": {false, func(file, global string) {
+			link(t, file, filepath.Dir(global), "x.inc")
+			write(t, filepath.Dir(global), filepath.Base(global), "[include]\n\tpath = x.inc\n")
+		}},
+		"include": {false, func(file, global string) {
+			write(t, filepath.Dir(global), filepath.Base(global), "[include]\n\tpath = "+file+"\n")
+		}},
+		"include from an attached repository": {true, func(file, global string) {
+			write(t, filepath.Dir(global), filepath.Base(global), "[include]\n\tpath = "+file+"\n")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, lib, ran := guarded(t), guarded(t), filepath.Join(t.TempDir(), "ran")
+			from := dir
+			if c.attached {
+				from = lib
+			}
+			write(t, dir, ".git/info/attributes", "* filter=x\n")
+			write(t, from, "gitconfig", "[filter \"x\"]\n\tsmudge = tr a-z A-Z\n")
+			global := filepath.Join(t.TempDir(), "config")
+			c.global(filepath.Join(from, "gitconfig"), global)
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			trust := &Trust{}
+			ctx := trust.Begin(t.Context(), true, dir, lib)
+			create := func(backend, name string) (*Checkout, error) {
+				return (&Batch{Backend: backend, Trust: trust}).Create(t.Context(), dir, t.TempDir(), "r", name)
+			}
+			if w, err := create(Git, "before"); err != nil || readFile(t, w.Root+"/main.go") != "M\n" {
+				t.Fatal("nobody changed it:", err)
+			}
+			rules := protectRules(dir)
+			rules.Frozen = []Frozen{{Dir: lib, Whole: true}}
+			s, err := Take(ctx, rules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, from, "gitconfig", "[filter \"x\"]\n\tsmudge = touch '"+ran+"'; cat\n")
+			if found, err := s.Changes(ctx); err != nil || !slices.ContainsFunc(found, func(c Change) bool {
+				return c.Kind == ChangeControl && strings.HasSuffix(c.Path, "gitconfig")
+			}) {
+				t.Error(found, err)
+			}
+			for _, backend := range []string{Git, Worktrunk} {
+				if _, err := create(backend, backend); err == nil || !strings.Contains(err.Error(), "needs the Git filter x") {
+					t.Error(backend, err)
+				}
+			}
+			if _, err := os.Stat(ran); err == nil {
+				t.Error("it ran")
 			}
 		})
 	}
