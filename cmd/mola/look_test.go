@@ -265,6 +265,75 @@ func TestLogSaysWhoStartedIt(t *testing.T) {
 	}
 }
 
+// A cost is known only if every call reported its own, whether or not the run
+// has finished.
+func TestCostOfACallThatDidNotReportIt(t *testing.T) {
+	c, tk := onWork(t, "Export the report")
+	eng, err := c.m.sites[1].engine()
+	c.check(err)
+	ctx, db := t.Context(), eng.Store
+	run := &store.Run{ID: "cut-1", Flow: "fix", Event: `{"issue":"` + tk[0].ID + `"}`, Status: store.StatusRunning, StartedAt: time.Now()}
+	c.check(db.CreateRun(ctx, run))
+	c.claim("web", tk[0].ID, run.ID)
+	call := store.Invocation{RunID: run.ID, Seq: 1, Branch: -1, Step: "s", Agent: "coder", Harness: "claude-code", Outcome: "cancelled"}
+	c.check(db.StartInvocation(ctx, call))
+	c.check(db.EndInvocation(ctx, call))
+	fin := time.Now()
+	run.Status, run.Error, run.FinishedAt = store.StatusFailed, "stopped by operator", &fin
+	c.check(db.FinishRun(ctx, run))
+	c.refresh()
+	c.choose(tk[0].ID)
+	contains(t, c.text(), "$0.0000+?")
+	c.m.eng, c.m.tab = eng, tabRuns
+	c.refresh()
+	contains(t, c.text(), "$0.0000+?")
+	contains(t, strings.Join(runEvidence(eng, run.ID)(ctx), "\n"), "$0.0000+? ·")
+}
+
+// A list that shares the screen with the pane keeps what tells its rows apart.
+func TestNarrowListKeepsNames(t *testing.T) {
+	c, tk := onWork(t, "Export the report", "Fix the button")
+	eng, err := c.m.sites[1].engine()
+	c.check(err)
+	for i, id := range []string{"20261225-042028-dd6363", "20261225-042029-dd6364"} {
+		c.finish(eng.Store, id, tk[i].ID+"@1", "{}", store.StatusFailed, "no")
+		c.claim("web", tk[i].ID, id)
+	}
+	for _, width := range []int{80, 110, 120} {
+		c.m.width, c.m.tab = width, tabWork
+		c.m.unmark()
+		c.refresh()
+		c.m.selectRow(0) // its pane names no ticket
+		contains(t, c.text(), tk[0].ID, tk[1].ID, "Export t", "Fix the", "1m0s")
+		c.mark(tk[0].ID)
+		c.m.selectRow(0)
+		contains(t, c.text(), "●   failed", tk[0].ID, tk[1].ID, "Export t", "Fix the", "1m0s")
+	}
+	c.m.eng, c.m.tab, c.m.width = eng, tabRuns, 110
+	c.refresh()
+	for _, line := range strings.Split(c.text(), "\n") {
+		if strings.Contains(line, "failed") && strings.Contains(line, "1m0s") && !strings.Contains(line, "20261225-04202") {
+			t.Errorf("no run ID in %q", line)
+		}
+	}
+}
+
+// In a timeline, the winner and refused calls come before what only describes
+// a call.
+func TestTimelineKeepsTheWinner(t *testing.T) {
+	c := newConsole(t)
+	s := &snapshot{run: "r", at: time.Now()}
+	score := 57.0
+	s.observed(c.m.eng, store.Observation{Seq: 1, Step: "try", Branch: 1, Agent: "double-step", Status: "ok", Started: s.at, Winner: true, Denied: 2, Score: &score, Turns: 6, Known: true})
+	c.m.screen, c.m.run = *s, "r"
+	for _, width := range []int{80, 110} {
+		c.m.width = width
+		contains(t, strings.Split(c.text(), "\n")[3], "★ winner", "$0.0000")
+	}
+	c.m.width = 80
+	contains(t, c.text(), "2 tool calls refused")
+}
+
 // What a heading counts is about the rows under it, and is no reason to show
 // them all.
 func TestFilterByState(t *testing.T) {

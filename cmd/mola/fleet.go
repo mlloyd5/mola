@@ -411,14 +411,19 @@ func (w siteWork) spent(r routeRow, at time.Time) string {
 	if r.run == nil {
 		return ""
 	}
-	cost, known := r.run.CostUSD, true
+	cost := r.run.CostUSD
 	if a, ok := w.active[r.run.ID]; ok {
-		cost, known = a.CostUSD, false // calls report their cost when they end
+		cost = a.CostUSD
 	}
-	if r.run.FinishedAt != nil {
-		at = *r.run.FinishedAt
+	return spent(clock(took(r.run, at)), cost, r.run.CostKnown)
+}
+
+// took is how long a run took, or has taken by at if it hasn't finished.
+func took(r *store.Run, at time.Time) time.Duration {
+	if r.FinishedAt != nil {
+		at = *r.FinishedAt
 	}
-	return spent(clock(at.Sub(r.run.StartedAt)), cost, known)
+	return at.Sub(r.StartedAt)
 }
 
 // reason explains the state in one line.

@@ -63,11 +63,19 @@ func (p palette) tint(label, word string) string {
 // spent is how long something took and what it cost, in columns that line up.
 // A "+?" follows a cost that some call didn't report.
 func spent(d time.Duration, cost float64, known bool) string {
-	out := fmt.Sprintf("%8s %8s", d, fmt.Sprintf("$%.4f", cost))
+	out := fmt.Sprintf("%8s %8s", d, dollars(cost, true))
 	if !known {
 		return out + "+?"
 	}
 	return out + "  "
+}
+
+// dollars is a cost, with a "+?" if some call didn't report its own.
+func dollars(cost float64, known bool) string {
+	if !known {
+		return fmt.Sprintf("$%.4f+?", cost)
+	}
+	return fmt.Sprintf("$%.4f", cost)
 }
 
 // tabBar names every screen, with the open one in brackets.
@@ -108,17 +116,31 @@ type layout struct {
 	label int // of the labels that have a tail after them
 	blank int // columns that every tail leaves empty before it
 	marks bool
+	short bool // rows use their narrow labels
+}
+
+// narrowList is the width below which the columns worth least make room for
+// the names of things. A list beside the pane is narrower than a list alone on
+// a small terminal.
+const narrowList = 80
+
+// labelIn is what the list calls the row.
+func (r entry) labelIn(l layout) string {
+	if l.short && r.narrow != "" {
+		return displayName(r.narrow)
+	}
+	return displayName(r.label)
 }
 
 // fitted works out the layout of rows. Time and cost are never cut: the label
 // before them is.
 func fitted(rows []entry, width int, marks bool) layout {
-	l := layout{width: width, marks: marks, blank: width}
+	l := layout{width: width, marks: marks, blank: width, short: width < narrowList}
 	tail := 0
 	for _, r := range rows {
 		if r.tail != "" {
 			l.blank = min(l.blank, len(r.tail)-len(strings.TrimLeft(r.tail, " ")))
-			l.label = max(l.label, ansi.StringWidth(displayName(r.label)))
+			l.label = max(l.label, ansi.StringWidth(r.labelIn(l)))
 			tail = max(tail, ansi.StringWidth(r.tail))
 		}
 	}
@@ -131,7 +153,7 @@ func fitted(rows []entry, width int, marks bool) layout {
 
 // row draws one line of the list.
 func (m dashboard) row(r entry, selected bool, l layout) string {
-	label := displayName(r.label)
+	label := r.labelIn(l)
 	if l.marks {
 		// A column for marks appears only while something is marked.
 		if m.isMarked(r) {

@@ -129,7 +129,9 @@ func (s *snapshot) plan(p *site, eng *engine.Engine, pd *planned, width int) []s
 	st := pd.standing()
 	e := entry{eng: eng, key: p.dir + "\x00plan\x00" + pd.name, level: 1, word: st, title: pd.name, names: pd.name + " " + scan.Redact(pd.title()), state: st, members: []string{},
 		label: fmt.Sprintf("  %-*s  %-11s  %s", width, pd.name, st, strings.Join(slices.DeleteFunc([]string{pd.counts(), scan.Redact(pd.title())}, func(s string) bool { return s == "" }), "   "))}
+	e.narrow = fmt.Sprintf("  %s  %s  %s", pd.name, st, pd.counts())
 	if pd.err != nil {
+		e.narrow = ""
 		e.label, e.detail = fmt.Sprintf("  %-*s  could not be read", width, pd.name), scan.Redact(pd.err.Error())
 		s.rows = append(s.rows, e)
 		return nil
@@ -311,10 +313,10 @@ func (s *snapshot) drafted(p *site, eng *engine.Engine, pd *planned) {
 func (s *snapshot) task(p *site, eng *engine.Engine, pd *planned, key string, width int) string {
 	m, st := pd.tickets.Tasks[key], pd.state(key)
 	r, open := pd.work[m.ID]
-	var notes []string
-	if to := r.to(); to != "" {
-		notes = append(notes, to)
+	if st == workRunning {
+		st = r.word()
 	}
+	var notes []string
 	if b := pd.blocked[key]; b != "" && open {
 		notes = append(notes, "waits for "+b)
 	}
@@ -330,7 +332,11 @@ func (s *snapshot) task(p *site, eng *engine.Engine, pd *planned, key string, wi
 	}
 	notes = append(notes, eng.Store.Secrets.Redact(m.Title))
 	e := entry{eng: eng, key: p.dir + m.ID, level: 2, word: st,
-		label: fmt.Sprintf("    %-11s %s  %s  %s", st, fit(displayName(key), width), m.ID, strings.Join(notes, "  "))}
+		narrow: fmt.Sprintf("    %-11s %s %s  %s", st, fit(displayName(key), min(width, 12)), m.ID, strings.Join(notes, "  "))}
+	if to := r.to(); to != "" {
+		notes = slices.Insert(notes, 0, to)
+	}
+	e.label = fmt.Sprintf("    %-11s %s  %s  %s", st, fit(displayName(key), width), m.ID, strings.Join(notes, "  "))
 	s.rows = append(s.rows, e)
 	row := &s.rows[len(s.rows)-1]
 	if !open {

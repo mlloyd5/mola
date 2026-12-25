@@ -77,16 +77,14 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 			return err
 		}
 		for _, r := range runs {
-			end, detail := s.at, "mola show "+r.ID+"  ·  mola calls "+r.ID
-			if r.FinishedAt != nil {
-				end = *r.FinishedAt
-			}
+			detail := "mola show " + r.ID + "  ·  mola calls " + r.ID
 			if r.Error != "" {
 				detail = db.Secrets.Redact(r.Error)
 			}
 			row := s.add(r.ID, fmt.Sprintf("%-16s %-9s %-9s %s", r.Flow, r.Status, plural(r.Steps, "step"), r.ID), detail)
 			row.run, row.word, row.more = r.ID, r.Status, runEvidence(e, r.ID)
-			row.tail = spent(clock(end.Sub(r.StartedAt)), r.CostUSD, r.FinishedAt != nil)
+			row.narrow = fmt.Sprintf("%-9s %s  %s  %s", r.Status, r.ID, r.Flow, plural(r.Steps, "step"))
+			row.tail = spent(clock(took(&r, s.at)), r.CostUSD, r.CostKnown)
 			if r.FinishedAt == nil {
 				row.fresh = s.at.Format(time.TimeOnly)
 			}

@@ -143,11 +143,7 @@ func evidence(ctx context.Context, st *store.Store, id string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	end := time.Now()
-	if r.FinishedAt != nil {
-		end = *r.FinishedAt
-	}
-	out := []string{"Run " + r.ID, fmt.Sprintf("%s · %s · %s · $%.4f · %s", r.Flow, r.Status, plural(r.Steps, "step"), r.CostUSD, clock(end.Sub(r.StartedAt)))}
+	out := []string{"Run " + r.ID, fmt.Sprintf("%s · %s · %s · %s · %s", r.Flow, r.Status, plural(r.Steps, "step"), dollars(r.CostUSD, r.CostKnown), clock(took(r, time.Now())))}
 	if r.Error != "" {
 		out = append(out, "error: "+st.Secrets.Redact(strings.Join(strings.Fields(r.Error), " ")))
 	}

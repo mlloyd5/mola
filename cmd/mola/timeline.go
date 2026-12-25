@@ -60,9 +60,9 @@ func (s *snapshot) observed(e *engine.Engine, o store.Observation) {
 	if end.IsZero() {
 		end = s.at
 	}
-	var more []string
-	if o.Turns > 0 {
-		more = append(more, plural(o.Turns, "turn"))
+	var more []string // what the operator acts on first, since a narrow list cuts the rest
+	if o.Winner {
+		more = append(more, "★ winner")
 	}
 	if o.Denied > 0 {
 		more = append(more, plural(o.Denied, "tool call")+" refused")
@@ -70,15 +70,17 @@ func (s *snapshot) observed(e *engine.Engine, o store.Observation) {
 	if o.Score != nil {
 		more = append(more, fmt.Sprintf("score %g", *o.Score))
 	}
-	if o.Winner {
-		more = append(more, "★ winner")
+	if o.Turns > 0 {
+		more = append(more, plural(o.Turns, "turn"))
 	}
 	detail := s.run + "  " + o.Model
 	if o.Detail != "" {
 		detail = e.Store.Secrets.Redact(o.Detail)
 	}
 	// How it went comes before its name, which can be cut.
-	row := s.add(fmt.Sprintf("%d:%d", o.Seq, o.Branch), fmt.Sprintf("%s  %-12s %-24s %s", o.Started.Local().Format(time.TimeOnly), o.Status, label, strings.Join(more, "  ")), detail)
+	row := s.add(fmt.Sprintf("%d:%d", o.Seq, o.Branch), fmt.Sprintf("%s  %-12s %-24s %s", o.Started.Local().Format(time.TimeOnly), o.Status, label, strings.Join(more, "  ")),
+		strings.Join(append(slices.Clone(more), detail), " · "))
+	row.narrow = fmt.Sprintf("%-12s %s  %s", o.Status, strings.TrimSpace(label), strings.Join(more, "  "))
 	row.word, row.tail = o.Status, spent(clock(end.Sub(o.Started)), o.Cost, o.Known)
 	row.title, row.more = "step", stepEvidence(e, s.run, o.Seq)
 	row.about = []string{fmt.Sprintf("#%d %s", o.Seq, o.Step)}
@@ -103,6 +105,7 @@ func (s *snapshot) hook(h store.HookResult) {
 	label := "    " + branchName(h.Branch) + "hook " + h.On + " " + h.Name
 	why := strings.Join(strings.Fields(h.Reason), " ")
 	row := s.add(fmt.Sprintf("%d:%d:%s:%s", h.Seq, h.Branch, h.On, h.Name), fmt.Sprintf("%s  %-12s %-24s %s", started.Local().Format(time.TimeOnly), h.Status, label, why), why)
+	row.narrow = fmt.Sprintf("%-12s %s  %s", h.Status, strings.TrimSpace(label), why)
 	row.level, row.word, row.title = 1, h.Status, "hook"
 	row.tail = fmt.Sprintf("%8s", clock(h.Duration(s.at))) // hooks cost nothing
 	row.about = []string{"hook " + hookLine(h), "", "step " + h.Step}
