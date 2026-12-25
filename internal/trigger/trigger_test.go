@@ -88,3 +88,14 @@ func TestCronThatNeverComes(t *testing.T) {
 		t.Fatal(evs, err)
 	}
 }
+
+// jq prints null when there is nothing to report.
+func TestScriptTriggerNull(t *testing.T) {
+	for out, want := range map[string]int{"null": 0, "[null]": 0, `null {"id":"a"} null`: 1, `[null,{"id":"a"}]`: 1, "{}": 1} {
+		s := &Script{Command: "echo '" + out + "'", Dir: t.TempDir()}
+		evs, cur, err := s.Poll(context.Background(), "7")
+		if err != nil || len(evs) != want || cur != "7" {
+			t.Errorf("%s: %+v, cursor %q, %v", out, evs, cur, err)
+		}
+	}
+}

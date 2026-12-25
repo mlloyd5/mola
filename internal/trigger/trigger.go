@@ -156,6 +156,9 @@ func (s *Script) Poll(ctx context.Context, cursor string) ([]event.Event, string
 	next := cursor
 	var evs []event.Event
 	for _, it := range items {
+		if it == nil { // null, which jq prints when it finds nothing
+			continue
+		}
 		if c, ok := it["_cursor"]; ok && len(it) == 1 {
 			next = fmt.Sprint(c)
 			continue

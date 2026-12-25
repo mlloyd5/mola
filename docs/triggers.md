@@ -72,6 +72,7 @@ Use this for everything that has no trigger of its own: a chat channel, another 
 
 - **`id` decides what is new.** Mola runs an ID once for each flow. Without `id`, Mola uses a hash of the whole object, so the same object runs once.
 - To run again when something changes, put the change into the ID, such as `<file>@<checksum>` or `<number>@<updated-at>`.
+- `null` is no event. `jq` prints it when it finds nothing.
 - If the command exits with an error, or runs longer than 5 minutes, nothing is queued and the next check tries again.
 - The first check starts runs for everything the command prints. There is no `backfill` for scripts.
 - `command` isn't a template. `{{ }}` in it isn't replaced.
