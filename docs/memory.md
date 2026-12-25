@@ -18,7 +18,7 @@ The usual way through is from coarse to fine: search for a few words, count and 
 
 ## Search
 
-`mola memory search <words>` finds texts that hold every word, or any of them with `-any`, which uses the first 500 different words of a long text. Words are matched by their stem, and a name such as `TestTimeout` is one word, so `timeout` doesn't find it. The results come in five kinds, each with its best 5 hits (`-limit`) and the total:
+`mola memory search <words>` finds texts that hold every word, or any of them with `-any`, which uses the first 500 different words of a long text. Words are matched by their stem, and a name such as `TestTimeout` is one word, so `timeout` doesn't find it. The results come in six kinds, each with its best 5 hits (`-limit`) and the total:
 
 | Kind | What is searched |
 |---|---|
@@ -27,22 +27,23 @@ The usual way through is from coarse to fine: search for a few words, count and 
 | `prompt` | What agents were asked. A prompt used many times is one hit, under the first run that used it |
 | `ticket` | Titles, descriptions and acceptance |
 | `note` | Notes on tickets |
+| `finding` | Problems that [reviewers](reviews.md) reported. The rest of a complete review, its summary, is an `output` |
 
 Each hit shows its run, step, flow, ticket, time and writer, so you can judge how recent and how trustworthy it is. The score is SQLite's bm25, higher is better. Tickets and notes are in a separate index, so don't compare their scores with the others'. Each hit shows up to 32 words around the match, and at most 500 characters.
 
 `-kind`, `-flow`, `-ticket`, `-since YYYY-MM-DD` and `-writer` narrow the search, and `-json` prints it for a program. Only the first 65,536 characters of a text are indexed, and nothing after the line that starts search results. Otherwise a flow that puts them in a prompt would find its own earlier searches. A step's texts can be found once it has ended. If a run is killed partway through a parallel step, the errors of the branches that had finished are only in `query`, under `calls`. The first search after an upgrade adds the runs from before it. One that was killed is added when it has been silent for a day.
 
-**Who wrote it.** `writer` is `operator`, `run` or `mixed`. Outputs and errors are from a run. A prompt is always mixed, since it holds the flow's words, the event's and earlier outputs. A note has the writer of its event. A ticket is the operator's if the operator created it and made every edit; a run that claimed it or added a note didn't change its text. `-writer operator` therefore finds what a person wrote down as a task, not what an agent said about it.
+**Who wrote it.** `writer` is `operator`, `run` or `mixed`. Outputs, errors and findings are from a run. A prompt is always mixed, since it holds the flow's words, the event's and earlier outputs. A note has the writer of its event. A ticket is the operator's if the operator created it and made every edit; a run that claimed it or added a note didn't change its text. `-writer operator` therefore finds what a person wrote down as a task, not what an agent said about it.
 
 ## Query
 
 `mola memory query "<SELECT ...>"` runs one SQLite query. `-` reads it from stdin, and `-json` prints `{"notice", "columns", "rows", "stopped"}`.
 
-It reads seven views, whose names and columns stay the same when Mola's own tables change: `runs`, `steps`, `calls`, `prompts`, `tickets`, `notes` and `events`. `MATCH` works on the two indexes, `run_search` and `ticket_search`. `mola memory describe` lists the columns.
+It reads eight views, whose names and columns stay the same when Mola's own tables change: `runs`, `steps`, `calls`, `findings`, `prompts`, `tickets`, `notes` and `events`. `MATCH` works on the two indexes, `run_search` and `ticket_search`. `mola memory describe` lists the columns.
 
 A query can't change anything or read anything else. The databases are opened read-only. The query must be a single `SELECT` or `WITH`, and SQLite asks Mola about every table and function it uses: other tables, `ATTACH`, `PRAGMA`, writes and `load_extension` are refused. A `;` is allowed only at the end, even inside a string.
 
-It stops at 500 rows, 256 KB or 5 seconds and says which. After 5 seconds it also exits with an error, since the rows found by then can be in any order. One value can have at most 16 MB and a result 100 columns. A sort of many large outputs uses a temporary file in the system's temporary directory, not memory, and leaves nothing there.
+It stops at 500 rows, 256 KB or 5 seconds and says which. After 5 seconds it also exits with an error, since the rows found by then can be in any order. One value can have at most 16 MB and a result 125 columns. A sort of many large outputs uses a temporary file in the system's temporary directory, not memory, and leaves nothing there.
 
 ### Let an agent write its own retrieval
 

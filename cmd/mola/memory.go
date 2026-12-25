@@ -24,14 +24,14 @@ import (
 
 const memoryUsage = `usage: mola memory <command> [args] [flags]
 
-Reads what this project recorded: runs, steps, agent calls, prompts, tickets
-and notes. Nothing here changes it. Start with describe or search, then read
+Reads what this project recorded: runs, steps, agent calls, prompts, review
+findings, tickets and notes. Nothing here changes it. Start with describe or search, then read
 the parts you need with query.
 
   describe                    the tables, their columns and sizes, and examples
   search <words> [flags]      texts holding every word, best first, by kind
       -any                    one of the words is enough (uses the first 500)
-      -kind K                 output, error, prompt, ticket or note (repeatable)
+      -kind K                 output, error, prompt, ticket, note or finding (repeatable)
       -since 2026-12-31       recorded on or after that day
       -ticket ID              about that ticket
       -flow NAME              from runs of that flow
@@ -179,7 +179,7 @@ func (c *memoryCmd) search(ctx context.Context, args []string) error {
 	s := memory.Search{Not: c.run}
 	var kinds multi
 	fs.BoolVar(&s.Any, "any", false, "one of the words is enough")
-	fs.Var(&kinds, "kind", "output, error, prompt, ticket or note (repeatable)")
+	fs.Var(&kinds, "kind", "output, error, prompt, ticket, note or finding (repeatable)")
 	since := fs.String("since", "", "recorded on or after this day (YYYY-MM-DD, local time)")
 	fs.StringVar(&s.Ticket, "ticket", "", "about this ticket")
 	fs.StringVar(&s.Flow, "flow", "", "from runs of this flow")
