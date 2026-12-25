@@ -295,7 +295,7 @@ routes:                              # tried in order; the first match wins
     flow: plan
 ```
 
-`tickets.prefix` (default `t`) starts new ticket IDs. `type` and `priority` match any listed value. `labels` must all be present, and may not include the approval label, so approving or holding a ticket never changes its flow. Every condition in a rule has to hold. Each destination is a flow with a ticket trigger and a limit on runs per ticket:
+`tickets.prefix` (default `t`) starts new ticket IDs. `type` and `priority` match any listed value. `labels` must all be present, and may not include the approval label, so approving or holding a ticket never changes its flow. No rule can match the type `epic`: an epic groups tickets and never runs. Every condition in a rule has to hold. Each destination is a flow with a ticket trigger and a limit on runs per ticket:
 
 ```yaml
 trigger: {type: ticket, every: 1m}
@@ -316,6 +316,7 @@ mola route -all            # the same view across all listed projects
 | `→ fix` | `poll fix` or `serve` will run it |
 | `unapproved (fix)` | would go to `fix` once approved for it |
 | `waiting (fix)` | blocked, deferred or assigned |
+| `waiting` | an epic, which never runs |
 | `unrouted` | no rule matches |
 | `triaging` | open, but a rule needs the [council](#routing-by-council)'s verdict first |
 | `queued (fix)`, `done (fix)`, … | this version of the ticket is already in that flow's inbox |
@@ -324,12 +325,26 @@ Claimed tickets are no longer open, so they leave this list. Each project keeps 
 
 Things to know:
 
-- **Claim the ticket in the first step** with `"$MOLA_BIN" ticket claim`. It assigns the ticket to `mola:$MOLA_RUN_ID` if it is still at the revision the run was started for, and exits 13 otherwise. Mola itself only edits tickets when you decide something on the dashboard. The assignee lets the Work screen connect the ticket to its run. An unclaimed ticket stays eligible, and every edit to it, labels included, counts as new work until the run limit is reached.
+- **Claim the ticket in the first step** with `"$MOLA_BIN" ticket claim`. It assigns the ticket to `mola:$MOLA_RUN_ID` if it is still at the revision the run was started for, and exits 13 otherwise. Mola itself only edits tickets when you decide something, on the dashboard or with a command. The assignee lets the Work screen connect the ticket to its run. An unclaimed ticket stays eligible, and every edit to it, labels included, counts as new work until the run limit is reached.
 - Mola checks a queued ticket again just before running it. If it was edited, reassigned, re-routed or lost its approval, the queued copy is dropped. A ticket that is still eligible is queued again. Changes after a run starts don't stop it.
 - A run can claim one ticket, and only an approved one. If its event names a ticket (`.issue`, as the ticket trigger's does), it can claim only that ticket; a run started by hand, or by a script or schedule whose event has no `issue`, can claim any approved, ready ticket with `claim <id> -rev N`. A claim is refused if the ticket's approval was for another flow than the one it goes to now, or if it is waiting for the council.
 - With `MOLA_RUN_ID` set, `mola ticket` lets a run note and release only the ticket it claimed, file new tickets (never approved; they wait like any other) and link from its own tickets. It refuses approving, editing and closing. This prevents accidents; it is not access control, since an agent can unset the variable or open the file.
-- Ticket text reaches the flow as `.Event.title`, `.description`, `.acceptance`, `.type`, `.priority`, `.labels`, `.council`, `.issue` and `.revision`. Treat it as untrusted data in prompts and never put it in shell source.
+- Ticket text reaches the flow as `.Event.title`, `.description`, `.acceptance`, `.type`, `.priority`, `.labels`, `.council`, `.issue` and `.revision`, and [a few more](docs/plans.md#in-a-flow) for plans. Treat it as untrusted data in prompts and never put it in shell source.
 - `serve` reads the rules at startup. Restart it after changing them.
+
+#### Working through a plan
+
+Write a feature's tasks in one file, turn them into tickets, and start the ones that can run:
+
+```bash
+mola plan new csv-export      # plans/csv-export.md, from a template
+mola plan check csv-export
+mola plan apply csv-export    # shows the tickets, asks, makes them
+mola plan start csv-export    # shows what would run, asks, starts it in the background
+mola plan status csv-export
+```
+
+`mola ticket start <id>` starts one ticket the same way, and `mola advance <id>` sends one whose work you accept to its next stage, such as review. The file's format, stages and an example with no model calls are in [docs/plans.md](docs/plans.md).
 
 #### Routing by council
 

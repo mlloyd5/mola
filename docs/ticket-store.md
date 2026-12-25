@@ -351,6 +351,15 @@ Other invariants:
   the operator.
 - Events are never updated or deleted.
 
+Several changes of the operator's can share one transaction
+(`ticketdb.Batch`, for `mola plan apply`). Each still moves its ticket's
+revision and records its own event, as it would alone, with `plan: <name>`
+in the event's data. `mola advance` is one `release` event: it takes the
+ticket from the run, moves its `stage:` label and removes the approval, and
+records `stage_from`, `stage_to` and `approval_removed`. With `-approve`, a
+`label` event with the new flow follows in the same transaction. No event
+kind or table was added for either.
+
 ### What a run may write
 
 A process started by a run has `MOLA_RUN_ID`: the engine sets it for every
@@ -428,6 +437,15 @@ the flow. The inbox runs each `(flow, event ID)` once (`store.Enqueue`). With
 `Current` copies the revision into the event (`.revision`, a decimal
 string), and the flow's claim passes it back as `-rev`.
 
+- **An epic never starts one**, approved or not. `ticket.Decide` says
+  `waiting` before it looks at any rule, so the council doesn't judge epics
+  either, and `mola.yaml` doesn't load with a rule that matches `type: epic`
+  (the error says to remove it; no such rule could work any more). Route an
+  epic's children by their own type.
+- **`mola poll FLOW -ticket ID` runs only that ticket** and leaves the rest of
+  the flow's queue and of its approved tickets alone. A flow still runs one
+  delivery at a time, so behind another run the ticket stays queued.
+
 ## Go interface
 
 `internal/ticket` keeps `Ticket`, `Decision`, `Decide`, and the operator
@@ -503,6 +521,7 @@ tickets:
   source: native        # optional; the default and only value
   prefix: mo            # ID prefix for new tickets
   approve_label: approved
+  stages: [build, review] # optional; what mola advance moves a ticket through
 ```
 
 `source` may be left out. Any value but `native` is refused when
@@ -560,6 +579,7 @@ and changes nothing another writer read, so it takes no guard.
 | `link <id> -blocked-by\|-blocks\|-related\|-from\|-parent <other>` | operator; a run from its own tickets, never `-parent` | One kind per call. `-parent` makes `<id>` part of `<other>`. |
 | `unlink` (same flags), `edit <id> [-title -d -acceptance -type -p]`, `label <id> <label> [-remove]`, `defer <id> [-until time]`, `reopen <id>` | operator | `edit` changes only the flags given. |
 | `release <id>` | operator; claim owner | |
+| `start <id> [-dry-run] [-yes]` | operator | Shows the flow the ticket goes to, asks if it needs approval, and runs only that ticket in the background. See [plans.md](plans.md#starting). |
 | `close <id> [-force] [-note text]` | operator | |
 | `close -filed-by <run-id> [-note text] [-yes]` | operator | Lists every open or deferred ticket that run created and that no one has claimed, asks unless `-yes`, then closes exactly the tickets listed (`ticketdb.CloseFiled`): each close is guarded by the revision shown and an empty assignee. Tickets claimed or edited since the list, or with open children, are skipped and listed with the reason; skips don't fail the command. Tickets the run filed after the list stay open, and the command says how many. The question goes to stderr; without a terminal on stdin (`/dev/null` counts as none) it refuses and says to pass `-yes`. A run is refused before anything is listed. The run ID may be given as `mola:<run-id>`, as `show` prints it; an empty one is refused, since it would mean the operator. |
 | `export [-o file]` | operator | Every ticket with its labels, links and events, one JSON line each, sorted by ID. Without a `tickets.db` it writes nothing, and `-o` leaves its file as it was. `-o` replaces the file only once the export is complete, and refuses the store or any path in `state_dir`. |
