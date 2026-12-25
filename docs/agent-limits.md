@@ -111,6 +111,8 @@ A repository can carry settings, hooks and MCP servers that a CLI loads without 
 
 The CLI then doesn't read the project's `CLAUDE.md` either, so Mola puts it at the start of the prompt, under the heading "Project guidance". Mola takes `CLAUDE.md`, or else `AGENTS.md`, from the top of the workdir's repository as of its last commit, up to 32 KB. An uncommitted edit by an earlier agent has no effect. Files that it imports with `@` aren't added, except that a `CLAUDE.md` with only `@AGENTS.md` in it gives you `AGENTS.md`. The prompt that Mola [saves](calls.md#saved-prompts) includes the guidance.
 
+Antigravity is an exception, because `agy` has no flag for any of this. Mola refuses to start it if the repository could run hooks, but your own settings load, and `agy` also follows `AGENTS.md` and `GEMINI.md` as they are on disk, including an uncommitted edit by an earlier agent. See [Antigravity](vendors.md#antigravity).
+
 ## Credentials
 
 An agent with `access` doesn't inherit other vendors' API keys from Mola. For `claude-code` these are the OpenAI, Google, OpenRouter, xAI, Groq, Mistral and DeepSeek keys; for `codex`, the Anthropic keys instead of the OpenAI ones, and for `antigravity` instead of the Google ones. To let one through, name it in `env_pass`. A key set in the agent's own `env` is kept, and so are all other variables, such as `GITHUB_TOKEN` and `AWS_*`.

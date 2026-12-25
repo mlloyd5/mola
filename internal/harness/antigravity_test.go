@@ -384,7 +384,7 @@ func TestAgyLimits(t *testing.T) {
 			t.Errorf("%q: %v", model, err)
 		}
 	}
-	if got := strings.Join((Antigravity{}).Gaps(read, nil), "\n"); !strings.Contains(got, "process list") || strings.Contains(got, "can approve writes") {
+	if got := strings.Join((Antigravity{}).Gaps(read, nil), "\n"); !strings.Contains(got, "process list") || !strings.Contains(got, "AGENTS.md and GEMINI.md") || strings.Contains(got, "can approve writes") {
 		t.Error(got)
 	}
 	if got := strings.Join((Antigravity{}).Gaps(Policy{Access: AccessRead}, nil), "\n"); !strings.Contains(got, ".gemini/config.json names) without asking, and such a hook can approve writes") {

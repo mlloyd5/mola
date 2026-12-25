@@ -364,7 +364,8 @@ func (Antigravity) Conflict(p Policy, args []string, _ map[string]string) error 
 
 func (Antigravity) Gaps(p Policy, _ []string) []string {
 	out := []string{"other users of this machine can see the prompt in the process list, because agy only takes it as an argument",
-		"your own agy settings load, with their hooks and MCP servers, which run outside its sandbox"}
+		"your own agy settings load, with their hooks and MCP servers, which run outside its sandbox",
+		"agy takes instructions from AGENTS.md and GEMINI.md as they are on disk, so also from an uncommitted edit by an earlier agent"}
 	if !p.Isolate {
 		out = append(out, "agy runs the repository's own hooks and MCP servers (from .agents and similar folders, or one that .gemini/config.json names) without asking, and such a hook can approve writes")
 	}
