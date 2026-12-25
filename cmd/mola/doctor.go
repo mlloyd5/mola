@@ -193,7 +193,7 @@ type checkup struct {
 // checks can't be made.
 func (d *doctor) check(ctx context.Context, s subject) (*checkup, error) {
 	fmt.Fprintln(d.out, displayName(s.name))
-	defer d.commands(s)
+	defer d.commands(ctx, s)
 	if def, custom := d.p.Harnesses[s.name]; custom {
 		d.custom(s, def.Command[0])
 		d.line("version", "not checked, since this is your own command")
@@ -276,20 +276,27 @@ func (d *doctor) custom(s subject, command string) {
 }
 
 // commands prints what each agent's CLI would get.
-func (d *doctor) commands(s subject) {
+func (d *doctor) commands(ctx context.Context, s subject) {
 	for _, name := range s.agents {
 		a := d.p.Agents[name]
 		h, err := d.p.Harness(a.Harness)
 		if err != nil {
 			continue
 		}
+		dir, dirs, write := d.p.CallDirs(a)
+		_, err = os.Stat(dir)
+		there := err == nil // a step may create it
+		if dir == "" {      // known only when it runs; most are in the project
+			dir = d.p.Dir
+		}
+		req := harness.Request{Model: a.Model, Args: a.Args, Workdir: dir, Dirs: dirs, WriteDirs: write, Policy: a.ForHarness()}
 		if c, ok := h.(harness.Commander); ok {
-			dir, dirs, write := d.p.CallDirs(a)
-			if dir == "" { // known only when it runs; most are in the project
-				dir = d.p.Dir
+			d.line("runs", quoteArgs(c.Argv(req))+"  ("+name+")")
+		}
+		if c, ok := h.(harness.DirChecker); ok && there {
+			if err := c.CheckDirs(ctx, req); err != nil {
+				d.problem("workdir", fmt.Sprintf("%s would not start: %v", name, err))
 			}
-			argv := c.Argv(harness.Request{Model: a.Model, Args: a.Args, Workdir: dir, Dirs: dirs, WriteDirs: write, Policy: a.ForHarness()})
-			d.line("runs", quoteArgs(argv)+"  ("+name+")")
 		}
 	}
 }

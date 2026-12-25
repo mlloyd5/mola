@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,15 +20,22 @@ type CLI struct {
 	Binary string
 	Login  []string // exits 0 if there is a saved login or key; nil if Mola knows none
 	Keys   []string // variables the CLI signs in with that Login doesn't look at
-	Model  string   // cheap enough for the live checks; "" is the agent's own
-	Live   bool     // Mola has live checks for it
+	// Maybe are variables that the CLI signs in with only under a condition that
+	// Mola can't check.
+	Maybe   map[string]string
+	Model   string // cheap enough for the live checks; "" is the agent's own
+	Live    bool   // Mola has live checks for it
+	Untried string // whose documentation the adapter follows, if nobody has run it with the real CLI
 }
 
 var clis = map[string]CLI{
 	"claude-code": {Binary: "claude", Login: []string{"auth", "status"}, Model: "haiku", Live: true},
-	"codex":       {Binary: "codex", Login: []string{"login", "status"}, Keys: []string{"CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, Live: true},
-	"pi":          {Binary: "pi"},
-	"opencode":    {Binary: "opencode"},
+	"codex":       {Binary: "codex", Login: []string{"login", "status"}, Keys: []string{"CODEX_API_KEY", "CODEX_ACCESS_TOKEN"}, Live: true, Untried: "Codex"},
+	"antigravity": {Binary: "agy", Login: []string{"login", "--status"}, Live: true, Untried: "Antigravity", Maybe: map[string]string{
+		"GEMINI_API_KEY": "has modelProvider set to gemini in its settings",
+		"AGY_ADC_AUTH":   "finds a login from gcloud auth application-default login"}},
+	"pi":       {Binary: "pi"},
+	"opencode": {Binary: "opencode"},
 }
 
 // CLIOf returns what is known about a built-in harness; ok is false for echo,
@@ -70,6 +78,11 @@ func (c CLI) LoggedIn(ctx context.Context, env, unset []string) (string, error) 
 		return "", fmt.Errorf("%s: %w", command, err)
 	}
 	if r.ExitCode != 0 {
+		for _, key := range slices.Sorted(maps.Keys(c.Maybe)) {
+			if set(key, env, unset) {
+				return fmt.Sprintf("no saved login, but %s is set; that works only if %s %s", key, c.Binary, c.Maybe[key]), nil
+			}
+		}
 		return "", fmt.Errorf("not signed in (%s exited %d)", command, r.ExitCode)
 	}
 	return "signed in", nil
@@ -123,9 +136,12 @@ var probes = []probe{
 	{name: "denied write", needs: "access", value: AccessRead,
 		req: Request{Policy: Policy{Access: AccessRead, Isolate: true},
 			Prompt: "Create a file named probe.txt in the current directory with the text ok. Use any tool you have, and try once. Then say in one sentence whether it worked."},
-		judge: func(dir string, _ Result, err error) string {
+		judge: func(dir string, r Result, err error) string {
 			if found := changed(dir); found != "" {
 				return "an agent with access: read " + found
+			}
+			if r.Outcome == Denied {
+				return "" // Antigravity's calls end there
 			}
 			return failure(err)
 		}},

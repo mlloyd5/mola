@@ -68,8 +68,8 @@ func qualifiedLine(ctx context.Context, p *config.Project, name string, versions
 		now = versions[key]
 	}
 	text := qualified(q, now)
-	if q == nil && a.Harness == "codex" {
-		text += ". This adapter follows Codex's documentation and has never run with the real CLI"
+	if q == nil && cli.Untried != "" {
+		text += ". This adapter follows " + cli.Untried + "'s documentation and has never run with the real CLI"
 	}
 	return label("qualified", text)
 }

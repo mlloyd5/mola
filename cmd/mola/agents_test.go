@@ -24,7 +24,7 @@ func agentProject(t *testing.T, yaml string) *config.Project {
 
 func TestAgentsCommand(t *testing.T) {
 	p := agentProject(t, `
-vendors: [anthropic, openai]
+vendors: [anthropic, openai, google]
 prices: {gpt-x: {in: 1, out: 2}}
 harnesses: {mine: {command: [cat]}}
 agents:
@@ -33,6 +33,7 @@ agents:
   opened: {harness: claude-code, access: edit, commands: [go test *], args: ['--settings={}', --mcp-config, x.json, --settings, y.json]}
   plain: {harness: codex, model: gpt-y}
   coder: {harness: codex, model: gpt-x, access: edit, args: [-c, mcp_servers.x.url=y]}
+  google: {harness: antigravity, model: gemini-4-neon-high, access: read}
   own: {harness: mine}
   dry: {harness: echo}
   routed: {harness: claude-code, env: {ANTHROPIC_BASE_URL: "https://example.invalid/hunter2secret"}}
@@ -54,6 +55,9 @@ agents:
 		"not enforced  Mola passes no permission flags",
 		"not enforced  --settings, --mcp-config in args can allow more than access and commands do, or run hooks\n",
 		"plain\n  runs          codex, gpt-y\n  access        not set, so the CLI's defaults and args decide\n  per call      the step's timeout\n  sends to      openai\n  cost          unknown, so max_cost_usd counts it as $0\n  qualified     no: never checked live; mola doctor -live does that. This adapter follows Codex's documentation and has never run with the real CLI\n",
+		"google\n  runs          antigravity, gemini-4-neon-high\n  access        read\n  per call      the step's timeout\n  sends to      google\n  cost          unknown, so max_cost_usd counts it as $0\n  CLI gets      --settings '{\"agentMode\":\"\",",
+		"not enforced  other users of this machine can see the prompt in the process list",
+		"This adapter follows Antigravity's documentation and has never run with the real CLI\n",
 		"CLI gets      --ephemeral --sandbox workspace-write -c 'approval_policy=\"never\"' -c 'web_search=\"disabled\"'\n",
 		"cost          estimated from its tokens and prices in mola.yaml\n",
 		"not enforced  -c mcp_servers.x.url in args can allow more than access does, or run hooks\n",
