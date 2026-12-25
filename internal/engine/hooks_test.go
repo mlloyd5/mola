@@ -170,6 +170,54 @@ steps:
 	}
 }
 
+// The retry is the same task, so the refused answer must not take the place of
+// the step before it.
+func TestRetryKeepsTheStepBefore(t *testing.T) {
+	e, fl := scripted(t, `cat >"$MOLA_RUN_DIR/prompt$MOLA_ITERATION"; echo "$MOLA_LAST_STEP $(cat "$MOLA_LAST_OUTPUT_FILE") $(pwd)" >>"$MOLA_RUN_DIR/log"; echo reply`, "", `
+steps:
+  plan: {shell: echo sub, next: x}
+  x:
+    agent: a
+    prompt: 'Implement: {{ .Last.Output }}'
+    workdir: '{{ .Last.Output }}'
+    after: [{name: h, run: 'test "$MOLA_LAST_STEP $MOLA_HOOK_ATTEMPT" = "plan 3"', retries: 2}]
+    next: y
+  y: {shell: 'echo "{{ .Last.ID }} {{ .Last.Output }}"'}
+`)
+	must(t, os.Mkdir(filepath.Join(e.Project.Dir, "sub"), 0o755))
+	r, steps := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
+	dir := filepath.Join(e.Project.Settings.StateDir, "runs", r.ID)
+	for _, seq := range []string{"2", "3", "4"} {
+		if p := read(t, dir, "prompt"+seq); !strings.HasPrefix(p, "Implement: sub\n") {
+			t.Errorf("%s: %s", seq, p)
+		}
+	}
+	for _, l := range strings.Split(strings.TrimSpace(read(t, dir, "log")), "\n") {
+		if !strings.HasPrefix(l, "plan sub ") || !strings.HasSuffix(l, "/sub") {
+			t.Error(l)
+		}
+	}
+	// The accepted answer is what the next step gets.
+	if got := steps[len(steps)-1].Output; got != "x reply\n\n" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestRetryInALoopKeepsTheAcceptedAnswer(t *testing.T) {
+	e, fl := scripted(t, `cat >"$MOLA_RUN_DIR/prompt$MOLA_ITERATION"; echo "reply $MOLA_ITERATION"`, "", `
+limits: {max_steps: 4}
+steps:
+  x: {agent: a, prompt: 'After {{ with .Last }}{{ .Output }}{{ end }}', after: [{name: h, run: 'grep -q "[14]" "$MOLA_OUTPUT_FILE"', retries: 2}], next: x}
+`)
+	r, _ := runFlow(t, e, fl, nil)
+	for _, seq := range []string{"2", "3", "4"} {
+		if p := read(t, e.Project.Settings.StateDir, "runs", r.ID, "prompt"+seq); !strings.HasPrefix(p, "After reply 1\n") {
+			t.Errorf("%s: %s", seq, p)
+		}
+	}
+}
+
 func TestRefusedReplyNeedNotBeJSON(t *testing.T) {
 	e, fl := scripted(t, `cat >/dev/null; test $MOLA_ITERATION = 1 && echo prose || echo '{"a":1}'`, "",
 		"steps:\n  x: {agent: a, prompt: hi, output: json, after: [{name: h, run: 'grep -q { \"$MOLA_OUTPUT_FILE\"', retries: 1}]}\n")

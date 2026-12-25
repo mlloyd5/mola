@@ -304,6 +304,12 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 			rec.Status, rec.Error = "refused", res.refused
 		}
 		rs.ctx.Cost += res.cost
+		// The retry has the same task, so it sees the same step before it. In a
+		// step that loops to itself, that is its own last accepted visit.
+		if res.refused != "" && rs.ctx.Last == state {
+			accepted := *state
+			rs.ctx.Last = &accepted
+		}
 		state.Output, state.Exit, state.Cost = res.output, res.exit, state.Cost+res.cost
 		state.JSON = nil
 		if st.Output == "json" && err == nil && res.refused == "" {
@@ -317,7 +323,9 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		if res.score != nil {
 			state.Score = *res.score
 		}
-		rs.ctx.Last = state
+		if res.refused == "" {
+			rs.ctx.Last = state
+		}
 		state.OutputFile = filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.out", rs.ctx.Iteration, st.ID))
 		if writeErr := writeArtifact(state.OutputFile, e.Store.Secrets.RedactJSON(res.output)); writeErr != nil {
 			err = errors.Join(err, fmt.Errorf("step output: %w", writeErr))
