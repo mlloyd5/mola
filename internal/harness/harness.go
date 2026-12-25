@@ -29,7 +29,12 @@ type Request struct {
 	// --add-dir directory writable, so it only receives these.
 	WriteDirs []string
 	Env       []string
+	Unset     []string // inherited variables the CLI must not see
 	Timeout   time.Duration
+	Policy    Policy
+	// Schema asks for an answer that matches this JSON schema. The answer is in
+	// Result.Structured. So far only Claude Code takes one.
+	Schema json.RawMessage
 	// Redact, if set, cleans CLI output quoted in errors. It runs before the
 	// text is shortened, so a cut can't leave part of a secret behind.
 	Redact func(string) string

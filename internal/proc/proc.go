@@ -18,6 +18,7 @@ type Cmd struct {
 	Args    []string
 	Dir     string
 	Env     []string // overrides inherited environment before telemetry opt-outs
+	Unset   []string // variables not to inherit; Env can still set them
 	Stdin   io.Reader
 	Timeout time.Duration
 	Stdout  io.Writer // optional streaming destination instead of buffering Result.Stdout
@@ -50,7 +51,7 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	}
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...)
 	cmd.Dir = c.Dir
-	cmd.Env = childEnv(c.Env)
+	cmd.Env = childEnv(c.Env, c.Unset)
 	cmd.Stdin = c.Stdin
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stopped time.Time

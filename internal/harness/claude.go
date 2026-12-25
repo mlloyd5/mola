@@ -19,9 +19,17 @@ func (ClaudeCode) Run(ctx context.Context, req Request) (Result, error) {
 	if req.Model != "" {
 		args = append(args, "--model", req.Model)
 	}
+	args = append(args, ClaudeCode{}.Flags(req.Policy)...)
+	if len(req.Schema) > 0 {
+		args = append(args, "--json-schema", string(req.Schema))
+	}
 	args = append(args, addDirs(req.Dirs)...)
 	args = append(args, req.Args...)
-	r, err := proc.Run(ctx, proc.Cmd{Name: "claude", Args: args, Dir: req.Workdir, Env: req.Env,
+	unset := req.Unset
+	if req.Policy.Effort != "" {
+		unset = append(unset[:len(unset):len(unset)], claudeEffortEnv)
+	}
+	r, err := proc.Run(ctx, proc.Cmd{Name: "claude", Args: args, Dir: req.Workdir, Env: req.Env, Unset: unset,
 		Stdin: strings.NewReader(req.Prompt), Timeout: req.Timeout})
 	out, parseErr := readClaude(r.Stdout)
 	res := out.result(req)
