@@ -873,15 +873,22 @@ func literal(repo *checkout, paths []string) []string {
 	return out
 }
 
+// What exclude returns starts with one of these. See splitExcluded.
+const (
+	excludeAll = ":(top,exclude)"
+	excludeDir = ":(top,exclude,literal)"
+)
+
+// exclude is a pathspec that leaves dir out, if it is in repo.
 func exclude(repo *checkout, dir string) []string {
 	rel, err := filepath.Rel(repo.root, dir)
 	switch {
 	case err != nil || !filepath.IsLocal(rel):
 		return nil
 	case rel == ".":
-		return []string{":(top,exclude)"}
+		return []string{excludeAll}
 	}
-	return []string{":(top,exclude,literal)" + filepath.ToSlash(rel)}
+	return []string{excludeDir + filepath.ToSlash(rel)}
 }
 
 // Within reports whether path is dir or inside it, following symlinks.

@@ -625,6 +625,91 @@ func TestPathTypedInAnotherCase(t *testing.T) {
 	}
 }
 
+// Git takes what all pathspecs have in common off each path that it compares, so
+// patterns of every shape have to work next to the directories that are left out.
+func TestPatternsThatShareADirectory(t *testing.T) {
+	for _, state := range []string{".mola", "s", "a-long-name-for-state", "app/.mola", "app/s"} {
+		for _, c := range []struct {
+			workdir  string // in the checkout
+			patterns []string
+		}{
+			{".", []string{"tests/**"}},
+			{".", []string{"tests/*.sh"}},
+			{".", []string{"tests/run.sh"}},
+			{".", []string{"tests/run.sh", "tests/deep/**"}},
+			{".", []string{"tests/"}},
+			{".", []string{"**/run.sh"}},
+			{".", []string{"tests/run.sh", "other/*"}},
+			{"app", []string{"tests/**"}},
+			{"app", []string{"tests/run.sh"}},
+			{"app", []string{"tests/r*", "tests/deep/*"}},
+			{"app", []string{"**/*.sh"}},
+		} {
+			t.Run(state+" "+c.workdir+" "+strings.Join(c.patterns, " "), func(t *testing.T) {
+				t.Parallel()
+				dir := repository(t)
+				work := filepath.Join(dir, c.workdir)
+				for _, name := range []string{"tests/run.sh", "tests/deep/a", "tests/.claude/worktrees/w/run.sh", "main.go"} {
+					write(t, work, name, "old\n")
+				}
+				write(t, dir, state+"/run.sh", "old\n")
+				run(t, dir, "add", "-f", ".")
+				run(t, dir, "commit", "-qm", "x")
+				r := Rules{Project: work, Workdir: work, State: filepath.Join(dir, state), Write: []string{work}, Protect: c.patterns}
+				if got := changes(t, r, func() { write(t, work, "main.go", "new\n") }); got != "" {
+					t.Error(got)
+				}
+				want := "protected " + filepath.Join(c.workdir, "tests/run.sh")
+				if got := changes(t, r, func() {
+					write(t, work, "tests/run.sh", "new\n")
+					write(t, work, "tests/.claude/worktrees/w/run.sh", "new\n")
+					write(t, dir, state+"/run.sh", "new\n")
+				}); got != want {
+					t.Errorf("got %q, want %q", got, want)
+				}
+				// The commit has the change, and the file doesn't.
+				if got := changes(t, r, func() {
+					write(t, work, "tests/run.sh", "newer\n")
+					run(t, dir, "commit", "-qam", "x")
+					write(t, work, "tests/run.sh", "new\n")
+				}); got != want {
+					t.Errorf("committed: got %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// The same for a read-only directory, which is one pathspec, and for a project
+// that is a directory of its checkout. A tracked file that Git was told to take
+// as unchanged and a submodule show only in the listing.
+func TestDirectoriesNextToTheState(t *testing.T) {
+	for _, state := range []string{".mola", "s", "a-long-name-for-state", "packages/.mola"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			dir, source := guarded(t), guarded(t)
+			write(t, dir, "packages/lib/l", "old\n")
+			run(t, dir, "add", ".")
+			run(t, dir, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source, "packages/dep")
+			run(t, dir, "commit", "-qm", "x")
+			packages := filepath.Join(dir, "packages")
+			r := Rules{Project: dir, Workdir: dir, State: filepath.Join(dir, state), Write: []string{dir},
+				Frozen: []Frozen{{Dir: filepath.Join(packages, "lib")}}}
+			if got := changes(t, r, func() {
+				run(t, dir, "update-index", "--assume-unchanged", "packages/lib/l")
+				write(t, dir, "packages/lib/l", "new\n")
+				write(t, dir, "packages/lib/new", "x")
+			}); got != "frozen packages/lib/l, frozen packages/lib/new" {
+				t.Error(got)
+			}
+			r = Rules{Project: packages, Workdir: packages, State: r.State, Write: []string{packages}, Protect: []string{"**/*_test.go"}}
+			if got := changes(t, r, func() { write(t, dir, "packages/dep/main_test.go", "new\n") }); got != "protected packages/dep/main_test.go" {
+				t.Error(got)
+			}
+		})
+	}
+}
+
 func TestPatternsBelowADirectory(t *testing.T) {
 	for _, c := range []struct {
 		pattern, dir string

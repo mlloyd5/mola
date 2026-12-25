@@ -50,6 +50,7 @@ func TestForbiddenChangesFailTheCall(t *testing.T) {
 		{"edit config", "access: edit", "echo x >>main.go; echo '#' >>mola.yaml", "control files: mola.yaml"},
 		{"full, hook", "access: full", "echo x >.git/hooks/post-commit", "control files: .git/hooks/post-commit"},
 		{"protect alone", "protect: ['*_test.go']", "echo '#' >>mola.yaml; echo x >>main_test.go", "protected files: main_test.go"},
+		{"protect one directory", "protect: ['flows/*.yaml']", "echo '#' >>flows/f.yaml", "protected files: flows/f.yaml"},
 		{"no limits", "timeout: 1m", "echo x >>main_test.go; echo '#' >>mola.yaml", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

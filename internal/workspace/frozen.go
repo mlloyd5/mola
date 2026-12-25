@@ -302,8 +302,11 @@ func (e entry) inner() bool {
 // lsFiles lists tracked files, and untracked ones if others says so. Names are
 // relative to the top of the checkout. A file in conflict has no ID. Git itself
 // would list a name that leads out of the checkout, which only a tampered index
-// has.
+// has. Git never sees what specs exclude: if all others share a directory,
+// git ls-files compares only the rest of each path, also with an excluded one, and
+// then lists too little or too much. Other commands don't.
 func lsFiles(ctx context.Context, dir string, others, specs []string) ([]entry, error) {
+	specs, excluded := splitExcluded(specs)
 	args := append([]string{"ls-files", "-z", "-v", "-s", "--full-name", "--cached"}, others...)
 	out, err := git(ctx, dir, append(append(args, "--"), specs...)...)
 	if err != nil {
@@ -329,9 +332,33 @@ func lsFiles(ctx context.Context, dir string, others, specs []string) ([]entry, 
 		if !filepath.IsLocal(e.name) {
 			return nil, fmt.Errorf("the index of %s has the invalid path %q", dir, e.name)
 		}
-		entries = append(entries, e)
+		if !excluded(e.name) {
+			entries = append(entries, e)
+		}
 	}
 	return entries, nil
+}
+
+// splitExcluded takes otherCheckouts and what exclude returns out of specs, and
+// returns a function that says whether they cover a path.
+func splitExcluded(specs []string) (rest []string, excluded func(name string) bool) {
+	var dirs []string
+	all, others := false, false
+	for _, spec := range specs {
+		if dir, ok := strings.CutPrefix(spec, excludeDir); ok {
+			dirs = append(dirs, dir+"/")
+		} else if spec == excludeAll {
+			all = true
+		} else if spec == otherCheckouts {
+			others = true
+		} else {
+			rest = append(rest, spec)
+		}
+	}
+	return rest, func(name string) bool {
+		return all || others && strings.Contains("/"+name, "/.claude/worktrees/") ||
+			slices.ContainsFunc(dirs, func(dir string) bool { return strings.HasPrefix(name+"/", dir) })
+	}
 }
 
 // inner is a repository inside a checkout: a submodule, or one that the outer
