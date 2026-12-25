@@ -217,3 +217,23 @@ func TestControlFiles(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// One line covers the calls that the same others can spoil.
+func TestSharedWorkdirWarningsAreGrouped(t *testing.T) {
+	const cron = "trigger: {type: cron, schedule: '* * * * *'}\n"
+	p, err := project(t, limited+"  other: {harness: claude-code, access: none}\n", map[string]string{
+		"build": cron + "steps:\n  s: {agent: plain, prompt: x}\n",
+		"look":  cron + "steps:\n  a: {agent: reader, prompt: x, next: b}\n  b: {parallel: {prompt: x, branches: [{agent: reader}, {agent: other}]}}\n",
+		"plan":  cron + "steps:\n  a: {agent: reader, prompt: x, next: b}\n  b: {agent: plain, prompt: x}\n",
+	}, checkouts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"look/a (reader) or look/b (reader, other) may run while build/s (plain) or plan/b (plain) changes the same checkout, which would count as a change by reader, other; run plain in worktrees",
+		"plan/a (reader) may run while build/s (plain) changes the same checkout, which would count as a change by reader; run plain in worktrees",
+	}
+	if got := p.SharedWorkdirWarnings(); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}

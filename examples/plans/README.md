@@ -132,7 +132,7 @@ Before you do that:
 
 - Replace the check `answered` with your tests, such as `tests: {run: "make test || exit 1"}`, and name it in the plan.
 - These flows neither commit nor pass a diff on. The reviewer is told to run `mola show`, but an agent with `access: read` has no shell and can only read files. [examples/feature-delivery](../feature-delivery) has a build flow that commits, and a review of that commit.
-- `mola validate` warns about flows that can get in each other's way under `mola serve`, one line for each pair:
+- `mola validate` warns about flows that can get in each other's way under `mola serve`:
 
   ```text
   warning: review/review (reviewer) may run while build/build (builder) changes the same checkout, which would count as a change by reviewer; run builder in worktrees
