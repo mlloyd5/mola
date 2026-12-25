@@ -50,6 +50,7 @@ type BranchResult struct {
 	promptHash string
 	checkout   *workspace.Checkout
 	extra      []repoCheckout
+	unchecked  bool // an after hook broke
 }
 
 const defaultJudgePrompt = `You are judging {{ len .Candidates }} candidate answers to the same task and must pick the best one.
@@ -173,8 +174,16 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
+	if why := rs.changed.Load(); why != nil {
+		return fail(errors.New(*why))
+	}
 	var ok []BranchResult
 	for _, r := range results {
+		// A broken check says nothing about the branch. Choosing among the
+		// others would hide that, and the next run would do the same.
+		if r.unchecked {
+			return fail(fmt.Errorf("branch %d: %s", r.Index, r.Error))
+		}
 		if r.Error == "" {
 			ok = append(ok, r)
 		} else {
@@ -326,7 +335,7 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 		return
 	}
 	if err != nil {
-		r.Error = err.Error()
+		r.Error, r.unchecked = err.Error(), brokenAfter(err)
 		return
 	}
 	if st.Parallel.Checkpoint == "tracked" {

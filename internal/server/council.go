@@ -164,6 +164,10 @@ func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, 
 	if c == nil {
 		return nil, nil, errNoCouncil
 	}
+	// The run would be refused, which must not count as an attempt.
+	if err := s.Engine.CheckConfig(p.Flows[c.Flow]); err != nil {
+		return nil, nil, err
+	}
 	council, err := p.CouncilHash()
 	if err != nil {
 		return nil, nil, err

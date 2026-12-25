@@ -583,3 +583,23 @@ func TestServeJudgesThenRuns(t *testing.T) {
 		t.Fatal(n, p)
 	}
 }
+
+// With hooks, a run is refused if its files were edited since Mola started.
+// That says nothing about the ticket, so it is judged after the restart.
+func TestEditedConfigIsNotACouncilAttempt(t *testing.T) {
+	c := newCouncil(t, map[string]string{"mola.yaml": councilProject + "hooks: [{name: h, on: after, run: 'true'}]\n"})
+	id := c.create("a")
+	path := filepath.Join(c.dir, "flows/triage.yaml")
+	c.check(os.WriteFile(path, []byte("# edited\n"+councilFlow), 0o600))
+	for range 5 { // more than an outage gets
+		if n, err := c.srv.Triage(t.Context(), c.src, store.CouncilDue); n != 0 || err == nil || !strings.Contains(err.Error(), "restart it (flows/triage.yaml)") {
+			t.Fatal(n, err)
+		}
+	}
+	c.want(id, ticket.Triaging, "")
+	p, err := config.Load(c.dir)
+	c.check(err)
+	c.srv.Engine.Project = p
+	c.triage(1)
+	c.want(id, ticket.Unapproved, "fix")
+}
