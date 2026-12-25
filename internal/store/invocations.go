@@ -180,10 +180,13 @@ func (s *Store) Invocations(ctx context.Context, run string) ([]Invocation, erro
 	return out, rows.Err()
 }
 
-func (i Invocation) Duration(at time.Time) time.Duration {
-	start, _ := time.Parse(ts, i.Started)
-	if i.Finished != "" {
-		at, _ = time.Parse(ts, i.Finished)
+func (i Invocation) Duration(at time.Time) time.Duration { return elapsed(i.Started, i.Finished, at) }
+
+// elapsed is how long something took, or has taken by at if it hasn't ended.
+func elapsed(started, finished string, at time.Time) time.Duration {
+	start, _ := time.Parse(ts, started)
+	if finished != "" {
+		at, _ = time.Parse(ts, finished)
 	}
 	return at.Sub(start)
 }

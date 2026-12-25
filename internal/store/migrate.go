@@ -18,6 +18,7 @@ import (
 var migrations = []string{
 	callLogMigration,
 	searchMigration,
+	hookMigration,
 }
 
 // migrate applies the steps db lacks, all or none. Another process may be
