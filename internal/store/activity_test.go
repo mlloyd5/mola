@@ -48,6 +48,10 @@ func TestLiveActivityAcrossConnections(t *testing.T) {
 	if a := read("running"); a.Step != "review" || a.Seq != 2 || a.Visit != 2 || a.Completed != 1 || a.CostUSD != 0.25 {
 		t.Fatalf("activity: %+v", a)
 	}
+	check(viewer.RequestStop(ctx, r.ID))
+	if a := read("stopping"); time.Since(a.Heartbeat) > time.Minute {
+		t.Fatal("no heartbeat", a.Heartbeat)
+	}
 	r.Status, r.FinishedAt = StatusFailed, &now
 	check(worker.FinishRun(ctx, r))
 	rows, err := viewer.Active(ctx)
