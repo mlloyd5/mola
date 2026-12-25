@@ -63,6 +63,15 @@ func (t *Tickets) NextStage(labels []string) (from, to string, err error) {
 	}
 }
 
-// CheckNames lists the named checks of mola.yaml, or false while Mola has no
-// such setting to look them up in.
-func (p *Project) CheckNames() (names []string, listed bool) { return nil, false }
+// ReadsCheck reports whether something in the flow could run the named check,
+// or passes on the one a ticket asks for.
+func (p *Project) ReadsCheck(fl *Flow, name string) bool {
+	for _, plan := range p.HookPlans(fl) {
+		if slices.ContainsFunc(plan.Hooks, func(h HookUse) bool { return h.Check == name || strings.Contains(h.Check, "{{") }) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(fl.Steps, func(st *Step) bool {
+		return strings.Contains(st.Shell+st.Gate+st.Prompt, ".check")
+	})
+}

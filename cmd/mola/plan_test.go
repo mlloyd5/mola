@@ -202,6 +202,7 @@ func TestPlansExample(t *testing.T) {
 
 	contains(t, b.ok("plan", "apply", "drafted", "-yes"), "4 created, 0 changed")
 	contains(t, b.ok("plan", "start", "drafted", "-yes"), "waits for endpoint", "2 runs succeeded")
+	contains(t, b.ok("plan", "status", "drafted"), "answered pass")
 	id := b.ids("drafted")
 	for _, key := range []string{"endpoint", "docs"} {
 		contains(t, b.ok("advance", id[key], "-approve"), "build → review", "approved for review")
@@ -644,6 +645,8 @@ func TestAdvanceAfterAFailedRun(t *testing.T) {
 func TestPreview(t *testing.T) {
 	b := &bench{t, t.TempDir()}
 	b.write("mola.yaml", `vendors: [anthropic, openai]
+hooks:
+  - {name: clean, on: before, run: x, match: {agent: coder}}
 agents:
   coder: {harness: claude-code, model: opus, timeout: 1h, access: edit, limits: {turns: 30, usd: 2}}
   other: {harness: codex}
@@ -652,7 +655,7 @@ agents:
 `)
 	b.write("flows/f.yaml", `limits: {max_cost_usd: 5, max_duration: 2h, objective_fields: [issue], max_objective_runs: 3}
 steps:
-  think: {agent: coder, prompt: x, next: many}
+  think: {agent: coder, prompt: x, next: many, after: [{name: tests, run: y, retries: 2}]}
   many:
     parallel: {count: 3, agent: other, prompt: x, branches: [{agent: echo}]}
     next: pick
@@ -666,11 +669,14 @@ steps:
 	want := []string{
 		"f: 4 steps, a run stops at $5.00 or 2h or 50 step visits, at most 3 runs for the same issue",
 		"  think  agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1h)",
+		"           hooks: before clean, after tests (retries 2)",
 		"  many   1 at once, agent echo: echo, no model call (30m)",
 		"         2 at once, agent other: codex, its default model, access not limited, cost not known (30m)",
 		"  pick   agent pool, one of:",
 		"           agent coder: claude-code, opus, access edit, 30 turns, $2 a call (1m30s)",
 		"           agent other: codex, its default model, access not limited, cost not known (1m30s)",
+		"           hooks for coder: before clean",
+		"           hooks for other: none",
 		"  test   gate: go test ./... (30m)",
 	}
 	if got := preview(p, "f"); !slices.Equal(got, want) {

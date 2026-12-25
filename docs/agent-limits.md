@@ -1,6 +1,6 @@
 # Agent limits
 
-An agent can say in `mola.yaml` what it may do. Mola turns that into flags for the agent's CLI, refuses what the CLI can't express, and compares the workspace after every call.
+An agent can say in `mola.yaml` what it may do. Mola turns that into flags for the agent's CLI, refuses what the CLI can't express, and compares the workspace after every call. To run your own checks around calls, see [Hooks and checks](hooks.md).
 
 ```yaml
 agents:
@@ -63,11 +63,11 @@ A command pattern is compared with the text of the command. It isn't a boundary:
 
 ## What Mola compares
 
-Mola records the workspace before the call and compares it afterwards, also when the call failed or timed out.
+Mola records the workspace after any [`before` hooks](hooks.md) and before the call, and compares it afterwards, also when the call failed or timed out.
 
 - **Everything** that Git doesn't ignore, for `none` and `read`: the commit, branch, branches and tags, index and files of the workdir's checkout and of each attached repo. In a worktree that Mola created, of the project or of an attached repo, other branches and tags are left out, since every worktree of a repository shares them.
 - **Outside the workdir**, for `edit`: the files of attached repos without `write: true`. If the agent works in a worktree that Mola created, also the commit, branch and files of the project's own checkout. An attached repo can be a directory inside the workdir's repository: the agent may then commit, but not change those files.
-- **Control files**, for every level: `mola.yaml`, `flows/`, each `prompt_file`, Git hooks, Git config, `.git/info/exclude` and `.git/info/attributes`, and what agent CLIs load from a repository: `.claude/`, `.codex/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `.mcp.json`. Mola looks for the last group in the project directory and from the workdir up to the top of its checkout. Hooks and Git settings of attached read-only repos count too. If `core.hooksPath` names a directory in the repository, that is where the hooks are. See [Hooks that an install creates](#hooks-that-an-install-creates).
+- **Control files**, for every level: `mola.yaml`, `flows/`, each `prompt_file`, the scripts that [hooks and checks](hooks.md#if-the-files-change) run, Git hooks, Git config, `.git/info/exclude` and `.git/info/attributes`, and what agent CLIs load from a repository: `.claude/`, `.codex/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/` and `.mcp.json`. Mola looks for the last group in the project directory and from the workdir up to the top of its checkout. Hooks and Git settings of attached read-only repos count too. If `core.hooksPath` names a directory in the repository, that is where the hooks are. See [Hooks that an install creates](#hooks-that-an-install-creates).
 - **`protect`** patterns, with or without `access`: every matching file, including new ones. A file that Git ignores, such as `.env`, counts if it was there before the call. A new one doesn't, so an agent can install dependencies that come with their own tests. What Git ignores is decided by the rules from before the call. Patterns are [Git globs](https://git-scm.com/docs/gitglossary#Documentation/gitglossary.txt-glob): `*` stays inside a directory, `**/` matches any depth. They also apply inside each repo the agent may write.
 
 For control files and `protect`, a symlink counts together with what it leads to: a script that a Git hook links to, or a linked skills directory. A link to a directory that contains the link itself isn't followed. If the call makes, removes or redirects a link, only the link counts, unless the file it leads to was already being compared and changed too. So an ignored file outside the worktree, such as the project's own `.env`, isn't covered when an agent edits it through a link it has just made.

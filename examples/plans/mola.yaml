@@ -5,6 +5,11 @@ agents:
   builder: {harness: echo}
   reviewer: {harness: echo}
 
+# A task can name one of these as its check. The build flow runs it after the
+# agent, and exit code 1 sends the work back. Use your tests here.
+checks:
+  answered: {run: 'test -s "$MOLA_OUTPUT_FILE"'}
+
 # mola advance <id> accepts a run's work and moves the ticket's label from
 # stage:build to stage:review.
 tickets: {prefix: demo, approve_label: approved, stages: [build, review]}

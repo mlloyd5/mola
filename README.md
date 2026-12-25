@@ -230,7 +230,7 @@ agents:
     min_pulls: 1                  # try every arm this many times first (in order)
 ```
 
-Members must be concrete agents (no nested pools). Each visit has an `arm_pulls` record. Run-level policies count one pull per arm per run. Ordinary rewards and run status commit together. Runs that are cancelled stay unsettled and never count. The chosen agent is available as `.Steps.<id>.Agent` and as `MOLA_AGENT` in the agent's environment. `mola arms [pool]` shows pulls, mean reward, cost and (for Thompson) the posterior mean of each arm. `examples/starter/flows/bandit-demo.yaml` is an offline demo.
+Members must be concrete agents (no nested pools). Each visit has an `arm_pulls` record. Run-level policies count one pull per arm per run. Ordinary rewards and run status commit together. Runs that are cancelled stay unsettled and never count, and neither do calls that a [hook](docs/hooks.md#results) stopped or couldn't judge. The chosen agent is available as `.Steps.<id>.Agent` and as `MOLA_AGENT` in the agent's environment. `mola arms [pool]` shows pulls, mean reward, cost and (for Thompson) the posterior mean of each arm. `examples/starter/flows/bandit-demo.yaml` is an offline demo.
 
 | Pool reward | Credit |
 |---|---|
@@ -462,11 +462,11 @@ Each step has exactly one kind:
 
 | kind   | keys | routes to |
 |--------|------|-----------|
-| prompt | `agent`, `prompt` or `prompt_file`, `workdir`, `repos` | `next` |
+| prompt | `agent`, `prompt` or `prompt_file`, `workdir`, `repos`, `before`, `after`, `skip_hooks` | `next` |
 | shell  | `shell` (fails the run on non-zero exit) | `next` |
 | gate   | `gate` (exit 0 / 1)  | `then` / `else` |
 | score  | `score` (prints a number or `{"score": n}`), `goal`, `minimize`, `patience` | `then` / `else` / `regress` / `plateau` |
-| parallel | `parallel:` block (see below) | `next` |
+| parallel | `parallel:` block (see below), `before`, `after`, `skip_hooks` | `next` |
 
 Shared keys: `output: json` parses the output (this tolerates prose and code fences around the JSON), `timeout`, and `max_visits`. The targets `done` and `fail` end the run. A step with no `next` ends the run successfully. The first step listed is the start unless `start:` says otherwise.
 
@@ -627,6 +627,30 @@ settings:
 
 The experimental adapter requires `wt switch` with `--base`, `--path`, `--no-cd`, and `wt remove` with `--foreground --no-delete-branch`. Both use `--no-hooks` to skip Worktrunk hooks. Optionally enable `settings.workspace.project_vars: true` to write a short attempt label, score and winner/failure indicator to the candidate branch's `mola` variable after persistence. Inspect with `wt config state vars get mola --branch <branch>` or configure a `wt list` custom column with `template = "{{ vars.mola }}"`. This projection is advisory; SQLite remains authoritative. Mola checks the checkout branch and revision before launching a worker. A missing or incompatible binary fails the branch rather than silently switching backends. Worktrees are not security sandboxes.
 
+## Hooks and checks
+
+A hook is a command of yours that runs before or after an agent call. Set it for every matching call in `mola.yaml`, or on one step:
+
+```yaml
+checks:
+  test: {run: "make test || exit 1", timeout: 10m}     # make exits with 2, see below
+  types: {run: "npx tsc --noEmit || exit 1"}
+hooks:
+  - {name: on-branch, on: before, run: ./scripts/on-branch.sh, match: {access: [edit, full]}}
+```
+
+```yaml
+steps:
+  build:
+    agent: builder
+    prompt_file: prompts/build.md.tmpl
+    after: [{check: test, retries: 2}]
+```
+
+A `before` hook that fails stops the call. An `after` hook accepts the result with exit 0 and refuses it with exit 1. With `retries`, the agent then runs again and is told why. **Any other exit code means that the hook itself is broken**, and the step fails at once. That is what `|| exit 1` is for with tools such as `make` and `tsc`, which exit with 2 when they find something.
+
+Hooks run in the agent's workdir or worktree, but their scripts come from the project directory, so an agent can't edit its own check. `mola validate -v` lists the hooks around every call, and `mola show` prints how they ended. See [Hooks and checks](docs/hooks.md), and try `mola -C examples/starter run hook-demo` offline.
+
 ## Limits
 
 These can be set in `mola.yaml` under `settings.limits` as defaults, or on each flow:
@@ -659,7 +683,7 @@ Commands, prompts and workdirs are Go templates with this data:
 
 Functions: `json`, `prettyjson`, `quote` (sh single-quote), `join`, `default`, `trim`, `base`, `lower`, `upper`, `now "2006-01-02"`, `truncate`, `env`. Step IDs that contain `-` need `index .Steps "my-step"`.
 
-Each completed step has a unique owner-only `.Steps.<id>.OutputFile`. `MOLA_LAST_OUTPUT_FILE` points at the previous step's file. Pass data as quoted file arguments, not shell source. Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_PROJECT` (the project directory, which `mola ticket` and `mola memory` use from any workdir), `MOLA_BIN` (this `mola` binary), `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD`, `MOLA_BEST_SCORE` and `MOLA_REPO_<NAME>` for each extra repo. Agents also receive `MOLA_AGENT`.
+Each completed step has a unique owner-only `.Steps.<id>.OutputFile`. `MOLA_LAST_OUTPUT_FILE` points at the previous step's file. Pass data as quoted file arguments, not shell source. Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_PROJECT` (the project directory, which `mola ticket` and `mola memory` use from any workdir), `MOLA_BIN` (this `mola` binary), `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD`, `MOLA_BEST_SCORE` and `MOLA_REPO_<NAME>` for each extra repo. Agents and [hooks](docs/hooks.md#where-a-hook-runs) also receive `MOLA_AGENT`.
 
 `MOLA_EVENT_FILE` always holds the whole event. `MOLA_EVENT` holds the same JSON only up to 64 KB and is empty for a larger event, which the system would otherwise refuse to start a step with; read the file if events can be large, as a ticket's description can.
 

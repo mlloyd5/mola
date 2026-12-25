@@ -23,7 +23,7 @@ The usual way through is from coarse to fine: search for a few words, count and 
 | Kind | What is searched |
 |---|---|
 | `output` | What each step returned. For a parallel step, each branch's own reply and the judge's |
-| `error` | Why a step, branch or call failed. If one error quotes another, only the longer one is a hit |
+| `error` | Why a step, branch or call failed, or a [hook](hooks.md) refused it. If one error quotes another, only the longer one is a hit |
 | `prompt` | What agents were asked. A prompt used many times is one hit, under the first run that used it |
 | `ticket` | Titles, descriptions and acceptance |
 | `note` | Notes on tickets |

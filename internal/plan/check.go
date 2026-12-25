@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -170,8 +171,15 @@ func (c *checker) tasks() {
 			c.errorf(t.Line, "this is still the template's task; write your own")
 		}
 		ok := c.fields(t)
-		if d := ticket.Decide(c.p, t.route(c.pl.Name), true); ok && len(c.p.Routes) > 0 && d.State == ticket.Unrouted {
+		if !ok || len(c.p.Routes) == 0 {
+			continue
+		}
+		d := ticket.Decide(c.p, t.route(c.pl.Name), true)
+		if d.State == ticket.Unrouted {
 			c.errorf(t.Line, "no route in mola.yaml matches %s (type %s, priority %d%s)", t.Key, t.kind(), t.priority(), labelText(t.Labels))
+		}
+		if fl := c.p.Flows[d.Flow]; fl != nil && t.Check != "" && !c.p.ReadsCheck(fl, t.Check) {
+			c.warn(t.Line, "flow %s doesn't run check %s; give the step that does the work this hook: after: [{name: acceptance, check: \"{{ .Event.check }}\"}]", d.Flow, t.Check)
 		}
 	}
 }
@@ -236,14 +244,14 @@ func (c *checker) fields(t Task) bool {
 		}
 	}
 	ok := len(c.ps) == before
-	switch known, listed := c.p.CheckNames(); {
-	case t.Check == "":
+	switch _, known := c.p.Checks[t.Check]; {
+	case t.Check == "" || known:
 	case !config.PlanWord.MatchString(t.Check):
 		c.errorf(t.Line, "check is the name of a check, in lowercase letters, digits and dashes, not a command")
-	case !listed:
-		c.warn(t.Line, "check %s is only a name: a flow can read it as .Event.check, and nothing else runs it", t.Check)
-	case !slices.Contains(known, t.Check):
-		c.errorf(t.Line, "unknown check %q (mola.yaml has %s)", t.Check, strings.Join(known, ", "))
+	case len(c.p.Checks) == 0:
+		c.errorf(t.Line, "unknown check %q; name its command under checks in mola.yaml", t.Check)
+	default:
+		c.errorf(t.Line, "unknown check %q (mola.yaml has %s)", t.Check, strings.Join(slices.Sorted(maps.Keys(c.p.Checks)), ", "))
 	}
 	return ok
 }

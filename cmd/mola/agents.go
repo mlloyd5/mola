@@ -186,7 +186,7 @@ func agentChecks(a config.Agent) []string {
 		out = append(out, "protected files: "+strings.Join(a.Protect, ", "))
 	}
 	if a.Access != "" {
-		out = append(out, "control files: mola.yaml, flows, prompts, agent CLI settings, Git hooks and config")
+		out = append(out, "control files: mola.yaml, flows, prompts, hook scripts, agent CLI settings, Git hooks and config")
 	}
 	return out
 }

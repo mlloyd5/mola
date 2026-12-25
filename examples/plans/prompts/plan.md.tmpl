@@ -7,7 +7,7 @@ that tasks which can run at once don't touch the same ones. Put what you can't
 decide under Open questions.
 
 type is bug, feature, task or chore; priority is 0 (first) to 4; after is a
-list of task keys. Leave out a setting to get its default. A key is lowercase
+list of task keys; check is one of the names under checks in mola.yaml. Leave out a setting to get its default. A key is lowercase
 letters, digits and dashes.
 
 Print only the file, not in a code block, in exactly this form:
@@ -32,6 +32,7 @@ Stream the rows of the report that is on screen. No new dependency.
 type: feature
 priority: 1
 files: [internal/report/**]
+check: answered
 
 Add `GET /reports/<id>.csv` with a header row. Quote fields as RFC 4180 asks.
 

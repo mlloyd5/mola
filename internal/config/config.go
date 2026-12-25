@@ -39,8 +39,12 @@ type Project struct {
 	Repos     map[string]Repo // absolute paths
 	Vendors   []string        // nil is the default (see vendors.go)
 	Prices    map[string]Price
+	Checks    map[string]Check
+	Hooks     []ProjectHook
 
 	written written
+	loaded  map[string]string // files as Load read them, for Changed
+	scripts []string          // that hooks and checks run, relative to Dir
 }
 
 // Settings are project-wide knobs from mola.yaml.
@@ -160,6 +164,7 @@ type Flow struct {
 	Steps       []*Step        `yaml:"-"`
 	byID        map[string]*Step
 	written     map[string]any // the file's YAML, for CouncilHash
+	digest      string         // of the file
 }
 
 // Step returns the step with the given id, or nil.
@@ -209,6 +214,8 @@ type Step struct {
 	Output    string   `yaml:"output"` // text (default) | json
 	Timeout   Duration `yaml:"timeout"`
 	MaxVisits int      `yaml:"max_visits"`
+
+	StepHooks `yaml:",inline"` // prompt, parallel (see hooks.go)
 }
 
 // Duration is a time.Duration that unmarshals from strings like "30m".
@@ -239,6 +246,8 @@ type projectFile struct {
 	Repos     map[string]Repo       `yaml:"repos"`
 	Vendors   []string              `yaml:"vendors"`
 	Prices    map[string]Price      `yaml:"prices"`
+	Checks    map[string]Check      `yaml:"checks"`
+	Hooks     []ProjectHook         `yaml:"hooks"`
 }
 
 // flowFile mirrors Flow but keeps steps as a node so their order survives.
@@ -290,10 +299,13 @@ func Load(dir string) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Project{Dir: abs, Agents: map[string]Agent{}, Harnesses: map[string]HarnessDef{}, Flows: map[string]*Flow{}}
+	p := &Project{Dir: abs, Agents: map[string]Agent{}, Harnesses: map[string]HarnessDef{}, Flows: map[string]*Flow{}, loaded: map[string]string{}}
 
 	var pf projectFile
-	if b, err := os.ReadFile(filepath.Join(abs, "mola.yaml")); err == nil {
+	file := filepath.Join(abs, "mola.yaml")
+	p.loaded[file] = ""
+	if b, err := os.ReadFile(file); err == nil {
+		p.loaded[file] = digest(b)
 		if err := strictUnmarshal(b, &pf); err != nil {
 			return nil, fmt.Errorf("mola.yaml: %w", err)
 		}
@@ -305,6 +317,7 @@ func Load(dir string) (*Project, error) {
 	}
 	p.Settings, p.Tickets, p.Routes = pf.Settings, pf.Tickets, pf.Routes
 	p.Vendors, p.Prices = pf.Vendors, pf.Prices
+	p.Checks, p.Hooks = pf.Checks, pf.Hooks
 	if err := p.loadRepos(pf.Repos); err != nil {
 		return nil, err
 	}
@@ -373,11 +386,12 @@ func Load(dir string) (*Project, error) {
 			return nil, fmt.Errorf("%s: duplicate flow name %q", rel(abs, f), fl.Name)
 		}
 		fl.Limits = fl.Limits.merge(p.Settings.Limits)
-		p.Flows[fl.Name] = fl
+		p.Flows[fl.Name], p.loaded[f] = fl, fl.digest
 	}
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
+	p.recordScripts()
 	return p, nil
 }
 
@@ -394,7 +408,7 @@ func loadFlow(path string) (*Flow, error) {
 	if err := yaml.Unmarshal(b, &fl.written); err != nil {
 		return nil, err
 	}
-	fl.Path = path
+	fl.Path, fl.digest = path, digest(b)
 	fl.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	fl.byID = map[string]*Step{}
 	if ff.Steps.Kind != yaml.MappingNode {
@@ -482,6 +496,9 @@ func (p *Project) validate() error {
 			}
 			experiments[name] = fl.Name + "/" + st.ID
 		}
+	}
+	if err := p.validateHooks(); err != nil {
+		return err
 	}
 	return p.validateRoutes()
 }

@@ -18,6 +18,7 @@ Stream the rows of the report that is on screen. No new dependency.
 type: feature
 priority: 1
 files: [internal/report/**]
+check: answered
 
 Add `GET /reports/<id>.csv` with a header row. Quote fields as RFC 4180 asks.
 

@@ -1,0 +1,359 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func script(name, text string) func(*testing.T, string) {
+	return func(t *testing.T, dir string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const hookProject = `
+agents:
+  opus: {harness: claude-code, access: edit}
+  sonnet: {harness: claude-code}
+  builder: {pool: [opus, sonnet]}
+  reviewer: {harness: claude-code, access: read}
+checks:
+  test: {run: "go test ./...", timeout: 5m}
+hooks:
+  - {name: on-branch, on: before, run: ./scripts/on-branch.sh main, match: {access: [edit, full]}}
+  - {on: after, check: test, match: {agent: builder}, optional: true}
+  - {name: log, on: after, run: "true"}
+`
+
+func names(uses []HookUse) string {
+	var out []string
+	for _, u := range uses {
+		out = append(out, u.On+" "+u.Level+" "+u.Name)
+	}
+	return strings.Join(out, ", ")
+}
+
+func TestHooksOfACall(t *testing.T) {
+	p, err := project(t, hookProject, map[string]string{"f": `
+steps:
+  build:
+    agent: builder
+    prompt: hi
+    before: [{name: db, run: make db}]
+    after: [{name: lint, run: make lint, retries: 2}]
+    next: skip
+  skip: {agent: builder, prompt: hi, skip_hooks: [test], next: two}
+  two:
+    parallel: {agent: opus, count: 2, prompt: hi, worktree: true, select: judge, judge: reviewer}
+    after: [{name: mine, run: "true"}]
+`}, script("scripts/on-branch.sh", "exit 0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := p.Flows["f"]
+	for _, c := range []struct {
+		step, name, agent string
+		judge             bool
+		want              string
+	}{
+		// A pool's name stands for each member, and the project's hooks go first.
+		{"build", "builder", "opus", false, "before project on-branch, before step db, after project test, after project log, after step lint"},
+		{"build", "builder", "sonnet", false, "before step db, after project test, after project log, after step lint"},
+		{"skip", "builder", "sonnet", false, "after project log"},
+		{"two", "opus", "opus", false, "before project on-branch, after project log, after step mine"},
+		// A step's own hooks are about its branches.
+		{"two", "reviewer", "reviewer", true, "after project log"},
+	} {
+		if got := names(p.HooksFor(fl.Step(c.step), c.name, c.agent, c.judge)); got != c.want {
+			t.Errorf("%s %s:\n got %s\nwant %s", c.step, c.agent, got, c.want)
+		}
+	}
+	var plan []string
+	for _, h := range p.HookPlans(fl) {
+		plan = append(plan, fmt.Sprintf("%s %s %t %d", h.Step, h.Agent, h.Judge, len(h.Hooks)))
+	}
+	if want := []string{"build opus false 5", "build sonnet false 4", "skip opus false 2", "skip sonnet false 1", "two opus false 3", "two reviewer true 1"}; !slices.Equal(plan, want) {
+		t.Errorf("%q", plan)
+	}
+}
+
+func TestHookErrors(t *testing.T) {
+	step := func(s string) string { return "steps:\n  x: {agent: a, prompt: hi, " + s + "}\n" }
+	const agents = "agents: {a: {harness: echo}}\n"
+	for _, c := range []struct{ yaml, flow, want string }{
+		{"checks: {test: {timeout: 1m}}", "", "check test: run is required"},
+		{"checks: {'a b': {run: x}}", "", "check \"a b\""},
+		{"checks: {test: {run: x, timeout: -1m}}", "", "timeout"},
+		{"checks: {test: {run: 'echo {{ .Event.x }}'}}", "", "MOLA_EVENT_FILE"},
+		{"checks: {test: {run: 'echo {{ index $.Steps \"my-step\" }}'}}", "", "MOLA_EVENT_FILE"},
+		{"checks: {test: {run: '{{if eq .RunID \"x\"}}make{{end}}'}}", "", "MOLA_EVENT_FILE"},
+		{"checks: {test: {run: '\"./my scripts/x.sh\"'}}", "", "plain path"},
+		{"checks: {test: {run: './scripts/*.sh'}}", "", "plain path"},
+		{"hooks: [{name: h, run: x}]", "", "hook h: on must be before or after"},
+		{"hooks: [{name: h, on: after}]", "", "hook h: needs exactly one of run or check"},
+		{"hooks: [{name: h, on: after, run: x, check: y}]", "", "exactly one of run or check"},
+		{"hooks: [{on: after, run: x}]", "", "needs a name"},
+		{"hooks: [{on: after, check: '{{ .Event.check }}'}]", "", "needs a name"},
+		{"hooks: [{name: h, on: after, check: '{{ .Event.check '}]", "", "hook h: check: template: h:1: unclosed action"},
+		{"", step("after: [{name: h, check: '{{ first .Event.checks }}'}]"), "hook h: check: template: h:1: function \"first\" not defined"},
+		{"hooks: [{on: after, check: nope}]", "", "unknown check \"nope\""},
+		{"hooks: [{name: h, on: before, run: x, retries: 1}]", "", "retries only apply to after"},
+		{"hooks: [{name: h, on: after, run: x, retries: 6}]", "", "between 0 and 5"},
+		{"hooks: [{name: h, on: after, run: x, match: {agent: b}}]", "", "unknown agent \"b\""},
+		{"hooks: [{name: h, on: after, run: x, match: {access: write}}]", "", "none, read, edit or full"},
+		{"hooks: [{name: h, on: after, run: x}, {name: h, on: before, run: x}]", "", "two hooks named h"},
+		{"hooks: [{name: h, on: after, run: x}]", step("after: [{name: h, run: y}]"), "two hooks named h"},
+		{"hooks: [{name: h, on: after, run: x}]", step("skip_hooks: [h]"), "not marked optional"},
+		{"", step("skip_hooks: [h]"), "unknown hook \"h\""},
+		{"", step("after: [{name: h, run: x, on: before}]"), "field on not found"},
+		{"", step("after: [{name: h, run: x, retries: 2}], max_visits: 2"), "max_visits 2 leaves no room for 2 retries of hook h; set at least 3"},
+		{"hooks: [{name: h, on: after, run: x, retries: 2}]", step("max_visits: 1"), "max_visits 1"},
+		{"", "steps:\n  x: {shell: ls, after: [{name: h, run: x}]}\n", "only apply to prompt and parallel steps"},
+		{"", "steps:\n  x: {shell: ls, skip_hooks: [h]}\n", "only apply to prompt and parallel steps"},
+		{"", "steps:\n  x: {parallel: {agent: a, count: 1, prompt: hi}, after: [{name: h, run: x, retries: 1}]}\n", "a refused branch is a failed candidate"},
+	} {
+		flow := c.flow
+		if flow == "" {
+			flow = "steps:\n  x: {agent: a, prompt: hi}\n"
+		}
+		if _, err := project(t, agents+c.yaml+"\n", map[string]string{"f": flow}); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s %s: %v", c.yaml, c.flow, err)
+		}
+	}
+}
+
+func TestHookCommands(t *testing.T) {
+	p := &Project{Dir: "/my projects/p", Checks: map[string]Check{"test": {Run: "go test ./..."}}}
+	for run, want := range map[string]string{
+		"./scripts/a.sh --fix":         "'/my projects/p/scripts/a.sh' --fix",
+		"scripts/a.sh;./b.sh":          "'/my projects/p/scripts/a.sh';./b.sh",
+		"go test ./...":                "go test ./...",
+		"/usr/bin/make x":              "/usr/bin/make x",
+		"TMPDIR=/tmp make x":           "TMPDIR=/tmp make x",
+		`"$MOLA_PROJECT/a b.sh"`:       `"$MOLA_PROJECT/a b.sh"`,
+		"$MOLA_PROJECT/a.sh":           "$MOLA_PROJECT/a.sh",
+		"(cd sub && ./x.sh)":           "(cd sub && ./x.sh)",
+		"#!/bin/sh\nmake x":            "#!/bin/sh\nmake x",
+		"# don't\n\n#a/b\n./a.sh # x":  "'/my projects/p/a.sh' # x",
+		"go list -f '{{.Dir}}' ./cmd/": "go list -f '{{.Dir}}' ./cmd/",
+	} {
+		if got, _, err := p.HookCommand(Hook{Run: run}, ""); err != nil || got != want {
+			t.Errorf("%s: %s %v", run, got, err)
+		}
+	}
+	if _, _, err := p.HookCommand(Hook{Check: "x"}, "nope"); err == nil || !strings.Contains(err.Error(), "unknown check \"nope\"") {
+		t.Error(err)
+	}
+	p.Checks["slow"] = Check{Run: "x", Timeout: 5}
+	for _, c := range []struct {
+		h     Hook
+		check string
+		want  Duration
+	}{{Hook{Run: "x"}, "", DefaultHookTimeout}, {Hook{}, "slow", 5}, {Hook{Timeout: 7}, "slow", 7}} {
+		if _, d, err := p.HookCommand(c.h, c.check); err != nil || d != c.want.D() {
+			t.Errorf("%+v: %s %v", c, d, err)
+		}
+	}
+}
+
+func TestChangedFilesBehindHooks(t *testing.T) {
+	p, err := project(t, "agents: {a: {harness: echo}}\nchecks: {t: {run: scripts/t.sh}}\n", map[string]string{
+		"hooked": "steps:\n  x: {agent: a, prompt: hi, after: [{check: t}, {name: gone, run: ./gone.sh}]}\n",
+		"plain":  "steps:\n  x: {agent: a, prompt: hi}\n",
+	}, script("scripts/t.sh", "exit 0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.ControlFiles(), "scripts/t.sh") || !slices.Contains(p.ControlFiles(), "gone.sh") {
+		t.Error(p.ControlFiles())
+	}
+	changed := func(flow string, want ...string) {
+		t.Helper()
+		if got := p.Changed(p.Flows[flow]); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", flow, got, want)
+		}
+	}
+	changed("hooked")
+	for _, name := range []string{"mola.yaml", "flows/plain.yaml", "flows/hooked.yaml", "gone.sh"} {
+		script(name, "# edited\n")(t, p.Dir)
+	}
+	if err := os.Remove(filepath.Join(p.Dir, "scripts/t.sh")); err != nil {
+		t.Fatal(err)
+	}
+	// Another flow's file doesn't matter, and a flow without hooks runs as before.
+	changed("hooked", "flows/hooked.yaml", "gone.sh", "mola.yaml", "scripts/t.sh")
+	changed("plain")
+	// One built by hand in a test has nothing to compare.
+	if got := (&Project{}).Changed(&Flow{}); got != nil {
+		t.Error(got)
+	}
+}
+
+func TestHookWarnings(t *testing.T) {
+	const flow = "steps:\n  x: {parallel: {agent: a, prompt: hi, count: 1, worktree: true}, after: [%s]}\n"
+	for run, want := range map[string]string{
+		"./gone.sh":                             "gone.sh doesn't exist",
+		"./ok.sh":                               "",
+		"sh ok.sh":                              "ok.sh from the agent's workdir",
+		"FOO=1 ./ok.sh":                         "ok.sh from the agent's workdir",
+		"./ok.sh && ./own.sh":                   "own.sh from the agent's workdir",
+		"npx eslint -c data.json src/ ./...":    "",
+		"./own.sh":                              "own.sh finds its own directory",
+		`./own.sh -p "$MOLA_WORKDIR"`:           "",
+		`"$MOLA_PROJECT/gone.sh"`:               "gone.sh doesn't exist",
+		`sh "$MOLA_PROJECT/own.sh"`:             "own.sh finds its own directory",
+		`bash -euo pipefail data.json`:          "data.json from the agent's workdir",
+		`sh "$MOLA_PROJECT/ok.sh" $MOLA_BRANCH`: "",
+		"# don't skip\nsh ok.sh":                "ok.sh from the agent's workdir",
+		"# don't skip\n./ok.sh":                 "",
+		// Mola can't know which file these are, only that it is one of the project's.
+		`"$MOLA_PROJECT/$MOLA_STEP.sh"`:                      "can't tell which script $MOLA_PROJECT/$MOLA_STEP.sh is",
+		`sh "$MOLA_PROJECT/$(uname).sh"`:                     "can't tell which script $MOLA_PROJECT/$(uname).sh is",
+		`sh "$MOLA_PROJECT"/o*.sh`:                           "can't tell which script $MOLA_PROJECT/o*.sh is",
+		`"$TOOLS/bin/x" "$MOLA_PROJECT/$X"`:                  "",
+		`go build -o own.sh . && touch ok.sh`:                "",
+		`node -e 'console.log(process.env["MOLA_PROJECT"])'`: "",
+		`perl -ne 'print "$ENV{MOLA_PROJECT}*"'`:             "",
+	} {
+		p, err := project(t, "agents: {a: {harness: echo}}\n",
+			map[string]string{"f": fmt.Sprintf(flow, fmt.Sprintf("{name: h, run: %q}", run))},
+			script("ok.sh", "exit 0\n"), script("own.sh", "cd \"$(dirname \"$0\")/..\"\n"), func(t *testing.T, dir string) {
+				if err := os.WriteFile(filepath.Join(dir, "data.json"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(p.HookWarnings(), "\n")
+		if want == "" && got != "" || !strings.Contains(got, want) || strings.Contains(got, "\n") {
+			t.Errorf("%s: %q", run, got)
+		}
+	}
+}
+
+// Other tools have templates too, and some of their fields start like ours.
+func TestHookRunMayHoldAnotherToolsTemplate(t *testing.T) {
+	for _, run := range []string{
+		`docker inspect -f "{{.State.Running}}" db | grep -q true`,
+		`docker images --format "{{.Repository}}:{{.Tag}}"`,
+		`docker inspect -f "{{.Config.Event}} {{(index .Mounts 0).Vars}} {{$x.Last}}" db`,
+		`gh pr view --template "{{.headRefName}} {{.Steps_done}}"`,
+	} {
+		if err := checkHookRun(run, 0); err != nil {
+			t.Errorf("%s: %v", run, err)
+		}
+	}
+}
+
+// Every way of naming a script that the docs and messages recommend.
+func TestScriptsBehindHooks(t *testing.T) {
+	const flow = "steps:\n  x: {agent: a, prompt: hi}\n"
+	p, err := project(t, "agents: {a: {harness: echo}}\n", map[string]string{"f": flow},
+		script("s/t.sh", "exit 0\n"), script("s/a b.sh", "exit 0\n"), script("notes.md", "x\n"), script("s/t.py", "x\n"), script("bin/python", "x\n"), script("bin/app", "x\n"), script("s/[a].sh", "x\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, plain := range []string{"notes.md", "s/t.py"} {
+		if err := os.Chmod(filepath.Join(p.Dir, plain), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(p.Dir, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Dir(p.Dir))
+	home := "/" + filepath.Base(p.Dir)
+	for run, want := range map[string]string{
+		`./s/t.sh`:                                        "s/t.sh",
+		`"$MOLA_PROJECT/s/t.sh"`:                          "s/t.sh",
+		`$MOLA_PROJECT/s/t.sh --fix`:                      "s/t.sh",
+		`"$MOLA_PROJECT"/s/t.sh`:                          "s/t.sh",
+		`"${MOLA_PROJECT}/s/t.sh"`:                        "s/t.sh",
+		`"$MOLA_PROJECT/s/a b.sh" x`:                      "s/a b.sh",
+		`sh "$MOLA_PROJECT/s/t.py"`:                       "s/t.py",
+		`/bin/bash -euo pipefail "$MOLA_PROJECT/s/t.py"`:  "s/t.py",
+		`uv run python3 -u $MOLA_PROJECT/s/t.py`:          "s/t.py",
+		`"$MOLA_PROJECT/bin/python" $MOLA_PROJECT/s/t.py`: "bin/python, s/t.py",
+		`. "$MOLA_PROJECT/s/t.py" && x`:                   "s/t.py",
+		p.Dir + `/s/t.sh`:                                 "s/t.sh",
+		link + `/s/t.sh`:                                  "s/t.sh",
+		`~` + home + `/s/t.sh`:                            "s/t.sh",
+		`"$HOME` + home + `/s/t.sh"`:                      "s/t.sh",
+		`./s/t.sh && "$MOLA_PROJECT/s/a b.sh"`:            "s/t.sh, s/a b.sh",
+		"cd x\n\"$MOLA_PROJECT/s/t.sh\"":                  "s/t.sh",
+		"make x \\\n  && $MOLA_PROJECT/s/t.py":            "s/t.py",
+		`make x 2>&1 | sh $MOLA_PROJECT/s/t.py`:           "s/t.py",
+		`CI=1 timeout 60 $MOLA_PROJECT/s/t.py`:            "s/t.py",
+		`if ! $MOLA_PROJECT/s/t.py; then exit 1; fi`:      "s/t.py",
+		`xargs -n1 "$MOLA_PROJECT/s/t.sh"`:                "s/t.sh",
+		`bash -ec '$MOLA_PROJECT/s/t.py --fix'`:           "s/t.py",
+		`test "$("$MOLA_PROJECT/s/t.py")" = ok`:           "s/t.py",
+		`"$MOLA_PROJECT/gone.sh"`:                         "gone.sh", // the agent could make it
+		// An apostrophe in a comment or a here-document opens no quote.
+		"# don't skip this one\n\"$MOLA_PROJECT/s/t.py\"":                       "s/t.py",
+		"go vet ./... # it's fast\n\"$MOLA_PROJECT/s/t.py\"":                    "s/t.py",
+		"make;# don't\n$MOLA_PROJECT/s/t.py # don't":                            "s/t.py",
+		"sh -c '# x\n$MOLA_PROJECT/s/t.py'":                                     "s/t.py",
+		"# don't\n./s/t.sh":                                                     "s/t.sh",
+		"# \"$MOLA_PROJECT/s/t.sh\"\nmake":                                      "",
+		"cat <<E\nit's x\nE\n\"$MOLA_PROJECT/s/t.py\"":                          "s/t.py",
+		"echo x#'$MOLA_PROJECT/s/t.py' \"# $($MOLA_PROJECT/s/t.py)\"":           "s/t.py",
+		"cat <<E\ndon't\nE\n\"$MOLA_PROJECT/s/t.py\" || { echo 'no'; exit 1; }": "s/t.py",
+		"cat <<-'E F' >x && make\n\tdon't\n\tE F\n$MOLA_PROJECT/s/t.py 'x'":     "s/t.py",
+		"cat <<A <<B\ndon't\nA\nit's\nB\n$MOLA_PROJECT/s/t.py 'x' 'y'":          "s/t.py",
+		"<<E cat\ndon't\nE\n$MOLA_PROJECT/s/t.py 'x'":                           "s/t.py",
+		"sh <<E\n$MOLA_PROJECT/s/t.py\nE\n$MOLA_PROJECT/s/t.sh":                 "s/t.py, s/t.sh",
+		"cat <<E\ndon't\nE":                          "",
+		"echo $((1<<2))\n$MOLA_PROJECT/s/t.py":       "s/t.py",
+		"cat <<<\"don't\"\n$MOLA_PROJECT/s/t.py 'x'": "s/t.py",
+		"cat <<E\nno end\n$MOLA_PROJECT/s/t.py":      "s/t.py",
+		`perl -ne 'print' "$MOLA_PROJECT/s/t.py"`:    "",
+		`sh -e "$MOLA_PROJECT/s/t.py"`:               "s/t.py",
+		// What the hook reads or writes is not what it runs.
+		`go build -o "$MOLA_PROJECT/bin/app" ./cmd`:                              "",
+		`$MOLA_PROJECT/s/t.py --output $MOLA_PROJECT/bin/app x`:                  "s/t.py",
+		`cp x "$MOLA_PROJECT/bin/app" 2>/dev/null || exit 1`:                     "",
+		`install -m 755 "$MOLA_PROJECT/s/t.sh" $MOLA_PROJECT/bin/app; x`:         "s/t.sh",
+		`(mv x $MOLA_PROJECT/bin/app) # built`:                                   "",
+		`rm -f $MOLA_PROJECT/bin/app; make | /usr/bin/tee $MOLA_PROJECT/bin/app`: "",
+		`make && test -x "$MOLA_PROJECT/bin/app"`:                                "",
+		`cp x $MOLA_PROJECT/bin/app && $MOLA_PROJECT/bin/app`:                    "bin/app",
+		`cp "$("$MOLA_PROJECT/s/t.py")" "$("$MOLA_PROJECT/s/t.sh")"`:             "s/t.py, s/t.sh",
+		`$MOLA_PROJECT/s/t.py -o && $MOLA_PROJECT/s/t.sh`:                        "s/t.py, s/t.sh",
+		`./s/install "$MOLA_PROJECT/s/t.sh"`:                                     "s/install, s/t.sh",
+		`xargs -o "$MOLA_PROJECT/s/t.sh"`:                                        "s/t.sh",
+		// Nor is a path with a part that only the shell knows.
+		`"$MOLA_PROJECT/s/$MOLA_STEP.sh"`:                "",
+		`$MOLA_PROJECT/s/$(uname).sh`:                    "",
+		`"$MOLA_PROJECT/s/` + "`uname`" + `.sh"`:         "",
+		`sh "$MOLA_PROJECT"/s/*.sh`:                      "",
+		`sh "$MOLA_PROJECT/s/[a].sh"`:                    "s/[a].sh", // it exists
+		`grep -q done "$MOLA_PROJECT/notes.md"`:          "",
+		`python3 -c 'print(1)' "$MOLA_PROJECT/notes.md"`: "",
+		`echo ok >>"$MOLA_PROJECT/s/t.sh"`:               "",
+		`>"$MOLA_PROJECT/log" sh $MOLA_PROJECT/s/t.py`:   "s/t.py",
+		`python3 -c 'open("'$MOLA_PROJECT/notes.md'")'`:  "",
+		`cd "$MOLA_PROJECT" && make`:                     "",
+		`/usr/bin/make x`:                                "",
+		`"$MOLA_PROJECT/../other/x.sh"`:                  "",
+		`echo "$MOLA_PROJECT/s is (not) a script"`:       "",
+		`sh "unclosed`:                                   "",
+		``:                                               "",
+	} {
+		if got := strings.Join(p.scriptsIn(run), ", "); got != want {
+			t.Errorf("%s: %q, want %q", run, got, want)
+		}
+	}
+}

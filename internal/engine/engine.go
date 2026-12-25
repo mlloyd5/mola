@@ -105,6 +105,8 @@ type stepResult struct {
 	score  *float64
 	next   string
 	status string // set to end the run with a specific status (plateau)
+	// refused is why a hook sends the step back, "" if none does.
+	refused string
 }
 
 type runState struct {
@@ -112,6 +114,10 @@ type runState struct {
 	taskClass string
 	memory    string // the flow's memory setting
 	denied    atomic.Pointer[string]
+	changed   atomic.Pointer[string] // files behind the hooks, edited meanwhile
+	flow      *config.Flow
+	again     map[string]again  // steps a hook sent back
+	retried   map[[2]string]int // by step and hook
 	ctx       *Context
 	noImprov  map[string]int // per score step
 	pools     poolRun        // agent pool choices (pool.go)
@@ -135,6 +141,10 @@ func (e *Engine) RunStep(ctx context.Context, fl *config.Flow, ev event.Event, s
 
 func (e *Engine) RunClaim(ctx context.Context, fl *config.Flow, c *store.Claim) (*store.Run, error) {
 	r, _, err := e.run(ctx, fl, c.Event, c.Token)
+	if errors.Is(err, errConfigChanged) {
+		// Nothing has started. Keep the event for the restarted Mola.
+		err = errors.Join(err, e.Store.Release(context.WithoutCancel(ctx), c, false))
+	}
 	return r, err
 }
 
@@ -149,6 +159,9 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	savedEvent, ok := e.Store.Secrets.RedactEvent(string(evJSON))
 	if !ok {
 		return nil, nil, fmt.Errorf("refusing event: redaction removed the entire payload")
+	}
+	if err := e.CheckConfig(fl); err != nil {
+		return nil, nil, err
 	}
 	run := &store.Run{Profile: store.Profile{TaskClass: fl.TaskClass, Constraints: fl.Constraints, Description: fl.Description, Holdout: fl.Holdout}, ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: savedEvent,
 		Status: store.StatusRunning, StartedAt: time.Now()}
@@ -165,7 +178,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	log := e.Log.With("flow", fl.Name, "run", run.ID)
 	log.Info("run started", "event", ev.ID)
 
-	rs := &runState{taskClass: fl.TaskClass, memory: fl.Memory,
+	rs := &runState{taskClass: fl.TaskClass, memory: fl.Memory, flow: fl, again: map[string]again{}, retried: map[[2]string]int{},
 		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: ev.Data, EventID: ev.ID,
 			Vars: fl.Vars, Steps: map[string]*StepState{}, Repos: e.repoPaths()},
 		noImprov: map[string]int{},
@@ -287,11 +300,19 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 			Judgment: state.Judgment, Next: res.next, Output: res.output, Score: res.score, CostUSD: res.cost, StartedAt: started, FinishedAt: time.Now()}
 		if err != nil {
 			rec.Status, rec.Error = "error", err.Error()
+		} else if res.refused != "" {
+			rec.Status, rec.Error = "refused", res.refused
 		}
 		rs.ctx.Cost += res.cost
+		// The retry has the same task, so it sees the same step before it. In a
+		// step that loops to itself, that is its own last accepted visit.
+		if res.refused != "" && rs.ctx.Last == state {
+			accepted := *state
+			rs.ctx.Last = &accepted
+		}
 		state.Output, state.Exit, state.Cost = res.output, res.exit, state.Cost+res.cost
 		state.JSON = nil
-		if st.Output == "json" && err == nil {
+		if st.Output == "json" && err == nil && res.refused == "" {
 			v, perr := extractJSON(res.output)
 			if perr != nil {
 				err = fmt.Errorf("step %s: output is not JSON: %w", st.ID, perr)
@@ -302,7 +323,9 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		if res.score != nil {
 			state.Score = *res.score
 		}
-		rs.ctx.Last = state
+		if res.refused == "" {
+			rs.ctx.Last = state
+		}
 		state.OutputFile = filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.out", rs.ctx.Iteration, st.ID))
 		if writeErr := writeArtifact(state.OutputFile, e.Store.Secrets.RedactJSON(res.output)); writeErr != nil {
 			err = errors.Join(err, fmt.Errorf("step output: %w", writeErr))
@@ -394,6 +417,11 @@ func (e *Engine) execPrompt(ctx context.Context, st *config.Step, rs *runState, 
 		rs.ctx.Steps[st.ID].Agent = agentName
 	}
 	res := stepResult{output: r.Text, cost: r.CostUSD, next: st.Next}
+	if err != nil && rs.retry(st.ID, err) {
+		res.next, res.refused = st.ID, err.Error()
+		return res, nil
+	}
+	delete(rs.again, st.ID)
 	if err != nil {
 		return res, fmt.Errorf("step %s: %w", st.ID, err)
 	}
@@ -434,6 +462,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
+	prompt += rs.again[stepID].note()
 	if tctx.Branch != nil {
 		tctx.Branch.promptHash = digest([]byte(prompt))
 	}
@@ -451,6 +480,15 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	}
 	if agent.ReadOnly() {
 		writeDirs = nil
+	}
+	// First of all that looks at the workspace: what a before hook changes or
+	// commits is the project's doing, not the agent's.
+	hooks := e.callHooks(rs, tctx, stepID, poolOrAgent, agentName, workdir, env)
+	if err := hooks.before(ctx); err != nil {
+		if selected != nil {
+			selected.void, selected.known = true, true // no call, so no cost
+		}
+		return harness.Result{}, agentName, err
 	}
 	if agent.Isolated() {
 		if prompt, err = withGuidance(ctx, workdir, prompt); err != nil {
@@ -479,12 +517,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if agent.Access != "" {
 		unset = harness.OtherKeys(agent.Harness, agent.EnvPass)
 	}
-	call := store.Invocation{RunID: tctx.RunID, Seq: tctx.Iteration, Step: stepID, Branch: -1, Agent: agentName, Harness: agent.Harness, Model: agent.Model, PromptHash: digest([]byte(prompt)), AgentHash: e.agentHash(agent)}
-	if tctx.Branch != nil {
-		call.Branch = tctx.Branch.Index
-	} else if tctx.Candidates != nil {
-		call.Branch = -2
-	}
+	call := store.Invocation{RunID: tctx.RunID, Seq: tctx.Iteration, Step: stepID, Branch: callBranch(tctx), Agent: agentName, Harness: agent.Harness, Model: agent.Model, PromptHash: digest([]byte(prompt)), AgentHash: e.agentHash(agent)}
 	if selected != nil {
 		pool := e.Project.Agents[poolOrAgent]
 		call.PullID, call.RewardMode, call.CostWeight = selected.id, pool.PoolReward(), pool.CostWeight
@@ -528,7 +561,27 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if saveErr := e.Store.EndInvocation(context.WithoutCancel(ctx), call); saveErr != nil {
 		err = errors.Join(err, saveErr)
 	}
+	if err == nil {
+		err = hooks.after(ctx, r.Text)
+		if selected != nil {
+			selected.void = undecided(err)
+		}
+	}
 	return r, agentName, err
+}
+
+// judgeBranch is the branch index recorded for a judge's call.
+const judgeBranch = -2
+
+// callBranch is a call's branch index in the store, -1 for an ordinary prompt.
+func callBranch(tctx *Context) int {
+	switch {
+	case tctx.Branch != nil:
+		return tctx.Branch.Index
+	case tctx.Candidates != nil:
+		return judgeBranch
+	}
+	return -1
 }
 
 func agentEnv(a config.Agent) []string {
