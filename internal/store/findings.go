@@ -125,27 +125,50 @@ type Reproduction struct {
 // Limits on saved text. The whole reply stays in the run directory.
 const (
 	maxLine     = 300
+	maxPath     = 4 << 10 // longer than any path a file can have
 	maxBody     = 8 << 10
 	maxEvidence = 4 << 10
 )
 
-// reviewText prepares text from a model that read untrusted code: no secrets,
-// nothing that changes how a terminal shows what follows, and of a known size.
-func (s *Store) reviewText(text string, limit int) string {
-	text = strings.Map(func(r rune) rune {
+// clean prepares text from a model that read untrusted code: no secrets, and
+// nothing that changes how a terminal shows what follows. Text has to be cut
+// after this, not before, or a cut can leave part of a secret behind.
+func (s *Store) clean(text string) string {
+	return strings.Map(func(r rune) rune {
 		if r != '\n' && r != '\t' && printable.Unsafe(r) {
 			return '\uFFFD'
 		}
 		return r
 	}, strings.ReplaceAll(strings.ToValidUTF8(s.Secrets.Redact(text), "\uFFFD"), "\r\n", "\n"))
+}
+
+func (s *Store) reviewText(text string, limit int) string {
+	text = s.clean(text)
 	if len(text) > limit {
 		text = strings.ToValidUTF8(text[:limit], "") + "… [cut by Mola]"
 	}
 	return text
 }
 
+// reviewLine redacts before it joins the lines, since a secret can have
+// several, and reviewText does so afterwards, since a line break can hide one.
 func (s *Store) reviewLine(text string) string {
-	return s.reviewText(strings.Join(strings.Fields(text), " "), maxLine)
+	return s.reviewText(strings.Join(strings.Fields(s.Secrets.Redact(text)), " "), maxLine)
+}
+
+// reviewPath keeps the spaces of a file's name. No file that Mola finds has a
+// line break in it.
+func (s *Store) reviewPath(name string) string {
+	return strings.ReplaceAll(s.reviewText(name, maxPath), "\n", "\uFFFD")
+}
+
+// evidence is the end of a command's output, which says how it went.
+func (s *Store) evidence(output string) string {
+	output = strings.TrimSpace(s.clean(output))
+	if cut := len(output) - maxEvidence; cut > 0 {
+		output = "[cut by Mola] …" + strings.ToValidUTF8(output[cut:], "")
+	}
+	return output
 }
 
 // AddReports saves what the reviewers of one step visit returned, before the
@@ -157,9 +180,11 @@ func (s *Store) AddReports(ctx context.Context, run string, seq int, step string
 		return nil, err
 	}
 	defer tx.Rollback()
-	var active int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM runs WHERE id=? AND status='running'
- AND NOT EXISTS(SELECT 1 FROM inbox WHERE run_id=runs.id AND state!='running')`, run).Scan(&active); err != nil {
+	// An update that changes nothing, not a select: while another process
+	// writes, SQLite waits only if the transaction starts with a write.
+	active, err := changed(tx.ExecContext(ctx, `UPDATE runs SET steps=steps WHERE id=? AND status='running'
+ AND NOT EXISTS(SELECT 1 FROM inbox WHERE run_id=runs.id AND state!='running')`, run))
+	if err != nil {
 		return nil, err
 	}
 	if active == 0 {
@@ -180,7 +205,7 @@ func (s *Store) AddReports(ctx context.Context, run string, seq int, step string
 			f := &r.Findings[j]
 			f.RunID, f.Seq, f.Branch, f.Step, f.Agent, f.At = run, seq, r.Branch, step, r.Agent, at
 			f.Workdir, f.Head, f.Dirty = r.Workdir, r.Head, r.Dirty
-			f.Title, f.File, f.Reason = s.reviewLine(f.Title), s.reviewLine(f.File), s.reviewLine(f.Reason)
+			f.Title, f.File, f.Reason = s.reviewLine(f.Title), s.reviewPath(f.File), s.reviewLine(f.Reason)
 			f.Body, f.Recommendation = s.reviewText(f.Body, maxBody), s.reviewText(f.Recommendation, maxBody)
 			if f.Status == "" {
 				f.Status = FindingCandidate
@@ -342,12 +367,8 @@ func (s *Store) AddReproduction(ctx context.Context, r Reproduction) (Finding, e
 		return Finding{}, err
 	}
 	defer tx.Rollback()
-	output := strings.TrimSpace(r.Output)
-	if cut := len(output) - maxEvidence; cut > 0 { // the end says how it went
-		output = "[cut by Mola] …" + strings.ToValidUTF8(output[cut:], "")
-	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO finding_runs(finding_id,command,exit,output,workdir,head,dirty,by_run,at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		r.FindingID, s.reviewText(r.Command, maxBody), r.Exit, s.reviewText(output, 2*maxEvidence), r.Workdir, r.Head, r.Dirty, r.ByRun, now()); err != nil {
+		r.FindingID, s.reviewText(r.Command, maxBody), r.Exit, s.evidence(r.Output), r.Workdir, r.Head, r.Dirty, r.ByRun, now()); err != nil {
 		return Finding{}, err
 	}
 	if r.Exit == 1 {

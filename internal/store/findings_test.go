@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -182,5 +183,72 @@ func TestReportsNeedARunningRun(t *testing.T) {
 	exec(t, s.db, "UPDATE runs SET status='failed'")
 	if _, err := s.AddReports(t.Context(), "r", 1, "look", []Report{{Agent: "a"}}); err == nil {
 		t.Fatal("saved a review after the run ended")
+	}
+}
+
+// Another Mola process may be writing. The reviewers are paid for by then, so
+// saving what they found has to wait for its turn.
+func TestReportsWaitForAnotherWriter(t *testing.T) {
+	s, path := openT(t)
+	started(t, s, "r")
+	other, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	other.SetMaxOpenConns(1)
+	exec(t, other, "BEGIN IMMEDIATE")
+	done := make(chan error)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_, err := other.Exec("COMMIT")
+		done <- err
+	}()
+	if _, err := s.AddReports(t.Context(), "r", 1, "look", []Report{{Agent: "a"}}); err != nil {
+		t.Error(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Text is redacted whole. A part of a secret no longer looks like one.
+func TestSecretsAreReplacedBeforeTextIsCut(t *testing.T) {
+	s, _ := openT(t)
+	s.Secrets = secret.New([]string{"API_TOKEN=hunter2SECRETSECRETtail99", "TWO_LINE_SECRET=first-half-line\nother-half-line"}, nil)
+	ctx := t.Context()
+	started(t, s, "r")
+	f := found("see first-half-line\nother-half-line", "a.go", 1, 1)
+	review(t, s, "r", Report{Agent: "a", Complete: true, Findings: []Finding{f}})
+	if f, err := s.Finding(ctx, 1, ""); err != nil || strings.Contains(f.Title, "half") {
+		t.Error("title:", f.Title, err)
+	}
+	key := "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat(strings.Repeat("KEYLINE8", 8)+"\n", 72) + "-----END PRIVATE KEY-----\n"
+	for _, c := range []struct{ output, leak string }{
+		{"hunter2SECRETSECRETtail99" + strings.Repeat(".", maxEvidence-10), "tail99"},
+		{key + "the end", "KEYLINE8"},
+	} {
+		if _, err := s.AddReproduction(ctx, Reproduction{FindingID: 1, Command: "x", Exit: 1, Output: c.output}); err != nil {
+			t.Fatal(err)
+		}
+		runs, err := s.Reproductions(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := runs[len(runs)-1].Output; strings.Contains(out, c.leak) || !strings.HasSuffix(out, c.output[len(c.output)-7:]) {
+			t.Errorf("saved %.80q… %q", out, out[len(out)-7:])
+		}
+	}
+}
+
+func TestFindingPathsAreKept(t *testing.T) {
+	s, _ := openT(t)
+	started(t, s, "r")
+	long := strings.Repeat("directory/", 60) + "a.go"
+	got := review(t, s, "r", Report{Agent: "a", Complete: true, Findings: []Finding{
+		found("a", "lib/sp  ace.txt", 1, 1), found("b", "lib/sp ace.txt", 1, 1), found("c", long, 1, 1), found("d", "x\nfinding 9: y", 1, 1),
+	}})
+	if got[0].File != "lib/sp  ace.txt" || got[1].Group == got[0].Group || got[2].File != long || strings.Contains(got[3].File, "\n") {
+		t.Errorf("%+v", got)
 	}
 }
