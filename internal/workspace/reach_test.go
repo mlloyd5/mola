@@ -186,6 +186,41 @@ func TestCheckpointKeepsTheOwnersFilter(t *testing.T) {
 	}
 }
 
+// To see whether a patch applies, nobody needs the large files in it. The patch
+// can say where to download them.
+func TestAppliesDownloadsNothing(t *testing.T) {
+	dir, ran := guarded(t), filepath.Join(t.TempDir(), "ran")
+	global := filepath.Join(t.TempDir(), "config")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	run(t, dir, "config", "--global", "filter.big.smudge", `test -n "$GIT_LFS_SKIP_SMUDGE" || touch '`+ran+"'; cat")
+	write(t, dir, ".gitattributes", "*.big filter=big\n")
+	write(t, dir, "x.big", "pointer\n")
+	run(t, dir, "add", ".gitattributes", "x.big")
+	run(t, dir, "commit", "-qm", "big")
+	src, err := Resolve(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "x.big", "newer\n")
+	patch, err := command(t.Context(), dir, Git, "diff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Applies(t.Context(), []byte(patch+"\n")); err != nil {
+		t.Error(err)
+	}
+	if err := src.Applies(t.Context(), []byte(strings.ReplaceAll(patch, "pointer", "other")+"\n")); err == nil {
+		t.Error("a patch of something else applies")
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("it would download")
+	}
+	// A command that the owner wants to run on the result does need them.
+	if err := src.Verify(t.Context(), []byte(patch+"\n"), "test -e '"+ran+"'", time.Minute); err != nil {
+		t.Error(err)
+	}
+}
+
 // Mola fetches nothing, but a partial clone has what is checked out.
 func TestPartialCloneOfTheOwner(t *testing.T) {
 	source := guarded(t)

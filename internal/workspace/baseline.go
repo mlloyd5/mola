@@ -47,11 +47,16 @@ func ReadPatch(path, digest string) ([]byte, error) {
 // Apply stages the accepted patch only in an isolated checkout. This keeps
 // accepted new files tracked for the following round's cumulative diff.
 func Apply(ctx context.Context, root string, patch []byte) error {
+	return apply(ctx, root, patch, nil)
+}
+
+func apply(ctx context.Context, root string, patch []byte, env []string) error {
 	if len(patch) == 0 {
 		return nil
 	}
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: root, Timeout: 2 * time.Minute,
-		Args: []string{"apply", "--index", "--whitespace=nowarn", "-"}, Stdin: bytes.NewReader(patch)})
+	// The patch can bring hooks along.
+	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: root, Env: env, Timeout: 2 * time.Minute,
+		Args: []string{"-c", "core.hooksPath=/dev/null", "apply", "--index", "--whitespace=nowarn", "-"}, Stdin: bytes.NewReader(patch)})
 	if err != nil {
 		return err
 	}
@@ -110,20 +115,34 @@ func (s Source) Verify(ctx context.Context, patch []byte, check string, timeout 
 	return err
 }
 
+// Applies checks only that patch still applies. No command reads the files, so
+// Git LFS needn't download any, from a server that the patch can name.
+func (s Source) Applies(ctx context.Context, patch []byte) error {
+	root, err := s.clone(ctx, patch, "GIT_LFS_SKIP_SMUDGE=1")
+	os.RemoveAll(root)
+	return err
+}
+
+// clone makes a fresh clone with patch in it, which the caller has to remove,
+// also after an error.
+func (s Source) clone(ctx context.Context, patch []byte, env ...string) (root string, err error) {
+	if root, err = os.MkdirTemp("", "mola-verify-*"); err != nil {
+		return "", err
+	}
+	if _, err := command(ctx, root, Git, "clone", "--quiet", "--no-checkout", "--shared", "--", s.Repo, root); err != nil {
+		return root, err
+	}
+	if _, err := commandWith(ctx, root, env, Git, "-c", "core.hooksPath=/dev/null", "checkout", "--detach", s.Commit); err != nil {
+		return root, err
+	}
+	return root, apply(ctx, root, patch, env)
+}
+
 // Replay runs one command in a fresh clone. Never reuse the files a scorer wrote.
 func (s Source) Replay(ctx context.Context, patch []byte, label, check string, timeout time.Duration) (string, error) {
-	root, err := os.MkdirTemp("", "mola-verify-*")
-	if err != nil {
-		return "", err
-	}
+	root, err := s.clone(ctx, patch)
 	defer os.RemoveAll(root)
-	if _, err := command(ctx, root, Git, "clone", "--quiet", "--no-checkout", "--shared", "--", s.Repo, root); err != nil {
-		return "", err
-	}
-	if _, err := command(ctx, root, Git, "-c", "core.hooksPath=/dev/null", "checkout", "--detach", s.Commit); err != nil {
-		return "", err
-	}
-	if err := Apply(ctx, root, patch); err != nil {
+	if err != nil {
 		return "", err
 	}
 	if err := s.CheckEvaluator(ctx, root); err != nil {

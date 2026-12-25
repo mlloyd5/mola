@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/workspace"
@@ -152,6 +151,6 @@ func (e *Engine) verifyPatch(ctx context.Context, c store.Candidate) error {
 	if err != nil {
 		return err
 	}
-	src := workspace.Source{Repo: c.Repo, Commit: c.Base, Secrets: e.Store.Secrets}
-	return src.Verify(ctx, patch, "true", time.Minute)
+	src := workspace.Source{Repo: c.Repo, Commit: c.Base}
+	return src.Applies(ctx, patch)
 }
