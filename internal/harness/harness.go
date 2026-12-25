@@ -103,11 +103,13 @@ func (req Request) redact(text string) string {
 	return req.Redact(text)
 }
 
-// quote prepares CLI text for an error: redacted, then cut to its end.
+// quote prepares CLI text for an error: redacted, and with the middle of a long
+// one left out. An adapter puts the exit code and the CLI's own error first,
+// and stderr usually says why at its end.
 func (req Request) quote(text string) string {
 	text = req.redact(text)
 	if len(text) > 2000 {
-		text = strings.ToValidUTF8(text[len(text)-2000:], "")
+		text = strings.ToValidUTF8(text[:600]+" … "+text[len(text)-1400:], "")
 	}
 	return text
 }

@@ -59,6 +59,7 @@ func TestAgyOutcomes(t *testing.T) {
 		{"finished early, exit 0", `{"status":"SUCCESS","response":"half","finished_reason":"interrupted"}`, "", Incomplete, "finished_reason interrupted"},
 		{"finished_reason in another form", `{"status":"SUCCESS","response":"half","finished_reason":{"kind":"error"}}`, "", Incomplete, "finished_reason"},
 		{"partial answer, then an error", `{"status":"ERROR","response":"half","error":"stream reset"}`, "exit 3", Incomplete, "exit 3: stream reset"},
+		{"error before a long stderr", `{"status":"ERROR","response":"","error":"boom"}`, "head -c 5000 /dev/zero | tr '\\0' b >&2; exit 3", Incomplete, "exit 3: boom: bbb"},
 		{"error beside SUCCESS", `{"status":"SUCCESS","response":"x","error":"stream reset"}`, "", Failed, "stream reset"},
 		{"exit 3 beside SUCCESS", agyDone, "exit 3", Incomplete, "exit 3"},
 		{"exit 1 beside SUCCESS", agyDone, "exit 1", Failed, "status SUCCESS, exit 1"},
