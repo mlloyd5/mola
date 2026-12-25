@@ -37,6 +37,16 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":
 `
 )
 
+const doctorAgy = `#!/bin/sh
+echo "$*" >>"$LOG"
+case "$*" in
+--version) echo 1.6.4; exit;;
+"login --status") exit "${SIGNED_OUT:-0}";;
+*--json-schema*) echo '{"status":"SUCCESS","response":"{\"answer\":4}","structured_output":{"answer":4}}';;
+*) echo '{"status":"SUCCESS","denied_actions":[{"action":"write_file","display_name":"WriteFile"}],"response":""}';;
+esac
+`
+
 type doctorTest struct {
 	t       *testing.T
 	p       *config.Project
@@ -48,7 +58,7 @@ func newDoctorTest(t *testing.T, yaml string) *doctorTest {
 	t.Helper()
 	bin := t.TempDir()
 	d := &doctorTest{t: t, log: filepath.Join(bin, "log"), version: filepath.Join(bin, "version")}
-	for path, text := range map[string]string{filepath.Join(bin, "claude"): doctorClaude, filepath.Join(bin, "codex"): doctorCodex, d.version: "2.1.357 (Claude Code)\n"} {
+	for path, text := range map[string]string{filepath.Join(bin, "claude"): doctorClaude, filepath.Join(bin, "codex"): doctorCodex, filepath.Join(bin, "agy"): doctorAgy, d.version: "2.1.357 (Claude Code)\n"} {
 		if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +80,7 @@ func (d *doctorTest) run(answer string, args ...string) (string, error) {
 
 func (d *doctorTest) modelCalls() int {
 	b, _ := os.ReadFile(d.log)
-	return strings.Count(string(b), "-p --output-format") + strings.Count(string(b), "exec ")
+	return strings.Count(string(b), "-p --output-format") + strings.Count(string(b), "exec ") + strings.Count(string(b), "--no-server")
 }
 
 func has(t *testing.T, text string, wants ...string) {
@@ -277,6 +287,48 @@ func TestDoctorLiveQualifies(t *testing.T) {
 		t.Error(out, err)
 	}
 	has(t, agents("reviewer"), "qualified     yes: ")
+}
+
+func TestDoctorChecksAntigravity(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("AGY_ADC_AUTH", "")
+	d := newDoctorTest(t, `
+vendors: [google]
+agents:
+  reviewer: {harness: antigravity, model: gemini-4-neon-high, access: read}
+`)
+	out, err := d.run("")
+	if err != nil || d.modelCalls() != 0 {
+		t.Error(err, d.modelCalls())
+	}
+	has(t, out, "antigravity\n  binary        ", "version       1.6.4\n  login         signed in\n  qualified     no: never checked live",
+		"runs          agy -p PROMPT --output-format json --model gemini-4-neon-high --settings '{")
+
+	out, err = d.run("n\n", "-live")
+	if err == nil || d.modelCalls() != 0 {
+		t.Error(err, d.modelCalls())
+	}
+	has(t, out, "antigravity with gemini-4-neon-high: 2 calls, with no spending limit", "Make them? [y/N]")
+	// agy ends the call when it refuses a tool, which is what this check wants.
+	if out, err = d.run("y\n", "-live"); err != nil {
+		t.Error(out, err)
+	}
+	has(t, out, "denied write  passed\n", "one-turn limit skipped: Antigravity has no such limit", "schema answer passed\n")
+
+	t.Setenv("SIGNED_OUT", "1")
+	if out, err = d.run(""); err == nil || !strings.Contains(out, "problem: not signed in (agy login --status exited 1)") {
+		t.Error(out, err)
+	}
+	t.Setenv("GEMINI_API_KEY", "k")
+	if out, err = d.run(""); err != nil || !strings.Contains(out, "no saved login, but GEMINI_API_KEY is set; that works only if agy has modelProvider set to gemini") {
+		t.Error(out, err)
+	}
+	if err := os.Mkdir(filepath.Join(d.p.Dir, ".agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = d.run(""); err == nil || !strings.Contains(out, "workdir       problem: reviewer would not start: agy runs the hooks") {
+		t.Error(out, err)
+	}
 }
 
 func TestAgentsAsksEachCLIOnce(t *testing.T) {

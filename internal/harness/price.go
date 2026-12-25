@@ -24,7 +24,7 @@ func CostSource(name string) string {
 	switch name {
 	case "claude-code", "pi", "opencode", "echo":
 		return CostReported
-	case "codex":
+	case "codex", "antigravity":
 		return CostPriced
 	}
 	return CostUnknown

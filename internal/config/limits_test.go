@@ -86,13 +86,26 @@ func TestAgentLimitErrors(t *testing.T) {
 		"{harness: opencode, isolate: false}":                                       "harness opencode can't enforce isolate: false",
 		"{harness: mine, effort: high}":                                             "harness mine can't enforce effort: high",
 		"{pool: [ok], access: read}":                                                "set them on its members",
+
+		"{harness: antigravity, model: gemini-4-neon-high}":                                     "needs access: read",
+		"{harness: antigravity, access: read}":                                                  "harness antigravity: model must be the full name of a Gemini model",
+		"{harness: antigravity, model: claude-opus-5-5-high, access: read}":                     "not \"claude-opus-5-5-high\"",
+		"{harness: antigravity, model: gemini-4-neon-high, access: none}":                       "harness antigravity can't enforce access: none",
+		"{harness: antigravity, model: gemini-4-neon-high, access: edit}":                       "use access: read",
+		"{harness: antigravity, model: gemini-4-neon-high, access: full}":                       "use access: read",
+		"{harness: antigravity, model: gemini-4-neon, access: read, effort: high}":              "part of the model's name",
+		"{harness: antigravity, model: gemini-4-neon-high, access: read, limits: {turns: 3}}":   "Antigravity has no such limit; use timeout",
+		"{harness: antigravity, model: gemini-4-neon-high, access: read, args: [--mode, auto]}": "--mode in args",
 	} {
-		_, err := project(t, "vendors: [anthropic, openai]\nharnesses: {mine: {command: [cat]}}\nagents:\n  ok: {harness: echo}\n  a: "+agent+"\n", nil)
+		_, err := project(t, "vendors: [anthropic, openai, google]\nharnesses: {mine: {command: [cat]}}\nagents:\n  ok: {harness: echo}\n  a: "+agent+"\n", nil)
 		if err == nil || !strings.Contains(err.Error(), "agent a: ") && !strings.Contains(err.Error(), "mola.yaml") || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", agent, err)
 		}
 	}
 	if p, err := project(t, "vendors: [openai]\nagents:\n  a: {harness: codex, access: read, effort: high}\n", nil); err != nil || !p.Agents["a"].Isolated() {
+		t.Error(err)
+	}
+	if p, err := project(t, "vendors: [google]\nagents:\n  a: {harness: antigravity, model: gemini-4-neon-high, access: read}\n  b: {harness: antigravity, model: gemini-4-neon-high, access: read, isolate: false}\n", nil); err != nil || !p.Agents["a"].Isolated() || p.Agents["b"].Isolated() {
 		t.Error(err)
 	}
 	// Mola checks these itself, so any harness can have them.

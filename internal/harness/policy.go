@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -41,6 +42,16 @@ type Limiter interface {
 	// Gaps says in plain words what p does not stop, also because of the
 	// agent's own arguments.
 	Gaps(p Policy, args []string) []string
+}
+
+// ModelChecker is a harness that can't take every model name. An error says
+// what it takes.
+type ModelChecker interface{ CheckModel(model string) error }
+
+// DirChecker is a harness that refuses to start in some directories. Its Run
+// makes the same check.
+type DirChecker interface {
+	CheckDirs(context.Context, Request) error
 }
 
 // Supports reports whether h can enforce one field of a policy.

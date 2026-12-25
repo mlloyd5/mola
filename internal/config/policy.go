@@ -162,6 +162,11 @@ func (p *Project) checkHarness(a Agent) error {
 			return fmt.Errorf("harness %s can't enforce %s: %s: %w", a.Harness, f[0], f[1], err)
 		}
 	}
+	if c, ok := h.(harness.ModelChecker); ok {
+		if err := c.CheckModel(a.Model); err != nil {
+			return fmt.Errorf("harness %s: %w", a.Harness, err)
+		}
+	}
 	if l, ok := h.(harness.Limiter); ok {
 		return l.Conflict(a.ForHarness(), a.Args, a.Env)
 	}

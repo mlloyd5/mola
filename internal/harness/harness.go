@@ -32,9 +32,9 @@ type Request struct {
 	Timeout   time.Duration
 	Policy    Policy
 	// Schema asks for an answer that matches this JSON schema. The answer is in
-	// Result.Structured. Claude Code and Codex take one.
+	// Result.Structured. Claude Code, Codex and Antigravity take one.
 	Schema json.RawMessage
-	// Price, if set, is for a CLI that reports tokens but no cost: so far Codex.
+	// Price, if set, is for a CLI that reports tokens but no cost: Codex and Antigravity.
 	Price *Price
 	// Redact, if set, cleans CLI output quoted in errors. It runs before the
 	// text is shortened, so a cut can't leave part of a secret behind.
@@ -68,6 +68,7 @@ type Harness interface {
 var builtins = map[string]Harness{
 	"claude-code": ClaudeCode{},
 	"codex":       Codex{},
+	"antigravity": Antigravity{},
 	"echo":        Echo{},
 	"pi":          Pi{},
 	"opencode":    OpenCode{},
@@ -102,11 +103,13 @@ func (req Request) redact(text string) string {
 	return req.Redact(text)
 }
 
-// quote prepares CLI text for an error: redacted, then cut to its end.
+// quote prepares CLI text for an error: redacted, and with the middle of a long
+// one left out. An adapter puts the exit code and the CLI's own error first,
+// and stderr usually says why at its end.
 func (req Request) quote(text string) string {
 	text = req.redact(text)
 	if len(text) > 2000 {
-		text = strings.ToValidUTF8(text[len(text)-2000:], "")
+		text = strings.ToValidUTF8(text[:600]+" … "+text[len(text)-1400:], "")
 	}
 	return text
 }
