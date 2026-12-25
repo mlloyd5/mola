@@ -39,7 +39,9 @@ func TestFormats(t *testing.T) {
 	} {
 		want := "[REDACTED:" + kind + "]"
 		quoted, _ := json.Marshal("line\n" + v + "\nafter")
-		for _, text := range []string{v, "line\n" + v + "\nafter", "+" + v, `x="` + v + `";`, string(quoted)} {
+		red := "\x1b[1;31m" + v + "\x1b[0m"
+		quotedRed, _ := json.Marshal(red)
+		for _, text := range []string{v, "line\n" + v + "\nafter", "+" + v, `x="` + v + `";`, string(quoted), red, string(quotedRed), `\033[31m` + v + `\033[0m`} {
 			got := s.Redact(text)
 			if strings.Contains(got, v) || strings.Count(got, want) != 1 {
 				t.Errorf("%s: %q -> %q", kind, text, got)

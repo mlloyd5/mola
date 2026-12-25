@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -50,5 +51,30 @@ func TestHookResults(t *testing.T) {
 	}
 	if g := got[2]; g.Check != "[REDACTED:env DEMO_PASSWORD]" {
 		t.Errorf("%+v", g)
+	}
+}
+
+// Tools color what they print, and a color code ends in a letter.
+func TestColoredTokensAreNotSaved(t *testing.T) {
+	ctx := t.Context()
+	s, _ := openT(t)
+	s.Secrets = secret.New(nil, nil)
+	key := "\x1b[31mgh" + "p_" + strings.Repeat("aB3d", 9) + "\x1b[0m"
+	started(t, s, "r")
+	h := HookResult{RunID: "r", Seq: 1, On: "after", Name: "h", Attempt: 1}
+	if err := s.StartHook(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	h.Status, h.Reason = HookRefused, "the diff has "+key
+	if err := s.EndHook(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	hooks, err := s.HookResults(ctx, "r")
+	if err != nil || len(hooks) != 1 || strings.Contains(hooks[0].Reason, "aB3d") || !strings.Contains(hooks[0].Reason, "[REDACTED:github-token]") {
+		t.Errorf("%+v %v", hooks, err)
+	}
+	found, err := s.AddReports(ctx, "r", 1, "s", []Report{{Agent: "a", Complete: true, Findings: []Finding{{Severity: "low", Title: "leaks " + key, File: "a.go", Body: "see " + key}}}})
+	if err != nil || strings.Contains(fmt.Sprint(found), "aB3d") {
+		t.Errorf("%+v %v", found, err)
 	}
 }
