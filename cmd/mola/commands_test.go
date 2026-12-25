@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -179,7 +181,7 @@ func TestStop(t *testing.T) {
 	if err := st.FinishRun(ctx, &store.Run{ID: "ended-1", Status: store.StatusSucceeded, FinishedAt: &done}); err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]string{"new": "first step", "lost": "mola reconcile lost-1", "ended": "isn't running", "none": "not found"} {
+	for id, want := range map[string]string{"new": "first step", "lost": "mola reconcile lost-1", "ended": "isn't running", "none": "not found", "": "is empty"} {
 		if _, err := mola(t, "", "-C", dir, "stop", id); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", id, err)
 		}
@@ -270,5 +272,70 @@ func TestReadOnlyStateDirectory(t *testing.T) {
 		if _, err := mola(t, "", "-C", dir, cmd); err == nil || !strings.Contains(err.Error(), "needs write access to the state directory") {
 			t.Errorf("%s: %v", cmd, err)
 		}
+	}
+}
+
+func TestRemoveProjectWithADash(t *testing.T) {
+	ticketEnv(t)
+	t.Setenv("MOLA_PROJECTS", filepath.Join(t.TempDir(), "projects.yaml"))
+	dir := ticketProject(t, "{}\n")
+	for _, remove := range [][]string{{"-weird"}, {"--", "-weird"}} {
+		if _, err := mola(t, "", "projects", "add", "-name", "-weird", dir); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mola(t, "", append([]string{"projects", "remove"}, remove...)...); err != nil {
+			t.Error(remove, err)
+		}
+		if out, err := mola(t, "", "projects"); err != nil || strings.Contains(out, "weird") {
+			t.Error(remove, out, err)
+		}
+	}
+}
+
+// status starts without a database, and has to notice the first run.
+func TestStatusWatchSeesTheFirstRun(t *testing.T) {
+	dir := flowProject(t)
+	p, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, temp, err := openState(p, true)
+	if err != nil || !temp {
+		t.Fatal(temp, err)
+	}
+	defer st.Close()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	old := os.Stdout
+	os.Stdout = w
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		err := cmdStatus(ctx, p, st, temp, []string{"-watch", "-json"})
+		w.Close()
+		done <- err
+	}()
+	lines := bufio.NewScanner(r)
+	first := lines.Scan() && !strings.Contains(lines.Text(), "r1")
+	db, err := store.Open(filepath.Join(dir, ".mola", "mola.db"))
+	if err == nil {
+		defer db.Close()
+		err = db.CreateRun(ctx, &store.Run{ID: "r1", Flow: "good", EventID: "e", Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()})
+	}
+	seen := false
+	for err == nil && !seen && lines.Scan() {
+		seen = strings.Contains(lines.Text(), "r1")
+	}
+	cancel()
+	for lines.Scan() { // so that it can end
+	}
+	ended := <-done
+	os.Stdout = old
+	if !first || !seen || err != nil || ended != nil {
+		t.Error(first, seen, err, ended)
 	}
 }

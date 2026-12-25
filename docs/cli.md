@@ -580,7 +580,7 @@ The commands under 2 refuse a directory without `mola.yaml`. **The others take a
 - With `ticket`, `plan`, `advance`, `memory`, `findings`, `finding`, `poll`, `run`, `cleanup` and `experiments`, flags can follow the other arguments. With `route`, `calls`, `doctor`, `arms` and `triage` they come first.
 - An argument that a command doesn't expect is an error: `mola flows shop` says `unexpected argument "shop"`.
 
-For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory help`, `mola finding help` or `mola advance help`. `-h` or `--help` after any command prints how to call it and its flags. Help does nothing else, and exits with 0.
+For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory help`, `mola finding help` or `mola advance help`. `-h` or `--help` right after any command, as in `mola run -h`, prints how to call it and its flags. That does nothing else, and exits with 0. After other arguments it can be an error.
 
 ## Inside a run
 

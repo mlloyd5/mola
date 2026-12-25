@@ -63,7 +63,7 @@ The directory after `-C`, in `MOLA_DIR` or in the list of [`mola projects`](cli.
 
 ### `unexpected argument`
 
-The command doesn't take what the message quotes. Look for a missing `-` before a flag, or missing quotes around a text with spaces. `-h` after the command shows what it takes.
+The command doesn't take what the message quotes. Look for a missing `-` before a flag, or missing quotes around a text with spaces. `-h` right after the command shows what it takes.
 
 ### `field ... not found in type`
 

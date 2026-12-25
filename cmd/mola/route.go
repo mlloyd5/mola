@@ -445,9 +445,12 @@ func cmdProjects(args []string, w io.Writer) error {
 		_, err = fmt.Fprintf(w, "added %s  %s\n", displayName(ref.Name), displayName(ref.Dir))
 		return err
 	case "remove":
-		pos, err := plainArgs(args[1:], 1, 1, "projects remove NAME")
-		if err != nil {
-			return err
+		pos := args[1:]
+		if len(pos) != 1 || asksHelp(pos) { // else it is the name, also if it starts with a dash
+			var err error
+			if pos, err = plainArgs(pos, 1, 1, "projects remove NAME"); err != nil {
+				return err
+			}
 		}
 		return config.RemoveProject(pos[0])
 	}

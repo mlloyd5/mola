@@ -91,7 +91,7 @@ Commands:
   arms [-class NAME] [pool] show agent pool (bandit) statistics
   version                the version or commit that mola was built from
 
--v, before the command, logs more. -h after a command prints its flags.
+-v, before the command, logs more. -h right after a command prints its flags.
 
 The project dir defaults to $MOLA_DIR or the current directory; mola ticket,
 plan, advance, memory, findings and finding use $MOLA_PROJECT first, which runs
@@ -170,7 +170,7 @@ func run(args []string) (result error) {
 		return nil
 	}
 	cmd, cargs := rest[0], rest[1:]
-	if cmd == "finding" && len(cargs) > 0 && cargs[0] == "reproduce" {
+	if cmd == "finding" && len(cargs) > 0 && cargs[0] == "reproduce" && !(len(cargs) == 2 && asksHelp(cargs[1:])) {
 		defer func() { result = reproduceErr(result) }()
 	}
 

@@ -353,8 +353,11 @@ func (e exitWith) ExitCode() int { return e.code }
 // with 0 may end with it, not even a mola.yaml that doesn't load.
 func reproduceErr(err error) error {
 	var own exitWith
-	if err == nil || errors.As(err, &own) || errors.Is(err, flag.ErrHelp) {
+	if err == nil || errors.As(err, &own) {
 		return err
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		err = errors.New("ran nothing, because -h asks for help")
 	}
 	return exitWith{err, 2}
 }
