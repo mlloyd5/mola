@@ -75,7 +75,7 @@ Local state refreshes about once a second. While Attention, Work or Plans is ope
 
 For scripting, `status` shows run-level progress. Each unfinished run gets its own row with flow, run ID, current step, kind, visit, elapsed times, completed step count and cost **from completed steps**. A parallel step is one row, not live branch-level progress. The view excludes event data, prompts and outputs. Use `runs`, `show` and `experiments` for history.
 
-Workers send a local SQLite heartbeat every 10 seconds. `stale` means no heartbeat for over 30 seconds, not proof the worker is dead. `unverified` means no step heartbeat yet (including pre-upgrade runs). `finishing` means the displayed step has been recorded. Monitoring does not reclaim, retry or cancel work. Idle trigger polling isn't an executing flow.
+Workers send a local SQLite heartbeat every 10 seconds. `stale` means no heartbeat for over 30 seconds, not proof the worker is dead. `unverified` means no step heartbeat yet (including pre-upgrade runs). `finishing` means the displayed step has been recorded. `stopping` means you asked the run to stop, which its worker does within 10 seconds. A worker that was already running when you upgraded from a version without `s` doesn't see that: its run keeps saying `stopping` and goes on, until you stop the worker with `kill`. Monitoring does not reclaim, retry or cancel work. Idle trigger polling isn't an executing flow.
 
 ## Telemetry and network access
 
