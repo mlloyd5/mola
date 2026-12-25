@@ -178,7 +178,18 @@ func (s scope) recordedCommits(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, strings.TrimSpace(id)) // empty if it isn't a submodule
+		if id = strings.TrimSpace(id); id == "" {
+			continue
+		}
+		// The outer repository doesn't have a submodule's commit. It does have
+		// the tree or file that has taken the submodule's place.
+		kind, _, err := tryGit(ctx, s.outer.root, "cat-file", "-t", id)
+		if err != nil {
+			return nil, err
+		}
+		if kind = strings.TrimSpace(kind); kind != "tree" && kind != "blob" {
+			out = append(out, id)
+		}
 	}
 	return out, nil
 }

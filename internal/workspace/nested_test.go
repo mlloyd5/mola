@@ -109,6 +109,25 @@ func TestSubmoduleThatDisappears(t *testing.T) {
 	}, "protected lib, protected lib/s_test.go"}})
 }
 
+// Files that take a repository's place are compared as files. They are not a
+// submodule at a commit nobody can read.
+func TestRepositoryTurnedIntoFiles(t *testing.T) {
+	vendored := func(dir string) {
+		remove(t, dir, "vendor/dep/.git")
+		run(t, dir, "add", "vendor")
+		run(t, dir, "commit", "-qm", "vendor it")
+	}
+	testGaps(t, nestedRules(nothing), []gap{
+		{"vendored clone", func(dir string) { clone(t, dir, "vendor/dep") }, vendored, ""},
+		{"submodule replaced", func(dir string) { withSubmodule(t, dir) }, func(dir string) {
+			run(t, dir, "rm", "-q", "lib")
+			write(t, dir, "lib/plain.go", "package lib\n")
+			run(t, dir, "add", "lib")
+			run(t, dir, "commit", "-qm", "inline it")
+		}, ""},
+	})
+}
+
 // Repositories in an ignored directory don't ship with the project, and there
 // can be many. So only their files count, which takes few Git processes.
 func TestRepositoryInAnIgnoredDirectory(t *testing.T) {
