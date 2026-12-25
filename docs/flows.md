@@ -32,7 +32,7 @@ mola run hello -set task="a cron schedule"
 ```
 
 ```text
-ok: 1 agents, 1 flows
+ok: 1 agent, 1 flow
 20261225-091844-b387cb  hello  succeeded  steps=1  cost=$0.0000
 ```
 

@@ -105,7 +105,7 @@ For a harness that can't take them, use its own options in `args`. `limits.usd` 
 The call ends as `violation`, its step fails and the error lists the paths. Here a builder with `protect: ["**/*_test.go"]` changed a test:
 
 ```text
-── 1. build (prompt) error → done cost=$0.0120  [1.062s]
+── 1. build (prompt) error cost=$0.0120  [1.062s]
 error: step build: changed during the call, by the agent or by something else (nothing was reverted): protected files: src/a_test.go
 call: builder · violation · 2 turns · session s-1  [405ms]
 ```

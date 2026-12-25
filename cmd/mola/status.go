@@ -55,7 +55,7 @@ func cmdStatus(ctx context.Context, st *store.Store, args []string) error {
 
 func printActivity(out io.Writer, rows []store.Activity, now time.Time) error {
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintf(w, "Mola  %s  ·  %d unfinished runs\n", now.Format(time.TimeOnly), len(rows))
+	fmt.Fprintf(w, "Mola  %s  ·  %s\n", now.Format(time.TimeOnly), count(len(rows), "unfinished run"))
 	if len(rows) > 0 {
 		fmt.Fprintln(w, "FLOW\tSTATE\tRUN\tSTEP\tKIND\tVISIT\tSTEP TIME\tDONE\tCOST\tELAPSED")
 	}

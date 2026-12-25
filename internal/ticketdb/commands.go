@@ -310,6 +310,9 @@ type OpenChildrenError struct {
 }
 
 func (e *OpenChildrenError) Error() string {
+	if e.Open == 1 {
+		return e.ID + " has 1 open child ticket; close it first or force it"
+	}
 	return fmt.Sprintf("%s has %d open child tickets; close them first or force it", e.ID, e.Open)
 }
 

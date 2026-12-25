@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mlloyd5/mola/internal/store"
 )
 
 func flowProject(t *testing.T) string {
@@ -23,6 +26,34 @@ func flowProject(t *testing.T) string {
 		}
 	}
 	return dir
+}
+
+func TestShowEndsAtTheError(t *testing.T) {
+	dir := flowProject(t)
+	out, err := mola(t, "", "-C", dir, "run", "bad")
+	if err == nil {
+		t.Fatal("succeeded")
+	}
+	out, err = mola(t, "", "-C", dir, "show", strings.Fields(out)[0])
+	if err != nil || !strings.Contains(out, "s (shell) error  [") {
+		t.Fatal(out, err)
+	}
+	var b strings.Builder
+	showStep(&store.Store{}, store.StepRecord{Seq: 1, Step: "s", Kind: "parallel", Status: "ok", Judgment: "{\n  \"winner\": 1\n}\n"}, work{}, &b)
+	if !strings.Contains(b.String(), "s (parallel) ok → done") || !strings.Contains(b.String(), "judge: { \"winner\": 1 }\n") {
+		t.Fatal(b.String())
+	}
+}
+
+func TestCountsInWords(t *testing.T) {
+	var b strings.Builder
+	if err := printActivity(&b, make([]store.Activity, 1), time.Now()); err != nil || !strings.Contains(b.String(), "1 unfinished run\n") {
+		t.Fatal(b.String(), err)
+	}
+	dir := flowProject(t)
+	if out, err := mola(t, "", "-C", dir, "validate"); err != nil || out != "ok: 1 agent, 2 flows\n" {
+		t.Fatal(out, err)
+	}
 }
 
 func TestReadOnlyStateDirectory(t *testing.T) {

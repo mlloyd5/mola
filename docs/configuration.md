@@ -99,7 +99,7 @@ mola validate
 ```
 
 ```text
-ok: 6 agents, 1 flows
+ok: 6 agents, 1 flow
 ```
 
 ## Rules for the whole file

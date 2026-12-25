@@ -332,7 +332,7 @@ func TestTicketRefusedWithTicketsLeftInBeads(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(cron, ".beads"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := mola(t, "", "-C", cron, "validate"); err != nil || !strings.Contains(out, "1 flows") {
+	if out, err := mola(t, "", "-C", cron, "validate"); err != nil || !strings.Contains(out, "1 flow") {
 		t.Fatal(out, err)
 	}
 	fails(t, cron, "found Beads tickets", "new", "x")

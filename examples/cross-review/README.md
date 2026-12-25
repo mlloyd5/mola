@@ -19,7 +19,7 @@ mola validate
 ```
 
 ```text
-ok: 2 agents, 1 flows
+ok: 2 agents, 1 flow
 ```
 
 The name and address are only for this copy. The flow makes commits too, and Git wants to know from whom.

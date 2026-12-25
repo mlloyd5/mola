@@ -688,7 +688,7 @@ func TestCloseWithChildren(t *testing.T) {
 	s := openTest(t)
 	epic := mustCreate(t, s, Operator, New{Title: "epic", Type: "epic"})
 	child := mustCreate(t, s, Operator, New{Title: "child", Links: []Link{{Parent, epic.ID}}})
-	if _, err := s.CloseTicket(ctx, Operator, epic.ID, ticket.Guard{}, false, ""); err == nil || !strings.Contains(err.Error(), "1 open child") {
+	if _, err := s.CloseTicket(ctx, Operator, epic.ID, ticket.Guard{}, false, ""); err == nil || !strings.Contains(err.Error(), "1 open child ticket;") {
 		t.Fatal("closed with an open child:", err)
 	}
 	got, err := s.CloseTicket(ctx, Operator, epic.ID, ticket.Guard{}, true, "")

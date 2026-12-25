@@ -1141,7 +1141,7 @@ func (c *ticketCmd) closeFiledBy(ctx context.Context, run, note string, yes bool
 		return err
 	}
 	if !yes {
-		if err := c.confirm(ctx, fmt.Sprintf("Close these %d tickets?", len(filed))); err != nil {
+		if err := c.confirm(ctx, fmt.Sprintf("Close these %s?", countTickets(len(filed)))); err != nil {
 			return err
 		}
 	}

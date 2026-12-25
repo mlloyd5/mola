@@ -147,7 +147,7 @@ mola status [-watch] [-json]
 Shows the runs at work now. `-watch` repeats it every second until you press Ctrl-C, which doesn't stop the runs. `-json` prints a list, one line each time.
 
 ```text
-Mola  02:33:38  ·  1 unfinished runs
+Mola  02:33:38  ·  1 unfinished run
 FLOW  STATE    RUN                     STEP  KIND   VISIT  STEP TIME  DONE  COST     ELAPSED
 f     running  20261225-093336-c9482c  1:s   shell  1      1s         0     $0.0000  1s
 ```
@@ -203,7 +203,7 @@ mola validate [-v]
 Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it finds](flow-reference.md#what-validate-finds), and what it can't.
 
 ```text
-ok: 6 agents, 1 flows
+ok: 6 agents, 1 flow
 ```
 
 ### mola flows

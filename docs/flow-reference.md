@@ -78,7 +78,7 @@ mola run slogan
 ```
 
 ```text
-ok: 1 agents, 1 flows
+ok: 1 agent, 1 flow
 20261225-093146-5a1c0e  slogan  succeeded  steps=9  cost=$0.0000
 ```
 

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -243,7 +244,7 @@ func run(args []string) (result error) {
 		if *verbose {
 			printHooks(proj, scan, os.Stdout)
 		}
-		fmt.Printf("ok: %d agents, %d flows\n", len(proj.Agents), len(proj.Flows))
+		fmt.Printf("ok: %s, %s\n", count(len(proj.Agents), "agent"), count(len(proj.Flows), "flow"))
 		return nil
 	}
 	if cmd == "flows" {
@@ -626,18 +627,19 @@ func showStep(st *store.Store, s store.StepRecord, did work, w io.Writer) {
 	if s.CostUSD > 0 {
 		extra += fmt.Sprintf(" cost=$%.4f", s.CostUSD)
 	}
-	next := s.Next
-	if next == "" {
-		next = "done"
+	// A step with an error ends the run, wherever its edge leads.
+	next := ""
+	if s.Status != "error" {
+		next = " → " + displayName(cmp.Or(s.Next, config.Done))
 	}
-	fmt.Fprintf(w, "\n── %d. %s (%s) %s → %s%s  [%s]\n", s.Seq, displayName(s.Step), s.Kind, s.Status, displayName(next), extra,
+	fmt.Fprintf(w, "\n── %d. %s (%s) %s%s%s  [%s]\n", s.Seq, displayName(s.Step), s.Kind, s.Status, next, extra,
 		s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond))
 	if s.Error != "" {
 		fmt.Fprintf(w, "error: %s\n", displayText(st.Secrets.Redact(s.Error)))
 	}
 	did.show(s.Error, w)
 	if s.Judgment != "" {
-		fmt.Fprintln(w, "judge: "+displayName(truncate(s.Judgment, 2000)))
+		fmt.Fprintln(w, "judge: "+displayName(truncate(oneLine(s.Judgment), 2000)))
 	}
 	// The output of a review is JSON with what was just printed.
 	if out := strings.TrimSpace(s.Output); out != "" && len(did.reports) == 0 {

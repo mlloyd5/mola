@@ -154,7 +154,7 @@ mola status
 This is one look. `-watch` looks every second, until Ctrl-C. `-json` prints one JSON array, or with `-watch` one for each second.
 
 ```text
-Mola  02:21:05  ·  1 unfinished runs
+Mola  02:21:05  ·  1 unfinished run
 FLOW  STATE    RUN                     STEP    KIND   VISIT  STEP TIME  DONE  COST     ELAPSED
 slow  running  20261225-092102-9accf0  1:work  shell  1      3s         0     $0.0000  3s
 ```
