@@ -1,13 +1,71 @@
+---
+title: Hooks and checks
+parent: Guides
+nav_order: 4
+---
+
 # Hooks and checks
 
 A hook is a command of yours that Mola runs around an agent call. `before` hooks decide whether the call may start. `after` hooks decide whether its result is accepted, and can send the agent back to fix it.
 
+<!-- {% raw %} -->
+
+```yaml
+steps:
+  build:
+    agent: builder
+    prompt: "{{ .Event.task }}"
+    after:
+      - {name: tests, run: "make test || exit 1", retries: 2}
+```
+
+After each call by the builder, Mola runs the tests. If they fail, it starts the agent again, up to two more times, and tells it what they printed. If they still fail, the step fails.
+
+**Exit 1 refuses the result. Any other exit code but 0 means that the hook itself is broken**, and the step fails without another try. `make` exits with 2 when a test fails, which is why the command ends with `|| exit 1`.
+
+Try it offline with [the starter project](https://github.com/mlloyd5/mola/tree/main/examples/starter). Its check wants a second attempt. The first command prints the run ID for the second:
+
+```bash
+mola -C examples/starter run hook-demo
+mola -C examples/starter show <run-id>
+```
+
+```text
+── 1. write (prompt) refused → write  [69ms]
+error: after hook says-more refused the result: Too short: say why the change is needed.
+hook: before has-git · pass  [21ms]
+call: dry · ok  [1ms]
+hook: after says-more · refused · exit 1  [13ms]
+   Describe the change.
+
+── 2. write (prompt) ok → done  [96ms]
+hook: before has-git · pass · attempt 2  [29ms]
+call: dry · ok  [1ms]
+hook: after says-more · pass · attempt 2  [9ms]
+...
+```
+
+[examples/guarded-change](https://github.com/mlloyd5/mola/tree/main/examples/guarded-change) is a whole project with hooks and `protect`, also offline.
+
+**Hooks check the work, not the agent's honesty.** They run your commands, so they catch wrong results and mistakes. An agent that can write anywhere on the machine can still get around them. Give it [limits](agent-limits.md) as well.
+
+- [For one step or for every flow](#for-one-step-or-for-every-flow)
+- [Fields](#fields)
+- [Results](#results), [retries](#retries) and [parallel steps](#parallel-steps)
+- [Where a hook runs](#where-a-hook-runs), and the variables it gets
+- [If the files change](#if-the-files-change)
+- [Checks that a ticket chooses](#checks-that-a-ticket-chooses)
+
+## For one step or for every flow
+
+A hook in a step is for that step. One in `mola.yaml` is for every agent call that it matches, in all flows. A check is a command with a name, so that several hooks can run it:
+
 ```yaml
 # mola.yaml
-checks:                                # commands with a name, for hooks to run
+checks:
   test: {run: "go test ./...", timeout: 10m}
 
-hooks:                                 # around every agent call that matches, in all flows
+hooks:
   - {name: on-branch, on: before, run: ./scripts/on-branch.sh, match: {access: [edit, full]}}
   - {name: tests, on: after, check: test, match: {agent: [builder]}, retries: 2, optional: true}
 ```
@@ -27,16 +85,11 @@ steps:
     skip_hooks: [tests]                # only hooks marked optional
 ```
 
-```bash
-mola validate -v                 # the hooks around every agent call, with their commands
-mola show <run-id>               # each step with its calls and hooks
-mola calls -hooks <run-id>       # hook results as JSON
-mola -C examples/starter run hook-demo   # an offline example
-```
-
-A project without `checks` or hooks runs as it did before.
-
-**Hooks check the work, not the agent's honesty.** They run your commands, so they catch wrong results and mistakes. An agent that can write anywhere on the machine can still get around them. Give it [limits](agent-limits.md) as well.
+| Command | What it shows |
+|---|---|
+| `mola validate -v` | The hooks around every agent call, with their commands |
+| `mola show <run-id>` | Each step with its calls and hooks |
+| `mola calls -hooks <run-id>` | Hook results as JSON |
 
 ## Fields
 
@@ -75,15 +128,15 @@ checks:
 
 **A process that a hook leaves running** isn't stopped or waited for. If it still holds the hook's output, as in `npm run dev &`, Mola gives up on that output after 6 seconds and goes by the hook's exit code. Redirect it to avoid the wait: `npm run dev >dev.log 2>&1 &`.
 
-A [pool](../README.md#agent-pools) learns nothing from a call that a `before` hook stopped or whose `after` hook broke. If that ends a parallel step before a branch was chosen, it learns nothing from the other branches that passed either. With `reward: run`, a refusal alone is no loss: the pool learns how the whole run ended, also for the attempts that were refused on the way. With the other rewards, a refused branch of a parallel step earns 0.
+A [pool](pools.md) learns nothing from a call that a `before` hook stopped or whose `after` hook broke. If that ends a parallel step before a branch was chosen, it learns nothing from the other branches that passed either. With `reward: run`, a refusal alone is no loss: the pool learns how the whole run ended, also for the attempts that were refused on the way. With the other rewards, a refused branch of a parallel step earns 0.
 
-The reason for a refusal is the end of what the command printed, up to 4 KB, with [secrets](../README.md#secrets-in-saved-data) replaced. It is saved as the step's error, so `mola memory search` finds it.
+The reason for a refusal is the end of what the command printed, up to 4 KB, with [secrets](security.md) replaced. It is saved as the step's error, so `mola memory search` finds it.
 
 ### Retries
 
 A refused step is visited again. The agent starts a new session with the same prompt, and a section at the end that says which hook refused and why. `.Last`, `MOLA_LAST_STEP` and `MOLA_LAST_OUTPUT_FILE` are still the step before, not the refused attempt. Whatever the last attempt changed is still there, so a `before` hook that wants a clean checkout refuses every second attempt.
 
-- Every attempt is a visit. It counts towards `max_visits`, `max_steps`, `max_cost_usd` and the objective's budget. `validate` refuses a `max_visits` that is too low for the retries.
+- Every attempt is a visit. It counts towards `max_visits`, `max_steps`, `max_cost_usd` and the objective's budget. `validate` refuses a `max_visits` that is too low for the retries, but not a `max_steps`: leave room there for each retry, or the run ends as `limit`.
 - `retries` is per step and hook, for the whole run. A flow that loops back to the step doesn't get new ones.
 - `before` hooks run again. `MOLA_HOOK_ATTEMPT` is 2 for the first retry.
 - A refused visit has status `refused` in `mola show`. The last one, when no retries are left, has `error`.
@@ -100,11 +153,11 @@ In a named experiment or with `checkpoint: tracked`, the patch is saved after th
 
 A hook runs in the directory the agent worked in: the call's workdir, or the branch's worktree. That is where the changes are, and `go test ./...` tests them.
 
-**Its script comes from the project directory.** If `run` starts with a relative path (comments before it don't count), such as `./scripts/check.sh` or `scripts/check.sh`, Mola runs the copy next to `mola.yaml`, not the one in the worktree that the agent may have edited. So a script should use the current directory or `$MOLA_WORKDIR`. One that starts with `cd "$(dirname "$0")/.."` checks the project's own checkout and passes without looking at the agent's work. `gradlew` does the same: use `./gradlew -p "$MOLA_WORKDIR" test`.
+**Its script comes from the project directory**, so an agent in a worktree can't replace it. If `run` starts with a relative path (comments before it don't count), such as `./scripts/check.sh` or `scripts/check.sh`, Mola runs the copy next to `mola.yaml`, not the one in the worktree that the agent may have edited. So a script should use the current directory or `$MOLA_WORKDIR`. One that starts with `cd "$(dirname "$0")/.."` checks the project's own checkout and passes without looking at the agent's work. `gradlew` does the same: use `./gradlew -p "$MOLA_WORKDIR" test`.
 
 Only the first word is replaced. In `sh scripts/check.sh` or `./a.sh && ./b.sh`, `scripts/check.sh` and `./b.sh` come from the workdir; write `"$MOLA_PROJECT/scripts/check.sh"` instead. `mola validate` warns about both mistakes where it can recognize them, and about a script that doesn't exist or that it can't identify.
 
-Hooks get the [variables of every script](../README.md#templates), `MOLA_BRANCH_INDEX` and the others in a parallel step, and:
+Hooks get the [variables of every script](templates.md), `MOLA_BRANCH_INDEX` and the others in a parallel step, and:
 
 | Variable | |
 |---|---|
@@ -154,7 +207,7 @@ The warnings are a guess from the text of the command. No warning doesn't mean t
 
 Mola doesn't follow what a script or command uses in turn: a `Makefile` or config file, the scripts in `package.json` that `npm run` and `bun run` start by name, the modules it imports, the tests. `mola validate` doesn't warn about these either. An agent can make `make test` pass by editing the `Makefile`. List such files under [`protect`](agent-limits.md#fields).
 
-What a `before` hook changes, including commits, isn't held against the agent. Mola records the workspace after those hooks and before the call. Git filters are different: Mola runs only those that were there when the first agent with limits started, after its `before` hooks. See [Filters](agent-limits.md#filters).
+What a `before` hook changes, including commits, isn't held against the agent. Mola records the workspace after those hooks and before the call. Git filters are different: Mola runs only those that it knew when the first agent with limits started, after its `before` hooks. A later `before` hook can't add one to a repository's config, but in a worktree that Mola made it can choose among those that Mola knows. See [Filters](agent-limits.md#filters).
 
 After that agent, Mola creates worktrees with Git hooks off. So what a project needs in a new worktree, such as an install or a link to `.env`, belongs in a `before` hook, not in `post-checkout`. See [New worktrees](agent-limits.md#new-worktrees).
 
@@ -168,3 +221,5 @@ after:
 ```
 
 `validate` checks its syntax. It can only choose among the `checks` in `mola.yaml`. An unknown name is a broken hook. **An empty one means there is nothing to run**, and the hook leaves no result. For a check that must always run, write its name.
+
+<!-- {% endraw %} -->

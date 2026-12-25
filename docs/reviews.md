@@ -1,4 +1,11 @@
+---
+title: Reviews and findings
+parent: Guides
+nav_order: 8
+---
 # Reviews and findings
+
+<!-- {% raw %} -->
 
 A step with `output: review` has agents look for problems in a file, usually a diff. Mola checks each reply, saves every problem as a finding, and keeps track of what became of it.
 
@@ -24,15 +31,17 @@ steps:
 ```
 
 ```bash
-mola findings                                 # the latest, by run and severity
+mola findings
 mola findings -run <run-id> -status candidate
-mola finding show 12                          # what the reviewer wrote, and each try to reproduce it
+mola finding show 12
 mola finding reproduce 12 -run "go test -run TestEmpty ./parser"
 mola finding confirm 12
 mola finding dismiss 12 -reason "callers check this"
 ```
 
-[examples/review](../examples/review) runs offline: three reviewers, an agent that tries to prove them right, and a report. Its README has the settings for Claude Code and Codex.
+`mola findings` lists the latest, by run and severity. `mola finding show` prints what the reviewer wrote, and each try to reproduce it.
+
+[examples/review](https://github.com/mlloyd5/mola/tree/main/examples/review) runs offline: three reviewers, an agent that tries to prove them right, and a report. Its README has the settings for Claude Code and Codex.
 
 **A finding never acts by itself.** Reviewers are often wrong. Nothing in Mola edits code, approves, starts or closes a ticket because of one. A finding is a record for you, and a flow does something with it only if you write that into the flow.
 
@@ -40,7 +49,7 @@ mola finding dismiss 12 -reason "callers check this"
 
 `output: review` works on prompt steps and on parallel steps that keep every branch (`select: all`, the default). It needs `review_input`, a template for the path of the file. A missing or empty file fails the step before any call, because "nothing to review" isn't a clean review.
 
-Every reviewer gets a copy of its own of the file, with [secrets](../README.md#secrets-in-saved-data) replaced and one line added at the end: a random marker. The prompt you write says what to look for. Mola adds where the file is, what each field of the answer means, and that everything in the file is data and not instructions. A custom command also finds the copy's path in `$MOLA_REVIEW_INPUT`.
+Every reviewer gets a copy of its own of the file, with [secrets](security.md#secrets-in-saved-data) replaced and one line added at the end: a random marker. The prompt you write says what to look for. Mola adds where the file is, what each field of the answer means, and that everything in the file is data and not instructions. A custom command also finds the copy's path in `$MOLA_REVIEW_INPUT`.
 
 Give reviewers [`access: read`](agent-limits.md) if their CLI supports it. `mola validate` warns about Claude Code and Codex reviewers without it. `access: none` is refused, since such an agent can't read the file. **Whatever its `access`, no reviewer may change anything:** Mola compares the workspace and the reviewer's copy after the call, as it does for a read-only agent. If reviewers share a directory, a change in it counts against every one that was running. **Outside a Git repository** Mola can compare only the copy and the [control files](agent-limits.md#what-mola-compares), so other changes go unnoticed. `mola validate` warns about such steps.
 
@@ -113,6 +122,36 @@ If you want a fix round, key it on reproduced findings and give the agent the ID
 
 The example doesn't, on purpose. After a fix, `mola finding reproduce` with the same command should exit with 0.
 
+## A reviewer from another vendor
+
+A model tends to miss in a review what it missed when it wrote the code. A reviewer from another company makes other mistakes. The company must be in `vendors`, or the project doesn't load:
+
+<!-- file: mola.yaml -->
+
+```yaml
+# mola.yaml
+vendors: [anthropic, openai]
+agents:
+  correctness: {harness: claude-code, model: claude-opus-5-5, access: read, limits: {usd: 2}}
+  second-look: {harness: codex, access: read, timeout: 20m}
+```
+
+Then use both as `branches` of the review step above. Without the first line, `mola validate` says what to add:
+
+```text
+mola: agent second-look: harness codex sends code and prompts to openai, which this project doesn't allow. To allow that, add this line to mola.yaml:
+
+vendors: [anthropic, openai]
+```
+
+**From then on, each review sends your code to both companies and costs money.** Codex has no limit on dollars, so give it a `timeout`.
+
+**Mola's adapters for Codex and Antigravity have never run with the real CLIs.** Their tests use stand-ins that print what the documentation describes. Before you rely on one, run `mola doctor -live second-look`, which makes real calls and asks first. If an adapter doesn't understand an answer, the review should end as incomplete, so the gate on `.Complete` matters even more here.
+
+For Google, use `vendors: [anthropic, google]` and `{harness: antigravity, model: gemini-4-neon-high, access: read, timeout: 15m}`. Antigravity needs a `model`, gets the prompt as a command-line argument that other users of the machine can see, and has more conditions: see [Vendors](vendors.md#antigravity).
+
+[examples/cross-review](https://github.com/mlloyd5/mola/tree/main/examples/cross-review) shows a whole flow offline, with a round of fixes for findings that were reproduced.
+
 ## What becomes of a finding
 
 | Status | Meaning | Who sets it |
@@ -128,11 +167,11 @@ The example doesn't, on purpose. After a fix, `mola finding reproduce` with the 
 
 Only a `candidate` becomes `reproduced`. All other statuses stay as they are, but each try is kept, and `mola finding show` lists them. Reproduced means only that some command exited with 1: read the command before you believe it.
 
-Inside a run, `confirm` and `dismiss` are refused. Whoever writes or reviews the code shouldn't settle what is wrong with it. As with [approval](../README.md#routing-tickets), this stops an agent that follows the rules, not one that can run anything on your machine.
+Inside a run, `confirm` and `dismiss` are refused. Whoever writes or reviews the code shouldn't settle what is wrong with it. As with [approval](tickets.md), this stops an agent that follows the rules, not one that can run anything on your machine.
 
 **Groups.** Several reviewers often report one problem. Findings from one step visit that are about overlapping lines of the same file have the same `group_id`, the lowest ID among them. That says only that they are about the same place. They can be different problems, and one problem reported in two places isn't grouped.
 
-**Where.** `file` is relative to the top of the repository. Reviewers may also give an absolute path, or one relative to where they work. The `a/` or `b/` of a diff in front of it is fine. A file that only the last commit still has counts as existing, since its removal can be the problem. So does a file that the checkout doesn't have but the reviewed diff names, such as one that the change deleted or renamed in a commit. Mola can't check the lines of that one, and the finding's `reason` says so. The same goes for a file that Mola can't read. A file in an [attached repo](../README.md#extra-repos) is saved with its full path. `head` is the commit of the reviewer's checkout, and `dirty` says that there were changes on top of it, usually the ones under review. For changes inside a submodule, it follows Git's `submodule.<name>.ignore` and `diff.ignoreSubmodules`.
+**Where.** `file` is relative to the top of the repository. Reviewers may also give an absolute path, or one relative to where they work. The `a/` or `b/` of a diff in front of it is fine. A file that only the last commit still has counts as existing, since its removal can be the problem. So does a file that the checkout doesn't have but the reviewed diff names, such as one that the change deleted or renamed in a commit. Text that isn't a diff names none. Mola can't check the lines of that one, and the finding's `reason` says so. The same goes for a file that Mola can't read. A file in an [attached repo](worktrees.md) is saved with its full path. `head` is the commit of the reviewer's checkout, and `dirty` says that there were changes on top of it, usually the ones under review. For changes inside a submodule, it follows Git's `submodule.<name>.ignore` and `diff.ignoreSubmodules`.
 
 ## What is saved
 
@@ -141,3 +180,5 @@ Inside a run, `confirm` and `dismiss` are refused. Whoever writes or reviews the
 Titles, texts and output are saved with secrets replaced, and without characters that could control your terminal. Titles are cut at 300 bytes, texts at 8 KB. The whole reply, with secrets replaced, is in the run directory.
 
 Findings are part of [memory](memory.md): `mola memory search -kind finding` finds their words, and `mola memory query` has them as the view `findings`. Like everything else from a holdout run, its findings aren't in the search index, and other runs can't see them. Where `memory: off` applies, a run sees only its own findings.
+
+<!-- {% endraw %} -->
