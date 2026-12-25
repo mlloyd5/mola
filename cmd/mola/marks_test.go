@@ -151,6 +151,35 @@ func TestFailuresAreMarkedOnTheirOwnList(t *testing.T) {
 	}
 }
 
+// Quitting kills a decision that is under way, so q asks for another q.
+func TestQuitWaitsForADecision(t *testing.T) {
+	c, _ := onWork(t, "One", "Two")
+	quits := func(cmd tea.Cmd) bool {
+		if cmd == nil {
+			return false
+		}
+		_, ok := cmd().(tea.QuitMsg)
+		return ok
+	}
+	for _, key := range []tea.KeyPressMsg{{Code: 'q', Text: "q"}, {Code: 'c', Mod: tea.ModCtrl}} {
+		c.press("*")
+		done := c.decideBatch("a")
+		if quits(c.update(key)) || !strings.Contains(c.text(), "Working: approve (2). Press q again to quit now, which can stop it part way") {
+			t.Fatal(c.text())
+		}
+		if !quits(c.update(key)) {
+			t.Fatal("the second key did not quit")
+		}
+		c.update(done())
+		if !quits(c.update(key)) {
+			t.Fatal("asked after the decision was done")
+		}
+		c.create("web", ticketdb.New{Title: "Three", Type: "task"})
+		c.create("web", ticketdb.New{Title: "Four", Type: "task"})
+		c.refresh()
+	}
+}
+
 // Enter waits for the end of the list like y, and arrows scroll while typing.
 func TestBatchCloseIsReadToTheEnd(t *testing.T) {
 	var titles []string

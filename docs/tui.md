@@ -77,7 +77,7 @@ Some questions also take a line of text: a reason when closing a ticket, or a ma
  enter go ahead   esc cancel   ctrl+u clear
 ```
 
-While a decision is being carried out, the message line says `Working:` and the decision's name. You can change screens, but other decisions and `d` do nothing until it finishes, although their hints stay visible. Most decisions are checked again at that point: if the item has since changed, the decision fails with a reason and changes nothing.
+While a decision is being carried out, the message line says `Working:` and the decision's name. You can change screens, but other decisions and `d` do nothing until it finishes, although their hints stay visible. Quitting would stop it part way, so the first `q` or `Ctrl-C` only says so and the second one quits. Most decisions are checked again at that point: if the item has since changed, the decision fails with a reason and changes nothing.
 
 ## Deciding for several rows
 
@@ -860,5 +860,5 @@ Run timelines lose durations, costs and scores at this width. Full Runs rows nee
 | `↓`, `↑` | Question with a list | Scroll the list |
 | Any other key | Question | Cancel |
 | `Enter`, `Esc` | Question with text | Go ahead, cancel |
-| `Ctrl-C` | Everywhere | Quit, including from a question |
-| `q` | Everywhere, except while typing text | Quit, including from a question |
+| `Ctrl-C` | Everywhere | Quit, including from a question. Press it twice while a decision is being carried out |
+| `q` | Everywhere, except while typing text | The same |

@@ -68,6 +68,7 @@ type dashboard struct {
 	tab, pos, width, height int
 	selected, back          string // row keys: current, and to return to
 	loading, busy           bool
+	leaving                 bool // q was pressed while busy
 	message                 string
 	confirm                 *prompt
 	marked                  map[string]mark // rows chosen with space, by key
@@ -378,6 +379,11 @@ func (m dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		key := v.String()
 		typing := m.confirm != nil && m.confirm.input != ""
 		if key == "ctrl+c" || key == "q" && !typing {
+			if m.busy && !m.leaving {
+				m.leaving = true
+				m.message += ". Press q again to quit now, which can stop it part way"
+				break
+			}
 			return m, tea.Quit
 		}
 		if typing {

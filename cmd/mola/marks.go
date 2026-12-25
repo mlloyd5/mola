@@ -373,7 +373,7 @@ func (m *dashboard) carryOut(p prompt) tea.Cmd {
 // decided shows what came of a decision and marks the rows it failed on
 // again, unless another list has been opened meanwhile.
 func (m *dashboard) decided(d decision) {
-	m.busy, m.message = false, d.message
+	m.busy, m.leaving, m.message = false, false, d.message
 	if len(d.failed) == 0 || d.tab != m.tab || m.tab > tabWork && d.eng != m.eng {
 		return
 	}
