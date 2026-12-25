@@ -68,7 +68,8 @@ type Agent struct {
 	Env     map[string]string `yaml:"env"`
 	Timeout Duration          `yaml:"timeout"`
 	// Omitted from fingerprints when empty so existing agents keep theirs.
-	Repos []string `yaml:"repos" json:",omitempty"` // repos this agent can use
+	Repos  []string         `yaml:"repos" json:",omitempty"` // repos this agent can use
+	Policy `yaml:",inline"` // what this agent may do (see policy.go)
 
 	// pool
 	ByTask          bool      `yaml:"by_task"`
@@ -153,6 +154,7 @@ type Flow struct {
 	Vars        map[string]any `yaml:"vars"`
 	Start       string         `yaml:"start"`
 	Limits      Limits         `yaml:"limits"`
+	Memory      string         `yaml:"memory"` // on | off, as for agents
 	Steps       []*Step        `yaml:"-"`
 	byID        map[string]*Step
 	written     map[string]any // the file's YAML, for CouncilHash
@@ -445,6 +447,9 @@ func (p *Project) validate() error {
 		if _, ok := p.Harnesses[a.Harness]; !ok && !harness.IsBuiltin(a.Harness) {
 			return fmt.Errorf("agent %s: unknown harness %q", name, a.Harness)
 		}
+		if err := p.validatePolicy(a); err != nil {
+			return fmt.Errorf("agent %s: %w", name, err)
+		}
 	}
 	for name, h := range p.Harnesses {
 		if len(h.Command) == 0 {
@@ -490,6 +495,9 @@ func (p *Project) validateFlow(fl *Flow) error {
 	}
 	if (l.MaxObjectiveCost > 0) != (l.ReserveUSD > 0) || l.ReserveUSD > l.MaxObjectiveCost {
 		return fmt.Errorf("max_objective_cost_usd requires a positive reserve_usd within the limit")
+	}
+	if err := checkMemory(fl.Memory); err != nil {
+		return err
 	}
 	if fl.Trigger.Every < 0 {
 		return fmt.Errorf("trigger: every must not be negative")

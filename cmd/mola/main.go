@@ -43,6 +43,7 @@ Commands:
   validate               load and check the project; warn about secrets in its YAML
   scan                   fail if stdin contains a likely secret (never prints it)
   flows                  list flows and their triggers
+  agents [name...]       what each agent may do, and what enforces it
   route [-json] [-all]   dry run: where each open ticket would go, and why
   route <ticket>         show how every routing rule judged one ticket
   ticket <command>       native tickets: new, show, list, ready, search, context,
@@ -204,11 +205,17 @@ func run(args []string) (result error) {
 		if len(warnings) > 0 {
 			fmt.Fprintln(os.Stderr, "Export credentials before starting mola instead; agents and scripts inherit them.")
 		}
+		if err := warnLimits(context.Background(), proj); err != nil {
+			return err
+		}
 		fmt.Printf("ok: %d agents, %d flows\n", len(proj.Agents), len(proj.Flows))
 		return nil
 	}
 	if cmd == "flows" {
 		return listFlows(proj)
+	}
+	if cmd == "agents" {
+		return cmdAgents(proj, scan, cargs, os.Stdout)
 	}
 	// Before openState: tickets never open or create mola.db.
 	if cmd == "ticket" {

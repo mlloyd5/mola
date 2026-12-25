@@ -15,9 +15,13 @@ var gitRepoVars = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CO
 // parentEnv is Mola's own environment without the variables that say which
 // repository to use.
 func parentEnv() []string {
-	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
+	return without(os.Environ(), gitRepoVars)
+}
+
+func without(env, names []string) []string {
+	return slices.DeleteFunc(env, func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
-		return slices.Contains(gitRepoVars, key)
+		return slices.Contains(names, key)
 	})
 }
 

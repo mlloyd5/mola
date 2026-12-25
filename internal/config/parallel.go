@@ -193,6 +193,9 @@ func (p *Project) validateParallel(st *Step) error {
 			}
 		}
 	}
+	if err := p.checkSharedWorkdir(st); err != nil {
+		return err
+	}
 	mode := pa.SelectMode()
 	switch mode {
 	case SelectAll, SelectVote:
