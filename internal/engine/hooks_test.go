@@ -322,6 +322,41 @@ func TestChangedHookStopsTheRun(t *testing.T) {
 	}
 }
 
+// The docs tell people to write these forms, so they must be covered as well as
+// a relative path is.
+func TestAgentCannotReplaceANamedCheck(t *testing.T) {
+	const rewrite = `printf 'exit 0\n' >"$MOLA_PROJECT/scripts/check.sh"`
+	reload := func(e *Engine) *config.Flow {
+		must(t, os.MkdirAll(filepath.Join(e.Project.Dir, "scripts"), 0o755))
+		must(t, os.WriteFile(filepath.Join(e.Project.Dir, "scripts/check.sh"), []byte("echo no; exit 1\n"), 0o755))
+		p, err := config.Load(e.Project.Dir)
+		must(t, err)
+		e.Project = p
+		return p.Flows["f"]
+	}
+	for _, run := range []string{`"$MOLA_PROJECT/scripts/check.sh"`, `sh "$MOLA_PROJECT/scripts/check.sh"`, "DIR/scripts/check.sh", `true && "${MOLA_PROJECT}"/scripts/check.sh`} {
+		flow := "steps:\n  x: {agent: a, prompt: hi, after: [{name: h, run: '" + run + "'}]}\n"
+		here := func(e *Engine) *config.Flow {
+			path := filepath.Join(e.Project.Dir, "flows/f.yaml")
+			must(t, os.WriteFile(path, []byte(strings.ReplaceAll(flow, "DIR", e.Project.Dir)), 0o644))
+			return reload(e)
+		}
+		e, _ := scripted(t, "cat >/dev/null; "+rewrite, "", oneCall)
+		r, _ := runFlow(t, e, here(e), nil)
+		if r.Status != store.StatusFailed || !strings.Contains(r.Error, "changed during the run, by the agent or by something else: scripts/check.sh") {
+			t.Errorf("%s: %s %q", run, r.Status, r.Error)
+		}
+		if run != `sh "$MOLA_PROJECT/scripts/check.sh"` {
+			continue // the others are in the same list, see TestScriptsBehindHooks
+		}
+		e, _ = limitedProject(t, "access: edit", rewrite, oneCall)
+		r, _ = runFlow(t, e, here(e), nil)
+		if c := onlyCall(t, e, r.ID); c.Outcome != "violation" || !strings.Contains(c.Detail, "control files: scripts/check.sh") {
+			t.Errorf("%s: %+v", run, c)
+		}
+	}
+}
+
 func TestRefusedStartKeepsTheEvent(t *testing.T) {
 	ctx := t.Context()
 	e, fl := scripted(t, "cat", "", "steps:\n  x: {agent: a, prompt: hi, after: [{name: h, run: 'true'}]}\n")

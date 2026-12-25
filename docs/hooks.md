@@ -114,12 +114,19 @@ They don't get the agent's own `env`.
 
 ## If the files change
 
-An agent that works in the project directory could change the script that checks it. So Mola remembers `mola.yaml`, the flow's file and the scripts that hooks and checks start with as they were when it loaded them, and compares them before a run and before each hook:
+An agent that works in the project directory could change the script that checks it. So Mola remembers `mola.yaml`, the flow's file and the scripts that hooks and checks run as they were when it loaded them, and compares them before a run and before each hook:
 
 - **Before the run**, `mola serve` refuses to start it: "config changed since mola started; restart it". The event stays queued.
 - **During the run**, the run stops: "changed during the run". It doesn't matter who made the change, so don't edit these files while such a flow is running.
 
 This applies only to flows with hooks. For an agent with [`access`](agent-limits.md), the scripts are also control files: changing one ends the call as `violation`.
+
+The scripts are those in the project directory that a `run` names in one of these ways:
+
+- a relative path as the first word: `./scripts/check.sh`
+- a path that starts with `$MOLA_PROJECT/`, `$HOME/` or `~/`, or an absolute one, if it is a command (`make && "$MOLA_PROJECT/scripts/check.sh"`), if an interpreter runs it (`sh "$MOLA_PROJECT/scripts/check.sh"`), or if the file is executable
+
+A file that the command only reads or writes, as in `grep -q done "$MOLA_PROJECT/notes.md"`, may change. A script that is named another way, such as through a variable of your own or after `cd "$MOLA_PROJECT"`, **isn't compared**, and neither is one outside the project directory.
 
 Mola doesn't follow what a script or command uses in turn: a `Makefile`, a config file, the tests themselves. An agent can make `make test` pass by editing the `Makefile`. List such files under [`protect`](agent-limits.md#fields).
 
@@ -134,4 +141,4 @@ after:
   - {name: acceptance, check: "{{ .Event.check }}", retries: 2}
 ```
 
-It can only choose among the `checks` in `mola.yaml`. An unknown name is a broken hook. **An empty one means there is nothing to run**, and the hook leaves no result. For a check that must always run, write its name.
+`validate` checks its syntax. It can only choose among the `checks` in `mola.yaml`. An unknown name is a broken hook. **An empty one means there is nothing to run**, and the hook leaves no result. For a check that must always run, write its name.

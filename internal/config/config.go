@@ -44,6 +44,7 @@ type Project struct {
 
 	written written
 	loaded  map[string]string // files as Load read them, for Changed
+	scripts []string          // that hooks and checks run, relative to Dir
 }
 
 // Settings are project-wide knobs from mola.yaml.

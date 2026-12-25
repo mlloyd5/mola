@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"text/template"
 	"time"
 
 	"github.com/mlloyd5/mola/internal/harness"
@@ -213,18 +214,6 @@ func (p *Project) hookRuns() []hookRun {
 	return out
 }
 
-// hookScripts are the project's own scripts that hooks and checks start with,
-// relative to the project directory.
-func (p *Project) hookScripts() []string {
-	var out []string
-	for _, r := range p.hookRuns() {
-		if path, _, err := hookScript(r.run); err == nil && path != "" && !slices.Contains(out, path) {
-			out = append(out, path)
-		}
-	}
-	return out
-}
-
 // fingerprint names a file's content, "" if it can't be read.
 func fingerprint(path string) string {
 	b, err := os.ReadFile(path)
@@ -236,11 +225,17 @@ func fingerprint(path string) string {
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
-// recordScripts completes what Load read, for Changed.
+// recordScripts completes what Load read, for Changed. The list is made once:
+// an agent that removes a script must not take it off the list.
 func (p *Project) recordScripts() {
-	for _, path := range p.hookScripts() {
-		path = filepath.Join(p.Dir, path)
-		p.loaded[path] = fingerprint(path)
+	for _, r := range p.hookRuns() {
+		for _, path := range p.scriptsIn(r.run) {
+			if !slices.Contains(p.scripts, path) {
+				p.scripts = append(p.scripts, path)
+			}
+			path = filepath.Join(p.Dir, path)
+			p.loaded[path] = fingerprint(path)
+		}
 	}
 }
 
@@ -253,7 +248,7 @@ func (p *Project) Changed(fl *Flow) []string {
 		return nil
 	}
 	files := []string{filepath.Join(p.Dir, "mola.yaml"), fl.Path}
-	for _, path := range p.hookScripts() {
+	for _, path := range p.scripts {
 		files = append(files, filepath.Join(p.Dir, path))
 	}
 	var out []string
@@ -345,8 +340,8 @@ func (p *Project) validateStepHooks(st *Step, project map[string]ProjectHook) er
 
 // validateHook checks a hook and names it after its check if it has no name.
 func (p *Project) validateHook(h *Hook, on string) error {
-	template := strings.Contains(h.Check, "{{")
-	if h.Name == "" && !template {
+	filled := strings.Contains(h.Check, "{{")
+	if h.Name == "" && !filled {
 		h.Name = h.Check
 	}
 	if h.Name == "" {
@@ -364,7 +359,13 @@ func (p *Project) validateHook(h *Hook, on string) error {
 	if (strings.TrimSpace(h.Run) == "") == (h.Check == "") {
 		return fail("needs exactly one of run or check")
 	}
-	if _, ok := p.Checks[h.Check]; h.Check != "" && !template && !ok {
+	if filled {
+		// Otherwise it would fail only after the agent was paid.
+		if _, err := template.New(h.Name).Funcs(TemplateFuncs).Parse(h.Check); err != nil {
+			return fail("check: %w", err)
+		}
+	}
+	if _, ok := p.Checks[h.Check]; h.Check != "" && !filled && !ok {
 		return fail("unknown check %q", h.Check)
 	}
 	if h.Retries < 0 || h.Retries > maxRetries {
@@ -380,7 +381,9 @@ func (p *Project) validateHook(h *Hook, on string) error {
 }
 
 // flowData finds a command that expects to be filled in like a shell step's.
-var flowData = regexp.MustCompile(`\{\{-?[^}]*\.(Event|Steps|Last|Vars|Repos|Run|Flow|Iteration|Branch)`)
+// Other tools have templates too, such as docker's {{.State.Running}}, so it
+// wants a whole field name of a Context at the start of its chain.
+var flowData = regexp.MustCompile(`\{\{([^}]*[^\w)\]}])?\.(Event|EventID|Steps|Last|Vars|Repos|RunID|RunDir|Flow|Iteration|Branch)\b`)
 
 func checkHookRun(run string, timeout Duration) error {
 	if timeout < 0 {
@@ -424,11 +427,8 @@ func (p *Project) checkVisits(fl *Flow) error {
 	return nil
 }
 
-var (
-	// ownDir finds a script that works out where it is itself.
-	ownDir      = regexp.MustCompile(`dirname[^\n]{0,20}\$\{?(0|BASH_SOURCE)|\$\{(0|BASH_SOURCE(\[0\])?)%|=\$0\b`)
-	interpreter = regexp.MustCompile(`^(sh|bash|zsh|dash|python[0-9.]*|node|ruby|perl)$`)
-)
+// ownDir finds a script that works out where it is itself.
+var ownDir = regexp.MustCompile(`dirname[^\n]{0,20}\$\{?(0|BASH_SOURCE)|\$\{(0|BASH_SOURCE(\[0\])?)%|=\$0\b`)
 
 // HookWarnings lists hooks and checks that would do something else than they
 // seem to.
@@ -436,8 +436,7 @@ func (p *Project) HookWarnings() []string {
 	elsewhere := slices.ContainsFunc(p.Uses(), func(u Use) bool { return u.Worktree || u.Dir != p.Dir })
 	var out []string
 	for _, r := range p.hookRuns() {
-		path, rest, _ := hookScript(r.run)
-		if path != "" {
+		for _, path := range p.scriptsIn(r.run) {
 			b, err := os.ReadFile(filepath.Join(p.Dir, path))
 			switch {
 			case err != nil:
@@ -445,10 +444,8 @@ func (p *Project) HookWarnings() []string {
 			case elsewhere && ownDir.Match(b) && !strings.Contains(r.run, "MOLA_WORKDIR"):
 				out = append(out, fmt.Sprintf("%s: %s finds its own directory, which is in the project, not where an agent in a worktree or another workdir works; use the current directory or $MOLA_WORKDIR", r.where, path))
 			}
-		} else {
-			rest = r.run
 		}
-		for _, name := range p.agentScripts(rest) {
+		for _, name := range p.agentScripts(r.run) {
 			out = append(out, fmt.Sprintf("%s runs %s from the agent's workdir, where the agent can change it; start the command with ./%s, or write \"$MOLA_PROJECT/%s\"", r.where, name, name, name))
 		}
 	}
@@ -458,16 +455,18 @@ func (p *Project) HookWarnings() []string {
 // agentScripts finds words of a command that name a script of the project by a
 // path relative to the workdir. It is a guess, good enough for a warning.
 func (p *Project) agentScripts(run string) []string {
+	words := shellWords(run)
+	if path, _, _ := hookScript(run); path != "" {
+		words = words[1:] // Mola runs the project's copy
+	}
 	var out []string
-	after := ""
-	for _, word := range strings.FieldsFunc(run, func(r rune) bool { return strings.ContainsRune(" \t\n;|&<>()\"'", r) }) {
-		if filepath.IsLocal(word) && !assignment.MatchString(word) {
-			info, err := os.Stat(filepath.Join(p.Dir, word))
-			if err == nil && info.Mode().IsRegular() && (interpreter.MatchString(after) || info.Mode()&0o111 != 0) {
-				out = append(out, filepath.Clean(word))
-			}
+	for _, w := range words {
+		if !filepath.IsLocal(w.text) || assignment.MatchString(w.text) {
+			continue
 		}
-		after = word
+		if info, err := os.Stat(filepath.Join(p.Dir, w.text)); err == nil && info.Mode().IsRegular() && (w.runs || executable(info)) {
+			out = append(out, filepath.Clean(w.text))
+		}
 	}
 	return out
 }

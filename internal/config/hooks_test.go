@@ -95,6 +95,8 @@ func TestHookErrors(t *testing.T) {
 		{"checks: {'a b': {run: x}}", "", "check \"a b\""},
 		{"checks: {test: {run: x, timeout: -1m}}", "", "timeout"},
 		{"checks: {test: {run: 'echo {{ .Event.x }}'}}", "", "MOLA_EVENT_FILE"},
+		{"checks: {test: {run: 'echo {{ index $.Steps \"my-step\" }}'}}", "", "MOLA_EVENT_FILE"},
+		{"checks: {test: {run: '{{if eq .RunID \"x\"}}make{{end}}'}}", "", "MOLA_EVENT_FILE"},
 		{"checks: {test: {run: '\"./my scripts/x.sh\"'}}", "", "plain path"},
 		{"checks: {test: {run: './scripts/*.sh'}}", "", "plain path"},
 		{"hooks: [{name: h, run: x}]", "", "hook h: on must be before or after"},
@@ -102,6 +104,8 @@ func TestHookErrors(t *testing.T) {
 		{"hooks: [{name: h, on: after, run: x, check: y}]", "", "exactly one of run or check"},
 		{"hooks: [{on: after, run: x}]", "", "needs a name"},
 		{"hooks: [{on: after, check: '{{ .Event.check }}'}]", "", "needs a name"},
+		{"hooks: [{name: h, on: after, check: '{{ .Event.check '}]", "", "hook h: check: template: h:1: unclosed action"},
+		{"", step("after: [{name: h, check: '{{ first .Event.checks }}'}]"), "hook h: check: template: h:1: function \"first\" not defined"},
 		{"hooks: [{on: after, check: nope}]", "", "unknown check \"nope\""},
 		{"hooks: [{name: h, on: before, run: x, retries: 1}]", "", "retries only apply to after"},
 		{"hooks: [{name: h, on: after, run: x, retries: 6}]", "", "between 0 and 5"},
@@ -204,6 +208,9 @@ func TestHookWarnings(t *testing.T) {
 		"npx eslint -c data.json src/ ./...":    "",
 		"./own.sh":                              "own.sh finds its own directory",
 		`./own.sh -p "$MOLA_WORKDIR"`:           "",
+		`"$MOLA_PROJECT/gone.sh"`:               "gone.sh doesn't exist",
+		`sh "$MOLA_PROJECT/own.sh"`:             "own.sh finds its own directory",
+		`bash -euo pipefail data.json`:          "data.json from the agent's workdir",
 		`sh "$MOLA_PROJECT/ok.sh" $MOLA_BRANCH`: "",
 	} {
 		p, err := project(t, "agents: {a: {harness: echo}}\n",
@@ -219,6 +226,84 @@ func TestHookWarnings(t *testing.T) {
 		got := strings.Join(p.HookWarnings(), "\n")
 		if want == "" && got != "" || !strings.Contains(got, want) {
 			t.Errorf("%s: %q", run, got)
+		}
+	}
+}
+
+// Other tools have templates too, and some of their fields start like ours.
+func TestHookRunMayHoldAnotherToolsTemplate(t *testing.T) {
+	for _, run := range []string{
+		`docker inspect -f "{{.State.Running}}" db | grep -q true`,
+		`docker images --format "{{.Repository}}:{{.Tag}}"`,
+		`docker inspect -f "{{.Config.Event}} {{(index .Mounts 0).Vars}} {{$x.Last}}" db`,
+		`gh pr view --template "{{.headRefName}} {{.Steps_done}}"`,
+	} {
+		if err := checkHookRun(run, 0); err != nil {
+			t.Errorf("%s: %v", run, err)
+		}
+	}
+}
+
+// Every way of naming a script that the docs and messages recommend.
+func TestScriptsBehindHooks(t *testing.T) {
+	const flow = "steps:\n  x: {agent: a, prompt: hi}\n"
+	p, err := project(t, "agents: {a: {harness: echo}}\n", map[string]string{"f": flow},
+		script("s/t.sh", "exit 0\n"), script("s/a b.sh", "exit 0\n"), script("notes.md", "x\n"), script("s/t.py", "x\n"), script("bin/python", "x\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, plain := range []string{"notes.md", "s/t.py"} {
+		if err := os.Chmod(filepath.Join(p.Dir, plain), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(p.Dir, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Dir(p.Dir))
+	home := "/" + filepath.Base(p.Dir)
+	for run, want := range map[string]string{
+		`./s/t.sh`:                                        "s/t.sh",
+		`"$MOLA_PROJECT/s/t.sh"`:                          "s/t.sh",
+		`$MOLA_PROJECT/s/t.sh --fix`:                      "s/t.sh",
+		`"$MOLA_PROJECT"/s/t.sh`:                          "s/t.sh",
+		`"${MOLA_PROJECT}/s/t.sh"`:                        "s/t.sh",
+		`"$MOLA_PROJECT/s/a b.sh" x`:                      "s/a b.sh",
+		`sh "$MOLA_PROJECT/s/t.py"`:                       "s/t.py",
+		`/bin/bash -euo pipefail "$MOLA_PROJECT/s/t.py"`:  "s/t.py",
+		`uv run python3 -u $MOLA_PROJECT/s/t.py`:          "s/t.py",
+		`"$MOLA_PROJECT/bin/python" $MOLA_PROJECT/s/t.py`: "bin/python, s/t.py",
+		`. "$MOLA_PROJECT/s/t.py" && x`:                   "s/t.py",
+		p.Dir + `/s/t.sh`:                                 "s/t.sh",
+		link + `/s/t.sh`:                                  "s/t.sh",
+		`~` + home + `/s/t.sh`:                            "s/t.sh",
+		`"$HOME` + home + `/s/t.sh"`:                      "s/t.sh",
+		`./s/t.sh && "$MOLA_PROJECT/s/a b.sh"`:            "s/t.sh, s/a b.sh",
+		"cd x\n\"$MOLA_PROJECT/s/t.sh\"":                  "s/t.sh",
+		"make x \\\n  && $MOLA_PROJECT/s/t.py":            "s/t.py",
+		`make x 2>&1 | sh $MOLA_PROJECT/s/t.py`:           "s/t.py",
+		`CI=1 timeout 60 $MOLA_PROJECT/s/t.py`:            "s/t.py",
+		`if ! $MOLA_PROJECT/s/t.py; then exit 1; fi`:      "s/t.py",
+		`xargs -n1 "$MOLA_PROJECT/s/t.sh"`:                "s/t.sh",
+		`bash -ec '$MOLA_PROJECT/s/t.py --fix'`:           "s/t.py",
+		`test "$("$MOLA_PROJECT/s/t.py")" = ok`:           "s/t.py",
+		`"$MOLA_PROJECT/gone.sh"`:                         "gone.sh", // the agent could make it
+		// What the hook reads or writes is not what it runs.
+		`grep -q done "$MOLA_PROJECT/notes.md"`:          "",
+		`python3 -c 'print(1)' "$MOLA_PROJECT/notes.md"`: "",
+		`echo ok >>"$MOLA_PROJECT/s/t.sh"`:               "",
+		`>"$MOLA_PROJECT/log" sh $MOLA_PROJECT/s/t.py`:   "s/t.py",
+		`python3 -c 'open("'$MOLA_PROJECT/notes.md'")'`:  "",
+		`cd "$MOLA_PROJECT" && make`:                     "",
+		`/usr/bin/make x`:                                "",
+		`"$MOLA_PROJECT/../other/x.sh"`:                  "",
+		`echo "$MOLA_PROJECT/s is (not) a script"`:       "",
+		`sh "unclosed`:                                   "",
+		``:                                               "",
+	} {
+		if got := strings.Join(p.scriptsIn(run), ", "); got != want {
+			t.Errorf("%s: %q, want %q", run, got, want)
 		}
 	}
 }
