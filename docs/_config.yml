@@ -7,7 +7,8 @@ baseurl: /mola
 repository: mlloyd5/mola
 permalink: pretty
 
-remote_theme: just-the-docs/just-the-docs@v0.10.1
+# Version 0.10.1. A commit can't be moved to other code later, as a tag can.
+remote_theme: just-the-docs/just-the-docs@7fc56e2016fe4615331db2ae13f2f65abb03153f
 plugins:
   - jekyll-remote-theme
   - jekyll-include-cache

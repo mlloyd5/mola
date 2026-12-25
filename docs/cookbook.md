@@ -343,7 +343,7 @@ steps:
 
 **How it works:** `bench.sh` prints a number on its last line. The loop ends when the number meets the goal, after three rounds without a new best (status `plateau`), or at a limit.
 
-**Watch out:** the agent keeps working on its last attempt, even if that was worse. To go back to the best one, commit each improvement and undo the rest. Change `else` and add these lines:
+**Watch out:** the agent keeps working on its last attempt, even if that was worse. To go back to the best one, commit each improvement and undo the rest. Move `measure` above `improve`, so that the flow first measures the code as it is. Then change `else` and add these lines:
 
 ```yaml
     else: keep
@@ -351,6 +351,8 @@ steps:
   keep: {shell: 'git commit -q --allow-empty -am "Faster"', next: improve}
   undo: {shell: "git checkout -q .", next: improve}
 ```
+
+**Start from a clean checkout, on a Git branch of its own, and don't edit files there while the flow runs.** `keep` commits every change to files that are in Git, yours too, on the branch that is checked out, and `undo` discards them. Neither includes new files.
 
 Protect the benchmark, as above, or the agent may "improve" that. Each round is now three steps, so raise `max_steps`. The change that meets the goal stays uncommitted.
 

@@ -78,7 +78,7 @@ mola: agent helper: harness codex sends code and prompts to openai, which this p
 vendors: [anthropic, openai]
 ```
 
-Only Anthropic may receive code and prompts until you say otherwise. If you agree that this company gets them, add the line. See [Vendors](vendors.md#vendors).
+Of the vendors that Mola knows, only Anthropic may receive code and prompts until you say otherwise. If you agree that this company gets them, add the line. See [Vendors](vendors.md#vendors).
 
 ### `can't enforce`
 

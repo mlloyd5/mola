@@ -322,7 +322,7 @@ mola ticket link <id> -parent <epic>
 mola ticket unlink <id> -blocked-by <other>
 ```
 
-`new` takes the same flags as `link`, for a ticket that has a link from the start. `unlink` removes one.
+`new` takes `-blocked-by` and `-blocks`, for a ticket that waits, or that others wait for, from the start. `link` takes all of these flags, and `unlink` removes a link.
 
 | Flag | Meaning |
 |---|---|

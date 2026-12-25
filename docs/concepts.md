@@ -52,7 +52,7 @@ You can start any flow with `mola run <flow>`. A **trigger** starts it for you: 
 
 **Agent.** A name in `mola.yaml` for a harness, a model and what it may do. Steps refer to agents by that name, so you can change the model in one place.
 
-**Harness.** The adapter that starts an agent's CLI and reads its answer: `claude-code`, `codex`, `antigravity`, `pi`, `opencode`, or a command of your own. `echo` calls no model and answers with its prompt. Mola has no model of its own. The company that a harness sends your code and prompts to is its **vendor**. Only Anthropic is allowed until you list others. See [Agents and harnesses](agents.md) and [Vendors, prices and mola doctor](vendors.md).
+**Harness.** The adapter that starts an agent's CLI and reads its answer: `claude-code`, `codex`, `antigravity`, `pi`, `opencode`, or a command of your own. `echo` calls no model and answers with its prompt. Mola has no model of its own. The company that a harness sends your code and prompts to is its **vendor**. Only Anthropic is allowed until you list others. Mola can't tell where Pi, OpenCode and your own commands send your code, so it doesn't stop those. See [Agents and harnesses](agents.md) and [Vendors, prices and mola doctor](vendors.md).
 
 **Call.** One prompt that one agent answers. It ends with an outcome such as `ok`, `timeout` or `violation`, which means that something changed that the agent's limits don't allow. See [Agent limits](agent-limits.md) and [the list of outcomes](calls.md#outcomes).
 
