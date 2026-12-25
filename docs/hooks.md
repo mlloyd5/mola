@@ -136,7 +136,7 @@ A script that is named another way **isn't compared**, and neither is one outsid
 
 Mola doesn't follow what a script or command uses in turn: a `Makefile`, a config file, the tests themselves. An agent can make `make test` pass by editing the `Makefile`. List such files under [`protect`](agent-limits.md#fields).
 
-What a `before` hook changes, including commits, isn't held against the agent. Mola records the workspace after those hooks and before the call.
+What a `before` hook changes, including commits, isn't held against the agent. Mola records the workspace after those hooks and before the call. Git filters, hooks and config are different: only what the hooks of the first agent with limits set up counts for the run. See [Filters](agent-limits.md#filters) and [New worktrees](agent-limits.md#new-worktrees).
 
 ## Checks that a ticket chooses
 
