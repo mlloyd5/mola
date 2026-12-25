@@ -185,16 +185,7 @@ func (s *snapshot) live(ctx context.Context, e *engine.Engine, a store.Activity)
 	row := s.add(a.RunID, fmt.Sprintf("%-16s %-9s %-16s %s", a.Flow, a.State, step, a.RunID), liveDetail(a, s.at))
 	row.run, row.word, row.more, row.fresh = a.RunID, a.State, runEvidence(e, a.RunID), s.at.Format(time.TimeOnly)
 	row.tail = spent(s.at.Sub(a.StartedAt).Round(time.Second), a.CostUSD, !slices.ContainsFunc(calls, func(i store.Invocation) bool { return !i.Known }))
-	switch a.State {
-	case "running", "finishing":
-		row.actions = []action{stopRun(db, s.projectName(e), a.Flow, a.RunID)}
-	case "stopping":
-		row.cannot = []noKey{{"s", "stop", "it was asked to already"}}
-	case "stale":
-		row.cannot = []noKey{{"s", "stop", "its worker is silent, so nothing would hear it; Attention has what can be done"}}
-	default:
-		row.cannot = []noKey{{"s", "stop", "its first step hasn't begun"}}
-	}
+	row.offerStop(db, s.projectName(e), a)
 	for _, i := range calls {
 		if i.Seq != a.Seq {
 			continue

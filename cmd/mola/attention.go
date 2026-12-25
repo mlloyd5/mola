@@ -488,9 +488,10 @@ func (s *snapshot) work() {
 		heading := len(s.rows) - 1
 		for _, r := range w.rows {
 			s.rows[heading].members = append(s.rows[heading].members, p.dir+r.Ticket)
-			s.rows = append(s.rows, entry{eng: eng, key: p.dir + r.Ticket, level: 1, word: r.state(),
-				label: fmt.Sprintf("  %-11s %-14s %-12s P%d  %s", r.state(), r.to(), r.Ticket, r.Priority, r.Title),
-				tail:  w.spent(r, s.at), detail: eng.Store.Secrets.Redact(r.reason())})
+			s.rows = append(s.rows, entry{eng: eng, key: p.dir + r.Ticket, level: 1, word: r.word(),
+				label:  fmt.Sprintf("  %-11s %-14s %-12s P%d  %s", r.word(), r.to(), r.Ticket, r.Priority, r.Title),
+				narrow: fmt.Sprintf("  %-11s %s  %s  %s", r.word(), r.Ticket, r.Title, r.to()),
+				tail:   w.spent(r, s.at), detail: eng.Store.Secrets.Redact(r.reason())})
 			s.ticket(&s.rows[len(s.rows)-1], p, eng, r)
 		}
 	}
@@ -511,7 +512,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		return scan.Redact(s)
 	}
 	e.text = []string{r.Title, "", fmt.Sprintf("%s · %s · priority %d · %s", r.Ticket, r.Type, r.Priority, t.Status),
-		"labels: " + strings.Join(r.Labels, ", "), r.state() + ": " + scan.Redact(r.reason()), "", "Description"}
+		"labels: " + strings.Join(r.Labels, ", "), r.word() + ": " + scan.Redact(r.reason()), "", "Description"}
 	for _, part := range []string{orNone(t.Description), "", "Done when", orNone(t.Acceptance)} {
 		e.text = append(e.text, strings.Split(part, "\n")...)
 	}
@@ -575,11 +576,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 		e.actions = append(e.actions, cutShort(eng, p.name, r, withSource)...)
 	}
 	if state == workRunning {
-		if work := s.board.sites[p]; work.active[r.run.ID].Seq > 0 {
-			e.actions = append(e.actions, stopRun(eng.Store, p.name, r.flow(), r.run.ID))
-		} else {
-			e.cannot = append(e.cannot, noKey{"s", "stop", "its first step hasn't begun"})
-		}
+		e.offerStop(eng.Store, p.name, s.board.sites[p].active[r.run.ID])
 	}
 	if len(r.filed) > 0 && (state == workReview || state == workFailed) {
 		e.actions = append(e.actions, closeFiled(eng.Project, p.name, r.run.ID, r.filed))

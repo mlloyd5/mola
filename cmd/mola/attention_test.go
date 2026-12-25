@@ -657,6 +657,36 @@ func TestLongMessageWraps(t *testing.T) {
 	}
 }
 
+// claim approves a ticket and gives it to a run, as the flow fix would.
+func (c *console) claim(project, id, run string) {
+	c.t.Helper()
+	ctx, s := c.t.Context(), c.store(project)
+	c.check(s.Source().Approve(ctx, id, "fix", ticket.Guard{}))
+	_, err := s.Claim(ctx, ticketdb.Actor{Run: run}, id, c.get(project, id).Common().Revision)
+	c.check(err)
+}
+
+// A ticket whose run was asked to stop says so, and s has nothing more to do.
+func TestStoppingOnWork(t *testing.T) {
+	c := newConsole(t)
+	tk := c.create("api", ticketdb.New{Title: "One", Type: "task"})
+	ctx, db := t.Context(), c.m.eng.Store
+	c.check(db.CreateRun(ctx, &store.Run{ID: "run-1", Flow: "fix", Event: "{}", Status: store.StatusRunning, StartedAt: time.Now()}))
+	c.check(db.StartStep(ctx, "run-1", 1, "s", "shell", 1, time.Now()))
+	c.claim("api", tk.ID, "run-1")
+	c.m.tab = tabWork
+	c.refresh()
+	c.choose("running")
+	c.decide("s")
+	c.refresh()
+	c.choose("stopping")
+	c.press("s")
+	if c.m.confirm != nil || !strings.Contains(c.m.message, "asked to already") {
+		t.Errorf("s said %q", c.m.message)
+	}
+	contains(t, strings.Join(c.m.rows()[c.m.pos].text, "\n"), "stopping: run run-1 was asked to stop")
+}
+
 // A project without a database reads mola.yaml each time, so it recovers from
 // one that was saved half-written, with what the file says now.
 func TestBrokenProjectWithoutADatabaseRecovers(t *testing.T) {

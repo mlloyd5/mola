@@ -161,6 +161,22 @@ func carryKicks(ctx context.Context, kicks []*kick, items []item) decision {
 	return d
 }
 
+// offerStop adds s for the run that a is about, or why it can't be stopped. A
+// run that has just been created has no activity yet.
+func (e *entry) offerStop(db *store.Store, project string, a store.Activity) {
+	why := "its first step hasn't begun"
+	switch a.State {
+	case "running", "finishing":
+		e.actions = append(e.actions, stopRun(db, project, a.Flow, a.RunID))
+		return
+	case store.Stopping:
+		why = "it was asked to already"
+	case "stale":
+		why = "its worker is silent, so nothing would hear it; Attention has what can be done"
+	}
+	e.cannot = append(e.cannot, noKey{"s", "stop", why})
+}
+
 // stopRun asks the worker of a run to stop that run alone.
 func stopRun(db *store.Store, project, flow, id string) action {
 	return action{key: "s", verb: "stop", tickets: true, about: "this run, and nothing else its worker does",

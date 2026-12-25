@@ -242,11 +242,14 @@ func (s *site) readWork(ctx context.Context, eng *engine.Engine) siteWork {
 	if !w.noRoutes {
 		w.rows, w.err = rows, err
 	}
-	if active, err := eng.Store.Active(ctx); err == nil { // only for time and cost
+	if active, err := eng.Store.Active(ctx); err == nil { // only for time, cost and s
 		w.active = map[string]store.Activity{}
 		for _, a := range active {
 			w.active[a.RunID] = a
 		}
+	}
+	for i, r := range rows {
+		rows[i].stopping = r.run != nil && w.active[r.run.ID].State == store.Stopping
 	}
 	for _, pd := range w.plans {
 		for i := range rows {
@@ -379,6 +382,14 @@ func (r routeRow) state() string {
 	return workWaiting
 }
 
+// word is the state as a list shows it.
+func (r routeRow) word() string {
+	if r.stopping && r.state() == workRunning {
+		return store.Stopping
+	}
+	return r.state()
+}
+
 // flow is where the ticket is, or would go.
 func (r routeRow) flow() string {
 	if r.run != nil {
@@ -420,6 +431,9 @@ func (r routeRow) reason() string {
 	case workFailed:
 		return whyEnded(r.run)
 	case workRunning:
+		if r.stopping {
+			return "run " + r.run.ID + " was asked to stop, and does within " + store.HeartbeatInterval.String()
+		}
 		return "run " + r.run.ID
 	case workInProgress:
 		return "assigned to " + r.t.Assignee
