@@ -256,7 +256,7 @@ func planActions(e *entry, p *site, eng *engine.Engine, pd *planned, st string) 
 func picksOf(p *site, eng *engine.Engine, rows []routeRow) []pick {
 	var out []pick
 	for _, r := range rows {
-		out = append(out, pick{p, eng, r.Ticket, r.eid})
+		out = append(out, pickOf(p, eng, r))
 	}
 	return out
 }

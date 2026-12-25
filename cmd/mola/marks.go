@@ -150,13 +150,25 @@ func (m dashboard) markedRows() []entry {
 
 func (m dashboard) markCount() int { return len(m.markedRows()) }
 
-// toggle marks a row, or a project heading's rows, or clears them.
+// hidden is how many marked rows the filter keeps off the screen. Keys act on
+// them too.
+func (m dashboard) hidden() int {
+	n := m.markCount()
+	for _, r := range m.rows() {
+		if m.isMarked(r) {
+			n--
+		}
+	}
+	return n
+}
+
+// toggle marks a row, or those shown under a heading, or clears them.
 func (m *dashboard) toggle(r entry) {
 	rows := []entry{r}
 	if !r.markable() {
 		rows = nil
-		for _, x := range m.screen.rows {
-			if slices.Contains(r.members, x.key) {
+		for _, x := range m.rows() {
+			if x.markable() && slices.Contains(r.members, x.key) {
 				rows = append(rows, x)
 			}
 		}
@@ -293,8 +305,14 @@ func (m dashboard) ask(key string, selected entry) (*prompt, string) {
 			}
 			continue
 		}
-		if it.judges && m.changed(r) {
+		if it.judges && m.changed(r.ticket, r.rev) {
 			return nil, r.name() + " changed since you read it; press enter to read it again"
+		}
+		// A plan's row has no text of its own, but the tickets it starts do.
+		for _, p := range it.starts {
+			if key := ticketKey(p.site, p.id); p.approves && key != r.ticket && m.changed(key, p.rev) {
+				return nil, p.id + " changed since you read it; press enter on its own row to read it again"
+			}
 		}
 		items = append(items, it)
 	}
@@ -544,6 +562,9 @@ func (m *dashboard) carryOut(p prompt) tea.Cmd {
 			d = p.do(ctx)
 		}
 		d.tab, d.eng = tab, eng
+		if !p.marks {
+			d.failed = nil // a mark that the operator didn't make would take the next key
+		}
 		return d
 	}
 }
@@ -616,10 +637,8 @@ func (p prompt) report(done []string, failed []failure) decision {
 	for _, it := range p.items {
 		d.tickets = d.tickets || it.tickets
 	}
-	if p.marks {
-		for _, f := range failed {
-			d.failed[f.key] = f.mark
-		}
+	for _, f := range failed {
+		d.failed[f.key] = f.mark
 	}
 	verb := capitalize(p.items[0].verb)
 	switch {
@@ -656,9 +675,13 @@ func offered(rows []entry) (keys []noKey) {
 	return keys
 }
 
-// markKeys are the hints while rows are marked.
-func markKeys(rows []entry) string {
-	out := fmt.Sprintf(" %d marked: ", len(rows))
+// markKeys are the hints while rows are marked, hidden of them by the filter.
+func markKeys(rows []entry, hidden int) string {
+	out := fmt.Sprintf(" %d marked", len(rows))
+	if hidden > 0 {
+		out += fmt.Sprintf(" (%d hidden)", hidden)
+	}
+	out += ": "
 	for _, k := range offered(rows) {
 		out += k.key + " " + k.verb + "  "
 	}

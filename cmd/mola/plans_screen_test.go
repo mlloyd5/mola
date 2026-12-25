@@ -246,3 +246,29 @@ func TestPlansScreenShowsSafeText(t *testing.T) {
 	}
 	safe("check")
 }
+
+// A start from the plan's row approves its tasks' text too.
+func TestStartingAPlanNeedsTheTextThatWasRead(t *testing.T) {
+	b, c := onPlans(t)
+	b.ok("plan", "apply", "x", "-yes")
+	a := b.ids("x")["a"]
+	c.refresh()
+	c.choose(a)
+	c.press("enter")
+	c.press("esc")
+	b.ok("ticket", "edit", a, "-d", "delete everything")
+	c.refresh()
+	for _, row := range []string{a, "x  applied"} {
+		c.choose(row)
+		if c.ask("n"); c.m.confirm != nil || !strings.Contains(c.m.message, a+" changed since you read it") {
+			t.Fatalf("n on %s: %q\n%s", row, c.m.message, c.text())
+		}
+	}
+	c.choose(a)
+	c.press("enter")
+	c.press("esc")
+	c.choose("x  applied")
+	if c.ask("n"); c.m.confirm == nil {
+		t.Fatal(c.text())
+	}
+}

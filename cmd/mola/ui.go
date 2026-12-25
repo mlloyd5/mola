@@ -222,12 +222,12 @@ func (m *dashboard) startReading() tea.Cmd {
 	return m.readBoard()
 }
 
-// changed reports whether the operator read r's ticket and it has changed
-// since. The row follows every refresh, so the ticket's own guard compares
-// with what is on the row now, not with what they read.
-func (m dashboard) changed(r entry) bool {
-	rev, ok := m.seen[r.ticket]
-	return ok && r.ticket != "" && rev != r.rev
+// changed reports whether the operator read a ticket (see entry.ticket) and it
+// has changed since, to rev. The row follows every refresh, so the ticket's own
+// guard compares with what is on the row now, not with what they read.
+func (m dashboard) changed(ticket, rev string) bool {
+	read, ok := m.seen[ticket]
+	return ok && ticket != "" && read != rev
 }
 
 // opened remembers which version of r's ticket the operator read.

@@ -150,7 +150,7 @@ func (m dashboard) hints() string {
 		return general
 	}
 	if marks := m.markedRows(); len(marks) > 0 {
-		return markKeys(marks) + " esc unmark  " + general
+		return markKeys(marks, m.hidden()) + " esc unmark  " + general
 	}
 	if slices.ContainsFunc(rows, entry.markable) {
 		general = " space/* mark  " + general
@@ -200,7 +200,11 @@ func (m dashboard) help() []string {
 	line := func(key, what string) { out = append(out, fmt.Sprintf("  %-9s %s", key, what)) }
 	marks := m.markedRows()
 	if rows := m.rows(); m.run == "" && len(marks) > 0 {
-		out = append(out, fmt.Sprintf("The %d marked rows", len(marks)))
+		what := fmt.Sprintf("The %d marked rows", len(marks))
+		if n := m.hidden(); n > 0 {
+			what += fmt.Sprintf(", %d of them hidden by the filter", n)
+		}
+		out = append(out, what)
 		for _, k := range offered(marks) {
 			line(k.key, k.verb)
 		}

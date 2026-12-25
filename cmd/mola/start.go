@@ -13,16 +13,21 @@ import (
 
 // pick is a ticket to start, as the operator saw it.
 type pick struct {
-	site    *site
-	eng     *engine.Engine
-	id, rev string
+	site     *site
+	eng      *engine.Engine
+	id, rev  string
+	approves bool // starting it approves its text
+}
+
+func pickOf(p *site, eng *engine.Engine, r routeRow) pick {
+	return pick{p, eng, r.Ticket, r.eid, r.approvable(eng.Project.Tickets.ApproveLabel)}
 }
 
 // startTicket approves a ticket if it needs that and starts a worker for it
 // alone, like mola ticket start.
 func startTicket(eng *engine.Engine, p *site, r routeRow) action {
-	a := startPicks([]pick{{p, eng, r.Ticket, r.eid}}, nil)
-	a.judges = r.approvable(eng.Project.Tickets.ApproveLabel)
+	a := startPicks([]pick{pickOf(p, eng, r)}, nil)
+	a.judges = a.starts[0].approves
 	return a
 }
 
