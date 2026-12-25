@@ -568,7 +568,7 @@ func TestMarksAreClearedByKeys(t *testing.T) {
 	}
 
 	// Another project's flows aren't the ones that were marked.
-	c.press("4")
+	c.press("5")
 	c.refresh()
 	c.press("*")
 	c.marks(1)
@@ -759,7 +759,7 @@ func TestMarkHintFitsNarrowTerminal(t *testing.T) {
 	c.create("web", ticketdb.New{Title: "Ready", Type: "bug", Labels: []string{"approved"}})
 	c.refresh()
 	c.choose("Ready")
-	if got := c.text(); !strings.Contains(got, " h hold   n run now   x close   enter read   space/* mark  ") {
+	if got := c.text(); !strings.Contains(got, " n start   h hold   x close   enter read   space/* mark  ") {
 		t.Fatal(got)
 	}
 }

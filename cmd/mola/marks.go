@@ -22,8 +22,9 @@ type mark struct{ name, version string }
 type item struct {
 	action
 	mark
-	key   string // the row's
-	title string // the ticket's
+	key    string // the row's
+	title  string // the ticket's
+	ticket string // as entry.ticket
 }
 
 // prompt is a question waiting for the operator, about one row or several.
@@ -36,6 +37,53 @@ type prompt struct {
 	list  []string // what will be done, read to the end before y works
 	items []item
 	marks bool // the items were marked, not just selected
+	// A prompt with now needs no answer, and one with prepare must read what
+	// it asks about first.
+	now     func() tea.Cmd
+	prepare func(context.Context) (*prompt, error)
+	// carry does what the operator agreed to for all the items together,
+	// instead of each item's own function.
+	carry func(context.Context) decision
+}
+
+// asked is a prompt that has been prepared, or why there is none.
+type asked struct {
+	id  int
+	p   *prompt
+	err error
+}
+
+// prepare reads what p asks about, away from the screen.
+func (m *dashboard) prepare(p *prompt) tea.Cmd {
+	m.asking++
+	m.waiting, m.message = true, "Reading what "+p.items[0].verb+" would do…"
+	id, ctx := m.asking, m.ctx
+	return func() tea.Msg {
+		q, err := p.prepare(ctx)
+		return asked{id, q, err}
+	}
+}
+
+// stopWaiting drops a question that is still being prepared.
+func (m *dashboard) stopWaiting() {
+	if m.waiting {
+		m.asking++
+		m.waiting, m.message = false, ""
+	}
+}
+
+// answered opens a prepared question, unless the operator went on.
+func (m *dashboard) answered(v asked) {
+	if !m.waiting || v.id != m.asking {
+		return
+	}
+	m.waiting, m.message = false, ""
+	if v.err != nil {
+		m.message = m.eng.Store.Secrets.Redact(v.err.Error())
+		return
+	}
+	m.confirm = v.p
+	m.showList()
 }
 
 // decision is what came of carrying out a prompt.
@@ -45,6 +93,7 @@ type decision struct {
 	tab     int
 	eng     *engine.Engine
 	failed  map[string]mark // rows it didn't work on, to mark again
+	done    []string        // tickets that it changed as the operator saw them
 }
 
 // name identifies the row in a question about several rows.
@@ -67,7 +116,8 @@ func (r entry) version() string { return r.rev + "\x00" + r.state + "\x00" + r.r
 func (r entry) mark() mark { return mark{r.name(), r.version()} }
 
 // markable rows can be chosen together for one decision.
-func (r entry) markable() bool { return len(r.actions) > 0 || r.text != nil }
+// Space on a heading marks what is under it instead.
+func (r entry) markable() bool { return r.members == nil && (len(r.actions) > 0 || r.text != nil) }
 
 // offer is what key would do to the row.
 func (r entry) offer(key string) (item, bool) {
@@ -75,7 +125,7 @@ func (r entry) offer(key string) (item, bool) {
 	if i < 0 {
 		return item{}, false
 	}
-	it := item{action: r.actions[i], mark: r.mark(), key: r.key}
+	it := item{action: r.actions[i], mark: r.mark(), key: r.key, ticket: r.ticket}
 	if r.text != nil {
 		it.title = r.text[0]
 	}
@@ -117,8 +167,8 @@ func (m *dashboard) toggle(r entry) {
 // toggleAll marks every row that offers a decision, or clears every mark.
 func (m *dashboard) toggleAll() {
 	var rows []entry
-	for _, r := range m.screen.rows {
-		if len(r.actions) > 0 {
+	for _, r := range m.rows() {
+		if len(r.actions) > 0 && r.markable() {
 			rows = append(rows, r)
 		}
 	}
@@ -249,14 +299,50 @@ func (m dashboard) ask(key string, selected entry) (*prompt, string) {
 		items = append(items, it)
 	}
 	if len(items) > 0 {
-		return question(items, len(rows)-len(items), unjudged, len(marked) > 0), ""
+		return together(items, len(rows)-len(items), unjudged, len(marked) > 0)
 	}
 	for _, r := range m.screen.rows {
 		if it, ok := r.offer(key); ok && len(marked) > 0 {
 			return nil, fmt.Sprintf("None of the %d marked can %s%s", len(marked), it.verb, waitForCouncil(it.verb, unjudged))
 		}
 	}
+	if len(marked) == 0 {
+		if why := selected.why(key); why != "" {
+			return nil, capitalize(why)
+		}
+	}
 	return nil, ""
+}
+
+// together makes one question of items, unless they need different ones.
+func together(items []item, skipped, unjudged int, marked bool) (*prompt, string) {
+	first := items[0]
+	for _, it := range items {
+		if it.kind != first.kind {
+			return nil, fmt.Sprintf("%s means %s on some marked rows and %s on others; mark one kind at a time", it.key, first.verb, it.verb)
+		}
+	}
+	if first.now != nil || first.alone {
+		if len(items) > 1 {
+			return nil, capitalize(first.verb) + " works on one row at a time"
+		}
+	}
+	if first.now != nil {
+		return &prompt{items: items, now: first.now}, ""
+	}
+	if first.prepare == nil {
+		return question(items, skipped, unjudged, marked), ""
+	}
+	p := &prompt{items: items}
+	p.prepare = func(ctx context.Context) (*prompt, error) {
+		q, err := first.prepare(ctx, items)
+		if err == nil {
+			q.items, q.marks = items, marked
+			q.ask += leftAlone(first.verb, skipped, unjudged)
+		}
+		return q, err
+	}
+	return p, ""
 }
 
 // waitForCouncil says that n of the rows can't be approved because the
@@ -342,17 +428,23 @@ func question(items []item, skipped, unjudged int, marked bool) *prompt {
 			p.ask += " " + s
 		}
 	}
-	why := waitForCouncil(items[0].verb, unjudged)
-	switch {
-	case skipped == 1:
-		p.ask += " 1 other marked can't and is left alone" + why + "."
-	case skipped > 1:
-		p.ask += fmt.Sprintf(" %d other marked can't and are left alone%s.", skipped, why)
-	}
+	p.ask += leftAlone(items[0].verb, skipped, unjudged)
 	if p.input != "" {
 		p.typed("")
 	}
 	return p
+}
+
+// leftAlone says how many marked rows a decision doesn't reach.
+func leftAlone(verb string, skipped, unjudged int) string {
+	why := waitForCouncil(verb, unjudged)
+	switch skipped {
+	case 0:
+		return ""
+	case 1:
+		return " 1 other marked can't and is left alone" + why + "."
+	}
+	return fmt.Sprintf(" %d other marked can't and are left alone%s.", skipped, why)
 }
 
 // listed is one line for each item, under a count of where they will run.
@@ -367,16 +459,6 @@ func listed(items []item) []string {
 			out = append(append(out, it.list...), "")
 		}
 	}
-	if more := unmarkedReady(items); len(more) > 0 {
-		const most = 10 // y waits for the last line
-		out = append(out, "", "Ready but not marked, and will run too:")
-		for _, it := range more[:min(most, len(more))] {
-			out = append(out, it.line())
-		}
-		if n := len(more) - most; n > 0 {
-			out = append(out, fmt.Sprintf("and %d more", n))
-		}
-	}
 	return out
 }
 
@@ -387,27 +469,6 @@ func (i item) line() string {
 		line += "  ·  " + i.title
 	}
 	return line
-}
-
-// unmarkedReady is what the items' workers will run besides the items.
-func unmarkedReady(items []item) []item {
-	var out []item
-	listed, asked := map[string]bool{}, map[string]bool{}
-	for _, it := range items {
-		listed[it.worker+"\x00"+it.name] = true
-	}
-	for _, it := range items {
-		if it.ready == nil || asked[it.worker] {
-			continue
-		}
-		asked[it.worker] = true
-		for _, r := range it.ready() {
-			if !listed[it.worker+"\x00"+r.name] {
-				out = append(out, r)
-			}
-		}
-	}
-	return out
 }
 
 // counts groups items by what of returns, in the order first met. format
@@ -448,8 +509,8 @@ func capitalize(s string) string {
 // showList opens the list a question is about as text.
 func (m *dashboard) showList() {
 	if m.confirm.list != nil {
-		m.title, m.offset = m.confirm.items[0].verb, 0
-		m.text = m.wrap(m.confirm.list)
+		m.title, m.offset, m.open = m.confirm.items[0].verb, 0, nil
+		m.text = m.wrap(m.confirm.list, m.width)
 	}
 }
 
@@ -474,9 +535,12 @@ func (m *dashboard) carryOut(p prompt) tea.Cmd {
 	ctx, tab, eng := m.ctx, m.tab, m.eng
 	return func() tea.Msg {
 		var d decision
-		if p.items[0].start != nil {
+		switch {
+		case p.carry != nil:
+			d = p.carry(ctx)
+		case p.items[0].start != nil:
 			d = p.start() // only n starts workers, and it does nothing else
-		} else {
+		default:
 			d = p.do(ctx)
 		}
 		d.tab, d.eng = tab, eng
@@ -488,7 +552,10 @@ func (m *dashboard) carryOut(p prompt) tea.Cmd {
 // again, unless another list has been opened meanwhile.
 func (m *dashboard) decided(d decision) {
 	m.busy, m.leaving, m.message = false, false, d.message
-	if len(d.failed) == 0 || d.tab != m.tab || m.tab > tabWork && d.eng != m.eng {
+	for _, t := range d.done {
+		delete(m.seen, t) // the change since they read it is their own
+	}
+	if len(d.failed) == 0 || d.tab != m.tab || !m.home() && d.eng != m.eng {
 		return
 	}
 	m.lost = false
@@ -511,7 +578,7 @@ type failure struct {
 // children, which are often listed after it, so those refused for that are
 // tried again for as long as something else got done.
 func (p prompt) do(ctx context.Context) decision {
-	var done []string
+	var done, changed []string
 	var failed []failure
 	for left := p.items; len(left) > 0; {
 		var parents []failure
@@ -521,7 +588,7 @@ func (p prompt) do(ctx context.Context) decision {
 			var open *ticketdb.OpenChildrenError
 			switch {
 			case err == nil:
-				done = append(done, msg)
+				done, changed = append(done, msg), append(changed, it.ticket)
 			case errors.As(err, &open):
 				parents = append(parents, failure{it, err})
 			default:
@@ -537,7 +604,9 @@ func (p prompt) do(ctx context.Context) decision {
 			left = append(left, f.item)
 		}
 	}
-	return p.report(done, failed)
+	d := p.report(done, failed)
+	d.done = changed
+	return d
 }
 
 // report gives one result as it is, and several as counts with the first
@@ -571,24 +640,27 @@ func (p prompt) report(done []string, failed []failure) decision {
 	return d
 }
 
-// markKeys lists the decisions any marked row offers, each key once with
-// everything it can mean.
-func markKeys(rows []entry) string {
-	var keys []string
-	verbs := map[string][]string{}
+// offered lists the keys that any of rows offers, each once with everything
+// it can mean.
+func offered(rows []entry) (keys []noKey) {
 	for _, r := range rows {
 		for _, a := range r.actions {
-			if verbs[a.key] == nil {
-				keys = append(keys, a.key)
-			}
-			if !slices.Contains(verbs[a.key], a.verb) {
-				verbs[a.key] = append(verbs[a.key], a.verb)
+			i := slices.IndexFunc(keys, func(k noKey) bool { return k.key == a.key })
+			if i < 0 {
+				keys = append(keys, noKey{key: a.key, verb: a.verb})
+			} else if !slices.Contains(strings.Split(keys[i].verb, "/"), a.verb) {
+				keys[i].verb += "/" + a.verb
 			}
 		}
 	}
+	return keys
+}
+
+// markKeys are the hints while rows are marked.
+func markKeys(rows []entry) string {
 	out := fmt.Sprintf(" %d marked: ", len(rows))
-	for _, k := range keys {
-		out += k + " " + strings.Join(verbs[k], "/") + "  "
+	for _, k := range offered(rows) {
+		out += k.key + " " + k.verb + "  "
 	}
 	return out
 }

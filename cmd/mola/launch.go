@@ -19,7 +19,8 @@ import (
 	"github.com/mlloyd5/mola/internal/store"
 )
 
-// launch starts mola in its own session so the work outlives the dashboard.
+// launch starts mola in its own session so the work outlives the dashboard or
+// command that from names.
 // Tests replace it.
 var launch = startDetached
 
@@ -28,7 +29,7 @@ var launch = startDetached
 // the dashboard would show why.
 var launchWait = time.Second
 
-// worker is a mola process that the dashboard started.
+// worker is a mola process that the dashboard or a kickoff started.
 type worker struct {
 	project *config.Project
 	pid     int
@@ -265,22 +266,33 @@ var (
 	badTally = regexp.MustCompile(`^\d+ runs?\b.*(failed|hit a limit)`)
 )
 
-// readyFor lists the tickets that a worker for flow would run now, given as
-// what it does. The operator may have marked only some of them.
-func readyFor(rows []routeRow, flow, does string) func() []item {
-	return func() []item {
-		var out []item
-		for _, r := range rows {
-			if st := r.state(); r.flow() == flow && (st == workRouted || st == workQueued) {
-				out = append(out, item{action: action{does: does}, mark: mark{name: r.Ticket}, title: r.Title})
-			}
-		}
+// willRun is what a question about flow shows: what a run of it does, and the
+// tickets that are ready for it. The worker runs all of those.
+func willRun(p *config.Project, flow string, rows []routeRow) []string {
+	const most = 10 // y waits for the last line
+	out := preview(p, flow)
+	if p.Flows[flow].Trigger.Type != config.TriggerTicket || rows == nil {
 		return out
 	}
+	var ready []string
+	for _, r := range rows {
+		if st := r.state(); r.flow() == flow && (st == workRouted || st == workQueued) {
+			ready = append(ready, "  "+r.Ticket+"  "+r.Title)
+		}
+	}
+	if len(ready) == 0 {
+		return append(out, "", "No approved ticket is ready for it.")
+	}
+	out = append(out, "", "Runs "+countTickets(len(ready))+":")
+	out = append(out, ready[:min(most, len(ready))]...)
+	if n := len(ready) - most; n > 0 {
+		out = append(out, fmt.Sprintf("  and %d more", n))
+	}
+	return out
 }
 
 // pollNow runs a triggered flow once in the background, like mola poll.
-func pollNow(e *engine.Engine, project, flow string) action {
+func pollNow(e *engine.Engine, project, flow string, rows []routeRow) action {
 	p, to := e.Project, "poll "+flow+" in "+project
 	verb, runs := "poll now", "It polls once, runs whatever is new, and keeps going if you quit."
 	does, also := to, ""
@@ -293,7 +305,7 @@ func pollNow(e *engine.Engine, project, flow string) action {
 		runs = "It runs " + only + ". It keeps going if you quit."
 		does += ", which runs " + only
 	}
-	return action{key: "n", verb: verb, worker: p.Dir + "\x00" + flow, does: does, also: also, to: to,
+	return action{key: "n", verb: verb, about: "start a worker for this flow", worker: p.Dir + "\x00" + flow, does: does, also: also, to: to, list: willRun(p, flow, rows),
 		ask:   fmt.Sprintf("Start a worker for %s in %s now? %s", flow, project, runs),
 		start: func(string) (*worker, error) { return launch(p, onDashboard, "poll", flow) }}
 }
@@ -301,7 +313,7 @@ func pollNow(e *engine.Engine, project, flow string) action {
 // runNow asks for a manual flow's inputs, then runs it in the background.
 func runNow(e *engine.Engine, project, flow string) action {
 	p, to := e.Project, "run "+flow+" in "+project
-	return action{key: "n", verb: "run", worker: p.Dir + "\x00" + flow, does: to, to: to,
+	return action{key: "n", verb: "run", about: "start it in the background", worker: p.Dir + "\x00" + flow, does: to, to: to, list: willRun(p, flow, nil),
 		ask:   "Run " + flow + " now in the background? It keeps going if you quit.",
 		input: "inputs as key=value, or blank",
 		check: func(text string) (string, error) {
@@ -377,20 +389,21 @@ func parseSets(text string) ([]string, error) {
 // nothing to poll.
 func triageNow(e *engine.Engine, project, flow string) action {
 	p, to := e.Project, "triage in "+project
-	return action{key: "n", verb: "triage now", worker: p.Dir + "\x00" + flow, to: to,
+	return action{key: "n", verb: "triage now", about: "let the council judge the tickets that need it", worker: p.Dir + "\x00" + flow, to: to, list: willRun(p, flow, nil),
 		does:  to + ", which judges every ticket waiting for the council",
 		ask:   "Run the council in " + project + " now? It judges every ticket waiting for it, one at a time, also those Mola stopped trying, and keeps going if you quit.",
 		start: func(string) (*worker, error) { return launch(p, onDashboard, "triage") }}
 }
 
 // flowAction is what n does on a flow's row: poll it, run it by hand, or
-// have the council judge tickets.
-func flowAction(e *engine.Engine, project, name string) []action {
+// have the council judge tickets. rows are the project's tickets, if they have
+// been read.
+func flowAction(e *engine.Engine, project, name string, rows []routeRow) []action {
 	switch e.Project.Flows[name].Trigger.Type {
 	case "manual":
 		return []action{runNow(e, project, name)}
 	case config.TriggerCouncil:
 		return []action{triageNow(e, project, name)}
 	}
-	return []action{pollNow(e, project, name)}
+	return []action{pollNow(e, project, name, rows)}
 }

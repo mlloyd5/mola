@@ -440,8 +440,8 @@ func TestDecisionReadingSurvivesOverlap(t *testing.T) {
 			t.Fatalf("the reading after approving %s was dropped:\n%s", id, got)
 		}
 	}
-	if c.m.reads != 0 {
-		t.Fatal("readings under way:", c.m.reads)
+	if c.m.reading != 0 {
+		t.Fatal("readings under way:", c.m.reading)
 	}
 }
 

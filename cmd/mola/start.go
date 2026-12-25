@@ -1,0 +1,167 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/store"
+)
+
+// pick is a ticket to start, as the operator saw it.
+type pick struct {
+	site    *site
+	eng     *engine.Engine
+	id, rev string
+}
+
+// startTicket approves a ticket if it needs that and starts a worker for it
+// alone, like mola ticket start.
+func startTicket(eng *engine.Engine, p *site, r routeRow) action {
+	a := startPicks([]pick{{p, eng, r.Ticket, r.eid}}, nil)
+	a.judges = r.approvable(eng.Project.Tickets.ApproveLabel)
+	return a
+}
+
+// startPicks starts several tickets with one worker for each of their flows.
+// aside says which others were not chosen, and why.
+func startPicks(picks []pick, aside []string) action {
+	return action{key: "n", verb: "start", kind: "start", tickets: true, starts: picks, list: aside, prepare: prepareStart,
+		about: "in the background, after showing what would run"}
+}
+
+// kick is what to start in one project.
+type kick struct {
+	operator
+	rows []routeRow
+}
+
+// prepareStart reads the items' tickets again and asks with the same text as
+// mola ticket start.
+func prepareStart(ctx context.Context, items []item) (*prompt, error) {
+	var kicks []*kick
+	var buf strings.Builder
+	var aside []string
+	work := map[*engine.Engine]map[string]routeRow{}
+	of := map[*engine.Engine]*kick{}
+	for _, it := range items {
+		for _, p := range it.starts {
+			k := of[p.eng]
+			if k == nil {
+				k = &kick{operator: operator{p: p.eng.Project, out: &buf, errOut: &buf, site: p.site.name}}
+				rows, err := k.work(ctx)
+				if err != nil {
+					return nil, err
+				}
+				kicks, of[p.eng], work[p.eng] = append(kicks, k), k, rows
+			}
+			r, err := k.chosen(work[p.eng], p)
+			if err != nil {
+				return nil, err
+			}
+			// A plan's heading and one of its tasks can both be marked.
+			if !slices.ContainsFunc(k.rows, func(had routeRow) bool { return had.Ticket == r.Ticket }) {
+				k.rows = append(k.rows, r)
+			}
+		}
+		aside = append(aside, it.list...)
+	}
+	approve, start, workers := 0, 0, 0
+	for _, k := range kicks {
+		if len(kicks) > 1 {
+			k.printf("In %s\n", displayName(k.site))
+		}
+		for _, r := range k.rows {
+			k.introduce(r)
+		}
+	}
+	for _, l := range aside {
+		fmt.Fprintln(&buf, l)
+	}
+	for _, k := range kicks {
+		if err := k.show(ctx, k.rows, nil); err != nil {
+			return nil, err
+		}
+		approve, start, workers = approve+k.unapproved(k.rows), start+len(k.rows), workers+len(flowsOf(k.rows))
+	}
+	q := startQuestion(approve, start, 0)
+	if workers == 1 {
+		q += " Starts 1 worker, which keeps going if you quit."
+	} else {
+		q += fmt.Sprintf(" Starts %d workers, one per flow, that keep going if you quit.", workers)
+	}
+	return &prompt{ask: q, list: strings.Split(strings.TrimSpace(buf.String()), "\n"),
+		carry: func(ctx context.Context) decision { return carryKicks(ctx, kicks, items) }}, nil
+}
+
+// chosen is p's ticket now, provided it can start and still reads as it did.
+func (o operator) chosen(rows map[string]routeRow, p pick) (routeRow, error) {
+	r, ok := rows[p.id]
+	switch {
+	case !ok:
+		return r, fmt.Errorf("%s has been closed", p.id)
+	case !r.startable():
+		return r, fmt.Errorf("%s can't start: %s", p.id, o.held(r, r.blocked))
+	case r.eid != p.rev:
+		return r, fmt.Errorf("%s changed just now; look at it again, then start it", p.id)
+	}
+	return r, nil
+}
+
+// carryKicks starts everything that was agreed to and says how it began.
+func carryKicks(ctx context.Context, kicks []*kick, items []item) decision {
+	var jobs []*job
+	var errs []error
+	failed := map[string]bool{} // project, ticket
+	for _, k := range kicks {
+		js, refused, err := k.begin(ctx, k.rows, nil)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		for _, r := range refused {
+			errs = append(errs, r.err)
+			failed[k.site+"\x00"+r.ticket] = true
+		}
+		await(js)
+		for _, j := range js {
+			for _, r := range k.rows {
+				if j.err != nil && r.Decision.Flow == j.action.worker {
+					failed[k.site+"\x00"+r.Ticket] = true
+				}
+			}
+		}
+		jobs = append(jobs, js...)
+	}
+	d := decision{tickets: true, failed: map[string]mark{}}
+	var parts []string
+	if len(errs) > 0 {
+		parts = append(parts, strings.ReplaceAll(errors.Join(errs...).Error(), "\n", "; "))
+	}
+	if len(jobs) > 0 {
+		parts = append(parts, startMessage(jobs))
+	}
+	d.message = strings.Join(parts, " · ")
+	for _, it := range items {
+		for _, p := range it.starts {
+			if failed[p.site.name+"\x00"+p.id] {
+				d.failed[it.key] = it.mark
+			} else {
+				d.done = append(d.done, ticketKey(p.site, p.id))
+			}
+		}
+	}
+	return d
+}
+
+// stopRun asks the worker of a run to stop that run alone.
+func stopRun(db *store.Store, project, flow, id string) action {
+	return action{key: "s", verb: "stop", tickets: true, about: "this run, and nothing else its worker does",
+		ask:  "Stop run " + id + " of " + flow + "? Its agent is stopped within " + store.HeartbeatInterval.String() + ". The run ends failed and waits for you on Attention, with its ticket if it has one.",
+		does: "stop this run of " + flow + " in " + project,
+		run: func(ctx context.Context) (string, error) {
+			return "Asked run " + id + " to stop; it does within " + store.HeartbeatInterval.String(), db.RequestStop(ctx, id)
+		}}
+}

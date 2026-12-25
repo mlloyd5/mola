@@ -15,6 +15,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
+	"github.com/mlloyd5/mola/internal/plan"
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
@@ -29,6 +30,42 @@ type site struct {
 	eng  *engine.Engine
 	err  error
 	temp bool // no database yet: viewing a project must not create one
+
+	files map[string]planFile // plans as last read, by name
+	signs map[string]signs    // what finished runs left to notice, by run
+}
+
+// planFile is a plan as it was checked, and the file it was read from.
+type planFile struct {
+	info     os.FileInfo
+	plan     *plan.Plan
+	problems []plan.Problem
+}
+
+// loadPlan is plan.Load, but checks a file again only after it has changed:
+// the dashboard asks every second.
+func (s *site) loadPlan(p *config.Project, name string) (*plan.Plan, []plan.Problem, error) {
+	// Before reading, so that a change in between is seen the next time.
+	info, err := os.Stat(filepath.Join(p.Dir, filepath.FromSlash(plan.Rel(name))))
+	if err != nil {
+		return plan.Load(p, name) // which says why
+	}
+	s.mu.Lock()
+	f, ok := s.files[name]
+	s.mu.Unlock()
+	if ok && os.SameFile(f.info, info) && f.info.Size() == info.Size() && f.info.ModTime().Equal(info.ModTime()) {
+		return f.plan, f.problems, nil
+	}
+	pl, ps, err := plan.Load(p, name)
+	if err == nil {
+		s.mu.Lock()
+		if s.files == nil {
+			s.files = map[string]planFile{}
+		}
+		s.files[name] = planFile{info, pl, ps}
+		s.mu.Unlock()
+	}
+	return pl, ps, err
 }
 
 // openSites lists the current project and every project in the user's list.
@@ -132,6 +169,9 @@ type siteWork struct {
 	noRoutes bool
 	at       time.Time // taken before reading, so a later one saw more
 	err      error
+	plans    []*planned
+	planErr  error                     // why there are none
+	active   map[string]store.Activity // unfinished runs, by ID
 }
 
 // merge is b with v's reading of each project that v read later. Readings can
@@ -176,10 +216,7 @@ func loadBoard(ctx context.Context, sites []*site) *board {
 			if err != nil {
 				return // reported from the site itself
 			}
-			w := siteWork{noRoutes: len(eng.Project.Routes) == 0, at: time.Now()}
-			if !w.noRoutes {
-				w.rows, w.err = workRows(ctx, eng)
-			}
+			w := s.readWork(ctx, eng)
 			mu.Lock()
 			b.sites[s] = w
 			mu.Unlock()
@@ -188,6 +225,48 @@ func loadBoard(ctx context.Context, sites []*site) *board {
 	wg.Wait()
 	b.at = time.Now()
 	return b
+}
+
+// readWork reads the project's plans and tickets. The plans come first: a
+// ticket of theirs that the second reading lacks was closed in between.
+func (s *site) readWork(ctx context.Context, eng *engine.Engine) siteWork {
+	w := siteWork{noRoutes: len(eng.Project.Routes) == 0, at: time.Now()}
+	o := operator{p: eng.Project}
+	w.plans, w.planErr = o.readPlans(ctx, func(name string) (*plan.Plan, []plan.Problem, error) { return s.loadPlan(eng.Project, name) })
+	applied := slices.ContainsFunc(w.plans, func(pd *planned) bool { return pd.tickets.Epic != nil })
+	if w.noRoutes && !applied {
+		return w
+	}
+	rows, err := workRows(ctx, eng)
+	if !w.noRoutes {
+		w.rows, w.err = rows, err
+	}
+	if active, err := eng.Store.Active(ctx); err == nil { // only for time and cost
+		w.active = map[string]store.Activity{}
+		for _, a := range active {
+			w.active[a.RunID] = a
+		}
+	}
+	for _, pd := range w.plans {
+		for i := range rows {
+			if key, ours := pd.keys[rows[i].Ticket]; ours {
+				rows[i].blocked = pd.blocked[key]
+			}
+		}
+	}
+	work := byTicket(rows)
+	for _, pd := range w.plans {
+		pd.work = work
+		if pd.err == nil {
+			pd.err = err
+		}
+		for key, m := range pd.tickets.Tasks {
+			if r, open := work[m.ID]; open && pd.err == nil {
+				pd.checks[key], pd.err = checkResult(ctx, eng.Store, m.Labels, r)
+			}
+		}
+	}
+	return w
 }
 
 // workRows is the dry run plus tickets in progress and the runs behind them.
@@ -200,6 +279,9 @@ func workRows(ctx context.Context, eng *engine.Engine) ([]routeRow, error) {
 		return nil, err
 	}
 	addRuns(ctx, eng.Store, rows)
+	if err := addLost(ctx, eng.Store, rows); err != nil {
+		return nil, err
+	}
 	slices.SortStableFunc(rows, func(a, b routeRow) int {
 		return slices.Index(workStates, a.state()) - slices.Index(workStates, b.state())
 	})
@@ -304,13 +386,38 @@ func (r routeRow) flow() string {
 	return r.Decision.Flow
 }
 
+// to names the ticket's flow for a list, or is "".
+func (r routeRow) to() string {
+	if f := r.flow(); f != "" {
+		return "→ " + f
+	}
+	return ""
+}
+
+// spent is the time and cost of r's run, or "".
+func (w siteWork) spent(r routeRow, at time.Time) string {
+	if r.run == nil {
+		return ""
+	}
+	cost, known := r.run.CostUSD, true
+	if a, ok := w.active[r.run.ID]; ok {
+		cost, known = a.CostUSD, false // calls report their cost when they end
+	}
+	if r.run.FinishedAt != nil {
+		at = *r.run.FinishedAt
+	}
+	return spent(clock(at.Sub(r.run.StartedAt)), cost, known)
+}
+
 // reason explains the state in one line.
 func (r routeRow) reason() string {
 	switch r.state() {
+	case workCut:
+		return "run " + r.run.ID + " lost its worker; make sure that it stopped and check what it did"
 	case workReview:
 		return "run " + r.run.ID + " finished; check its work"
 	case workFailed:
-		return "run " + r.run.ID + " " + r.run.Status + ": " + r.run.Error
+		return whyEnded(r.run)
 	case workRunning:
 		return "run " + r.run.ID
 	case workInProgress:

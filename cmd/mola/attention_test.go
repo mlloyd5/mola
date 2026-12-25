@@ -56,7 +56,7 @@ func newConsole(t *testing.T) *console {
 			s.Close()
 		}
 	})
-	c.m = dashboard{ctx: t.Context(), eng: eng, sites: sites, width: 110, height: 24}
+	c.m = dashboard{ctx: t.Context(), eng: eng, sites: sites, width: 100, height: 24}
 	return c
 }
 
@@ -130,10 +130,18 @@ func (c *console) press(key string) tea.Cmd {
 	return c.update(msg)
 }
 
+// ask presses key and waits for its question if that has to be read first.
+func (c *console) ask(key string) {
+	c.t.Helper()
+	if cmd := c.press(key); cmd != nil && c.m.waiting {
+		c.update(cmd())
+	}
+}
+
 // decide presses key, confirms it, and applies the result.
 func (c *console) decide(key string) {
 	c.t.Helper()
-	if c.press(key) != nil || c.m.confirm == nil {
+	if c.ask(key); c.m.confirm == nil {
 		c.t.Fatalf("%s did not ask for confirmation:\n%s", key, c.text())
 	}
 	cmd := c.press("y")
@@ -527,9 +535,12 @@ func TestWorkClosesMarkedTickets(t *testing.T) {
 
 func (c *console) decideBatch(key string) tea.Cmd {
 	c.t.Helper()
-	c.press(key)
+	c.ask(key)
 	if c.m.confirm == nil {
 		c.t.Fatalf("%s did not ask:\n%s", key, c.text())
+	}
+	for c.m.confirm.list != nil && !c.m.textEnd() {
+		c.press("j")
 	}
 	cmd := c.press("y")
 	if cmd == nil {

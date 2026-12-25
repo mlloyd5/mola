@@ -64,10 +64,12 @@ func TestRunNowStartsOneWorkerPerFlow(t *testing.T) {
 	}
 	c.m.tab = tabWork
 	c.refresh()
+	ids := []string{c.m.screen.rows[2].title, c.m.screen.rows[3].title}
 	c.press("*")
 	cmd := c.decideBatch("n")
 	c.update(cmd())
-	if len(launched) != 1 || strings.Join(launched[0], " ") != "web poll fix" || !strings.Contains(c.m.message, "Started poll fix") {
+	if want := "web poll fix -ticket " + ids[0] + " -ticket " + ids[1]; len(launched) != 1 || strings.Join(launched[0], " ") != want ||
+		!strings.HasPrefix(c.m.message, "Started a worker for fix in web · pid 7 · log ") {
 		t.Fatal(launched, c.m.message)
 	}
 
@@ -162,41 +164,89 @@ func TestStartingSeveralFlows(t *testing.T) {
 	}
 }
 
-// Marking some of a flow's tickets doesn't hold back the others, so the
-// question must name them. One mark is no different.
-func TestRunNowNamesTheTicketsNotMarked(t *testing.T) {
+// n on a ticket starts that ticket and no other, approving it if needed, and
+// says first what would run.
+func TestStartRunsOnlyTheChosenTicket(t *testing.T) {
 	c := newConsole(t)
-	var tk []ticketdb.Ticket
-	for i := range 14 {
-		tk = append(tk, c.create("web", ticketdb.New{Title: fmt.Sprintf("Ready %02d", i), Type: "bug", Labels: []string{"approved"}}))
-	}
-	c.create("web", ticketdb.New{Title: "Not approved", Type: "bug"})
-	c.create("api", ticketdb.New{Title: "Elsewhere", Type: "bug", Labels: []string{"approved"}})
+	var launched [][]string
+	fakeLaunch(t, func(p *config.Project, args []string) *worker {
+		launched = append(launched, args)
+		return &worker{pid: 7}
+	})
+	c.create("web", ticketdb.New{Title: "Ready too", Type: "bug", Labels: []string{"approved"}})
+	draft := c.create("web", ticketdb.New{Title: "Not approved", Type: "bug"})
 	c.m.tab, c.m.height = tabWork, 40
 	c.refresh()
-	c.choose("Ready 00")
-	c.press("n")
-	if got := c.m.confirm.ask; got != "Start a worker for fix in web now? It polls once, runs everything ready for that flow, and keeps going if you quit." {
-		t.Fatal(got)
+	c.choose("Not approved")
+	c.ask("n")
+	got := c.text()
+	for _, want := range []string{"Approve 1 ticket and start 1 ticket now? Starts 1 worker, which keeps going if you quit.", draft.ID + "  Not approved  → fix",
+		"fix: 1 step, a run stops at 50 step visits (no cost limit), at most 5 runs for the same issue", "s  shell: true"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
 	}
+	if strings.Contains(got, "Ready too") || c.approved("web", draft.ID) || launched != nil {
+		t.Fatal(launched, got)
+	}
+	c.update(c.press("y")())
+	if len(launched) != 1 || !slices.Equal(launched[0], []string{"poll", "fix", "-ticket", draft.ID}) || !c.approved("web", draft.ID) {
+		t.Fatal(launched, c.m.message)
+	}
+}
+
+// What the operator agreed to start is the ticket they saw.
+func TestStartRefusesATicketThatChanged(t *testing.T) {
+	c, tk := onWork(t, "One", "Two")
+	launched := 0
+	fakeLaunch(t, func(*config.Project, []string) *worker { launched++; return &worker{pid: 7} })
+	// Before the question is read.
+	c.choose(tk[0].ID)
+	c.edit("web", tk[0].ID, "delete everything")
+	if c.ask("n"); c.m.confirm != nil || !strings.Contains(c.m.message, tk[0].ID+" changed just now") {
+		t.Fatal(c.text())
+	}
+	// While it is open.
+	c.refresh()
+	c.choose(tk[0].ID)
+	c.space()
+	c.ask("n")
+	c.edit("web", tk[0].ID, "delete it all")
+	for !c.m.textEnd() {
+		c.press("j")
+	}
+	c.update(c.press("y")())
+	if launched != 0 || c.approved("web", tk[0].ID) || !strings.Contains(c.m.message, tk[0].ID+" was not approved") || len(c.m.marked) != 1 {
+		t.Fatal(launched, c.m.message, c.m.marked)
+	}
+	// A question that comes after another key would be a surprise.
 	c.press("esc")
-	for marked, want := range map[int]string{1: "It polls once, runs everything ready for that flow,",
-		2: "Run now 2 marked, as listed above? Starts 1 worker, which keeps going if you quit. A ticket flow's worker runs everything ready for it, not only what is marked."} {
-		for i := range marked {
-			c.mark(tk[i].ID)
-		}
-		c.press("n")
-		got := c.text()
-		if !strings.Contains(strings.Join(strings.Fields(got), " "), want) || !strings.Contains(got, tk[0].ID+"  poll fix in web  ·  Ready 00") {
-			t.Fatal(got)
-		}
-		_, rest, ok := strings.Cut(got, "Ready but not marked, and will run too:")
-		if n := 14 - marked - 10; !ok || strings.Count(rest, "  poll fix in web  ·  Ready ") != 10 || !strings.Contains(rest, fmt.Sprintf("and %d more", n)) ||
-			strings.Contains(rest, tk[0].ID) || strings.Contains(rest, "Not approved") || strings.Contains(rest, "Elsewhere") {
-			t.Fatal(got)
-		}
-		c.press("esc")
-		c.press("esc")
+	c.refresh()
+	c.choose(tk[1].ID)
+	cmd := c.press("n")
+	c.press("j")
+	if c.update(cmd()); c.m.confirm != nil || c.m.message != "" {
+		t.Fatal(c.text())
+	}
+}
+
+// A flow's own row still runs everything that is ready, and says what.
+func TestFlowRunsAllThatIsReady(t *testing.T) {
+	c := newConsole(t)
+	for i := range 14 {
+		c.create("api", ticketdb.New{Title: fmt.Sprintf("Ready %02d", i), Type: "bug", Labels: []string{"approved"}})
+	}
+	c.create("api", ticketdb.New{Title: "Not approved", Type: "bug"})
+	c.m.tab, c.m.height = tabFlows, 40
+	c.refresh()
+	c.choose("fix   ·")
+	c.press("n")
+	got := c.text()
+	if ask := c.m.confirm.ask; ask != "Start a worker for fix in api now? It polls once, runs everything ready for that flow, and keeps going if you quit." {
+		t.Fatal(ask)
+	}
+	if !strings.Contains(got, "fix: 1 step") || !strings.Contains(got, "Runs 14 tickets:") || strings.Count(got, "  Ready ") != 10 || !strings.Contains(got, "and 4 more") || strings.Contains(got, "Not approved") {
+		t.Fatal(got)
 	}
 }
 
@@ -230,21 +280,17 @@ func TestFailedRunsAreReported(t *testing.T) {
 	c.create("web", ticketdb.New{Title: "Fine", Type: "bug", Labels: []string{"approved"}})
 	c.m.tab = tabWork
 	c.refresh()
-	c.choose("Bad")
+	c.mark("Bad", "Good")
 	c.update(c.decideBatch("n")())
-	if got := c.m.message; !strings.HasPrefix(got, "Poll fix in api finished: 2 runs, 1 succeeded, 1 failed · log ") {
+	if got := c.m.message; !strings.HasPrefix(got, "A worker for fix in api finished: 2 runs, 1 succeeded, 1 failed · log ") {
 		t.Fatal(got)
 	}
 
 	c.create("api", ticketdb.New{Title: "Bad too", Type: "bug", Labels: []string{"approved"}})
 	c.refresh()
 	c.mark("Fine", "Bad too")
-	c.press("n")
-	for !c.m.textEnd() {
-		c.press("j")
-	}
-	c.update(c.press("y")())
-	if got := c.m.message; !strings.HasPrefix(got, "1 had failed runs: poll fix in api (1 run failed) · Finished 1: poll fix in web (1 run succeeded) · logs in ") {
+	c.update(c.decideBatch("n")())
+	if got := c.m.message; !strings.HasPrefix(got, "1 had failed runs: a worker for fix in api (1 run failed) · Finished 1: a worker for fix in web (1 run succeeded) · logs in ") {
 		t.Fatal(got)
 	}
 }
@@ -284,7 +330,7 @@ func TestStartDetached(t *testing.T) {
 	c.write("api/flows/slow.yaml", "steps:\n  s: {shell: 'echo up > started; sleep 60'}\n")
 	p, err := config.Load(filepath.Join(c.root, "api"))
 	c.check(err)
-	w, err := startDetached(p, onDashboard, "run", "slow")
+	w, err := startDetached(p, "the dashboard", "run", "slow")
 	c.check(err)
 	t.Cleanup(func() { syscall.Kill(w.pid, syscall.SIGKILL) })
 	if pgid, err := syscall.Getpgid(w.pid); err != nil || pgid != w.pid {
@@ -324,7 +370,7 @@ func TestWorkerThatStopsAtOnceIsReported(t *testing.T) {
 	c.choose("Ready")
 	c.write("api/mola.yaml", "nonsense: true\n")
 	c.update(c.decideBatch("n")())
-	if got := c.m.message; !strings.HasPrefix(got, "Poll fix in api failed: ") || !strings.Contains(got, "nonsense") || !strings.Contains(got, " · log .mola/logs/") {
+	if got := c.m.message; !strings.HasPrefix(got, "A worker for fix in api failed: ") || !strings.Contains(got, "nonsense") || !strings.Contains(got, " · log .mola/logs/") {
 		t.Fatal(got)
 	}
 }
