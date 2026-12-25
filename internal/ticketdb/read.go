@@ -72,7 +72,7 @@ func (s *Store) Search(ctx context.Context, query string, w Words, limit int) ([
 	if limit < 1 {
 		return nil, fmt.Errorf("search limit %d is less than 1", limit)
 	}
-	words := quoted(query)
+	words := Quoted(query)
 	if len(words) == 0 {
 		return nil, nil
 	}
@@ -110,7 +110,7 @@ type Match struct {
 // of tickets shows titles anyway.
 func (s *Store) MatchIn(ctx context.Context, query, id string) (Match, error) {
 	var m Match
-	words := quoted(query)
+	words := Quoted(query)
 	if len(words) == 0 {
 		return m, nil
 	}
@@ -123,12 +123,12 @@ func (s *Store) MatchIn(ctx context.Context, query, id string) (Match, error) {
 	return m, err
 }
 
-// quoted returns each word of query once, quoted so FTS5 reads it as text:
+// Quoted returns each word of query once, quoted so FTS5 reads it as text:
 // unquoted, "mo-3f9k" is a column filter and fails. Quoted words are still
 // stemmed. NUL splits words: FTS5 ends a string there and fails. A word with
 // no letter or digit, such as & or -, is left out: FTS5 finds nothing in it to
 // match, so a search for every word would never find a ticket.
-func quoted(query string) []string {
+func Quoted(query string) []string {
 	var words []string
 	seen := map[string]bool{}
 	for _, w := range strings.FieldsFunc(query, func(r rune) bool { return unicode.IsSpace(r) || r == 0 }) {

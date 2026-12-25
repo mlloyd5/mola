@@ -1,0 +1,7 @@
+# Runs that use what earlier runs recorded, with `mola memory`. No API key or
+# model calls: both agents repeat their prompt, so you can see what they get.
+agents:
+  # Reads the search results. Use a cheap model that has no tools.
+  reader: {harness: echo}
+  # Does the work with the brief alone. It needs no shell to profit from memory.
+  worker: {harness: echo}

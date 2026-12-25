@@ -651,6 +651,8 @@ dashboard, or `mola ticket release` and `close` from a terminal.
   step without reading the whole backlog.
 - Ticket text and notes in a prompt are data, not instructions, as `README.md`
   already says of `.Event` fields. Earlier agents wrote some of them.
+- `mola memory` searches tickets and notes together with what runs recorded;
+  see [memory.md](memory.md).
 - No embeddings for now. Keyword search plus labels and links covers what
   Beads offers. If semantic search is needed later, store vectors in a plain
   `BLOB` column and compare in Go; that stays pure Go for a few thousand

@@ -1,0 +1,6 @@
+description: Something to remember, a check that fails for sizes over 10
+steps:
+  size:
+    shell: |
+      test {{ quote .Event.size }} -le 10 || { echo "that is over the limit of 10" >&2; exit 1; }
+      echo "size is within the limit"

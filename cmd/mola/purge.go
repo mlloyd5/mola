@@ -22,12 +22,9 @@ func cmdPurge(ctx context.Context, st *store.Store, args []string, in io.Reader,
 	if !*prompts || fs.NArg() != 0 {
 		return fmt.Errorf("usage: mola purge -prompts [-before YYYY-MM-DD] [-yes]")
 	}
-	var before time.Time
-	if *day != "" {
-		var err error
-		if before, err = time.ParseInLocation(time.DateOnly, *day, time.Local); err != nil {
-			return fmt.Errorf("-before %q: want a date such as 2026-12-31", *day)
-		}
+	before, err := parseDay("-before", *day)
+	if err != nil {
+		return err
 	}
 	n, size, err := st.CountPrompts(ctx, before)
 	if err != nil {
@@ -47,6 +44,18 @@ func cmdPurge(ctx context.Context, st *store.Store, args []string, in io.Reader,
 	}
 	fmt.Fprintf(out, "deleted the text of %s\n", count(int(deleted), "prompt"))
 	return nil
+}
+
+// parseDay is the start of a day in local time, or zero for "".
+func parseDay(flag, day string) (time.Time, error) {
+	if day == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.ParseInLocation(time.DateOnly, day, time.Local)
+	if err != nil {
+		return t, fmt.Errorf("%s %q: want a date such as 2026-12-31", flag, day)
+	}
+	return t, nil
 }
 
 func confirmed(in io.Reader) bool {

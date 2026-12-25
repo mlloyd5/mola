@@ -37,7 +37,9 @@ func (s *Store) savePrompt(ctx context.Context, tx *sql.Tx, hash, text string) e
 		return err
 	}
 	if clean := s.Secrets.RedactJSON(saved); clean != saved {
-		_, err = tx.ExecContext(ctx, "UPDATE prompts SET text=? WHERE hash=?", clean, hash)
+		if _, err = tx.ExecContext(ctx, "UPDATE prompts SET text=? WHERE hash=?", clean, hash); err == nil {
+			_, err = tx.ExecContext(ctx, "UPDATE run_search SET body=(SELECT "+indexBody+" FROM (SELECT text body FROM prompts WHERE hash=?1)) WHERE rowid=(SELECT search_id FROM prompts WHERE hash=?1)", hash)
+		}
 	}
 	return err
 }
@@ -82,9 +84,30 @@ func (s *Store) CountPrompts(ctx context.Context, before time.Time) (n int, byte
 	return n, bytes, err
 }
 
+func deletePrompts(ctx context.Context, conn *sql.Conn, bound string) (int64, error) {
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, "DELETE"+purgeable, bound, bound)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := purgeIndex(ctx, tx); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
 // PurgePrompts deletes the text of prompts last used before the given time, or
-// of all prompts if it is zero. Calls keep their hashes. No copy of the text
-// stays in the file, where SQLite otherwise only marks its space as free.
+// of all prompts if it is zero, and takes them out of the search index. Calls
+// keep their hashes. No copy of the text stays in the file, where SQLite
+// otherwise only marks its space as free.
 func (s *Store) PurgePrompts(ctx context.Context, before time.Time) (int64, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
@@ -94,12 +117,7 @@ func (s *Store) PurgePrompts(ctx context.Context, before time.Time) (int64, erro
 	if _, err := conn.ExecContext(ctx, "PRAGMA secure_delete=ON"); err != nil {
 		return 0, err
 	}
-	bound := purgeBound(before)
-	res, err := conn.ExecContext(ctx, "DELETE"+purgeable, bound, bound)
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
+	n, err := deletePrompts(ctx, conn, purgeBound(before))
 	if err != nil {
 		return 0, err
 	}

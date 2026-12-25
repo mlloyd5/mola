@@ -413,6 +413,10 @@ An agent whose harness runs it in a sandbox needs write access to the state dire
 
 Agents that work on tickets should load the skill in [docs/skills/mola-tickets/SKILL.md](docs/skills/mola-tickets/SKILL.md): copy the `mola-tickets` directory into your harness's skills directory (for Claude Code, `.claude/skills/`) and commit it, since steps that run in a workspace get a `git worktree` checkout with only tracked files; or install it per user (`~/.claude/skills/`). It covers reading `mola ticket context`, noting what was learned, filing work found along the way and what a run may not do.
 
+### Search what earlier runs recorded
+
+`mola memory search <words>` searches outputs, errors, prompts, tickets and notes, and `mola memory query "<SELECT ...>"` runs a read-only SQL query over them. Agents can use both to find out what was already tried. See [docs/memory.md](docs/memory.md), the offline example in `examples/memory/` and the skill in [docs/skills/mola-memory/SKILL.md](docs/skills/mola-memory/SKILL.md).
+
 ### Moving a project from Beads
 
 `mola ticket import -from-beads` copies every ticket of a `bd export` into an empty `tickets.db` in one transaction. Given a file (or `-` for stdin) it reads a `bd export` written there, so the machine that imports doesn't need `bd`; given none it runs `bd export` in the project, which uses the `.beads/` that `bd` finds, possibly a parent directory's. A `mola ticket export` file is refused: restore it with plain `mola ticket import`. It only reads Beads. The move is one way: Mola can't read Beads any more, so nothing written to `tickets.db` afterwards reaches Beads.
@@ -639,7 +643,7 @@ Commands, prompts and workdirs are Go templates with this data:
 
 Functions: `json`, `prettyjson`, `quote` (sh single-quote), `join`, `default`, `trim`, `base`, `lower`, `upper`, `now "2006-01-02"`, `truncate`, `env`. Step IDs that contain `-` need `index .Steps "my-step"`.
 
-Each completed step has a unique owner-only `.Steps.<id>.OutputFile`. `MOLA_LAST_OUTPUT_FILE` points at the previous step's file. Pass data as quoted file arguments, not shell source. Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_PROJECT` (the project directory, which `mola ticket` uses from any workdir), `MOLA_BIN` (this `mola` binary), `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD`, `MOLA_BEST_SCORE` and `MOLA_REPO_<NAME>` for each extra repo. Agents also receive `MOLA_AGENT`.
+Each completed step has a unique owner-only `.Steps.<id>.OutputFile`. `MOLA_LAST_OUTPUT_FILE` points at the previous step's file. Pass data as quoted file arguments, not shell source. Scripts also receive environment variables: `MOLA_RUN_ID`, `MOLA_PROJECT` (the project directory, which `mola ticket` and `mola memory` use from any workdir), `MOLA_BIN` (this `mola` binary), `MOLA_RUN_DIR`, `MOLA_FLOW`, `MOLA_STEP`, `MOLA_EVENT`, `MOLA_EVENT_FILE`, `MOLA_LAST_STEP`, `MOLA_LAST_OUTPUT_FILE`, `MOLA_ITERATION`, `MOLA_COST_USD`, `MOLA_BEST_SCORE` and `MOLA_REPO_<NAME>` for each extra repo. Agents also receive `MOLA_AGENT`.
 
 `MOLA_EVENT_FILE` always holds the whole event. `MOLA_EVENT` holds the same JSON only up to 64 KB and is empty for a larger event, which the system would otherwise refuse to start a step with; read the file if events can be large, as a ticket's description can.
 

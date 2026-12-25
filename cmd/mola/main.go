@@ -65,6 +65,8 @@ Commands:
   handoff <run-id>       portable event with baselines, attempts and budget (JSON)
   calls <run-id>         agent timings, costs, usage and outcomes (JSON)
   calls -prompts <run-id> print the prompt of each call
+  memory <command>       search and query what was recorded: describe, search,
+                         query (mola memory help)
   purge -prompts [-before YYYY-MM-DD] [-yes]  delete saved prompt text, keep hashes
   inbox                  pending, interrupted and quarantined deliveries (JSON)
   inbox <ack|retry> ID    reconcile a stopped delivery (quarantine: ack only)
@@ -73,9 +75,9 @@ Commands:
   promote <run-id> <seq> verify and accept the winning patch for a step visit
   arms [-class NAME] [pool] show agent pool (bandit) statistics
 
-The project dir defaults to $MOLA_DIR or the current directory; mola ticket
-uses $MOLA_PROJECT first, which runs set for their steps, and refuses a
-directory with no mola.yaml. $MOLA_PROJECTS, with an S, is the path of the
+The project dir defaults to $MOLA_DIR or the current directory; mola ticket and
+mola memory use $MOLA_PROJECT first, which runs set for their steps, and refuse
+a directory with no mola.yaml. $MOLA_PROJECTS, with an S, is the path of the
 projects.yaml that projects reads.
 `
 
@@ -153,12 +155,14 @@ func run(args []string) (result error) {
 		return cmdProjects(cargs, os.Stdout)
 	}
 	// A worker in a worktree or another workdir must reach the scheduler's
-	// tickets, not a new store beside the worktree's copy of mola.yaml.
-	if p := os.Getenv("MOLA_PROJECT"); cmd == "ticket" && p != "" && !flagSet(global, "C") {
+	// tickets and runs, not a new store beside the worktree's copy of
+	// mola.yaml.
+	help := map[string]func([]string, io.Writer) (bool, error){"ticket": ticketHelp, "memory": memoryHelp}[cmd]
+	if p := os.Getenv("MOLA_PROJECT"); help != nil && p != "" && !flagSet(global, "C") {
 		*dir = p
 	}
-	if cmd == "ticket" {
-		if help, err := ticketHelp(cargs, os.Stdout); help {
+	if help != nil {
+		if done, err := help(cargs, os.Stdout); done {
 			return err
 		}
 		if err := isProject(*dir); err != nil {
@@ -211,6 +215,12 @@ func run(args []string) (result error) {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return cmdTicket(ctx, proj, scan, cargs, os.Stdin, os.Stdout, os.Stderr)
+	}
+	// Reading memory doesn't create mola.db either.
+	if cmd == "memory" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return cmdMemory(ctx, proj, scan, cargs, os.Stdin, os.Stdout, os.Stderr)
 	}
 	if cmd == "route" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -746,7 +756,7 @@ func isProject(dir string) error {
 		if abs, aerr := filepath.Abs(dir); aerr == nil {
 			dir = abs
 		}
-		return fmt.Errorf("%q has no mola.yaml; run mola ticket in the project directory or pass -C <project dir>", dir)
+		return fmt.Errorf("%q has no mola.yaml; run mola in the project directory or pass -C <project dir>", dir)
 	}
 	return err
 }

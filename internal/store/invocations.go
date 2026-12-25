@@ -110,6 +110,9 @@ func (s *Store) StartInvocation(ctx context.Context, i Invocation) error {
 		if err = s.savePrompt(ctx, tx, i.PromptHash, i.Prompt); err != nil {
 			return err
 		}
+		if _, err = s.indexPrompt(ctx, tx, i.RunID, i.PromptHash); err != nil {
+			return err
+		}
 	}
 	b, err := readBudget(ctx, tx, i.RunID)
 	if err != nil {
