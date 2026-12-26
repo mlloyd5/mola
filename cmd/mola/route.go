@@ -60,8 +60,12 @@ func cmdRoute(ctx context.Context, proj *config.Project, args []string, w io.Wri
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() > 1 || (*all && fs.NArg() > 0) {
-		return fmt.Errorf("usage: mola route [-json] [-all | TICKET]")
+	const usage = "route [-json] [-all | TICKET]"
+	if err := wantArgs(fs.Args(), 0, 1, usage); err != nil {
+		return err
+	}
+	if *all && fs.NArg() > 0 {
+		return fmt.Errorf("usage: mola %s", usage)
 	}
 	if fs.NArg() == 1 {
 		return explainRoute(ctx, proj, fs.Arg(0), *asJSON, w)
@@ -170,8 +174,10 @@ func addRefused(ctx context.Context, p *config.Project, st *store.Store, rows []
 		}
 		// Any other error is for the run to report.
 		if err := engine.Refusal(ctx, st, fl, r.t.Event(r.eid, r.Decision).Data); errors.Is(err, store.ErrBudget) {
+			// This names the file, so it leaves out the error's own advice.
+			why, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), store.ErrBudget.Error()+": "), "; ")
 			rows[i].refused = fmt.Sprintf("flow %s won't run it again (%s); that takes a new limits.objective_group in %s, since changing the number isn't enough",
-				fl.Name, strings.TrimPrefix(err.Error(), store.ErrBudget.Error()+": "), flowFile(p, fl))
+				fl.Name, why, flowFile(p, fl))
 		}
 	}
 }
@@ -401,6 +407,11 @@ func explainRoute(ctx context.Context, p *config.Project, id string, asJSON bool
 }
 
 func cmdProjects(args []string, w io.Writer) error {
+	const usage = "projects [add [-name NAME] [DIR] | remove NAME]"
+	if asksHelp(args) {
+		_, err := plainArgs(args, 0, 0, usage)
+		return err
+	}
 	if len(args) == 0 {
 		refs, err := config.Projects()
 		if err != nil {
@@ -420,8 +431,8 @@ func cmdProjects(args []string, w io.Writer) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		if fs.NArg() > 1 {
-			break
+		if err := wantArgs(fs.Args(), 0, 1, "projects add [-name NAME] [DIR]"); err != nil {
+			return err
 		}
 		dir := fs.Arg(0)
 		if dir == "" {
@@ -434,11 +445,16 @@ func cmdProjects(args []string, w io.Writer) error {
 		_, err = fmt.Fprintf(w, "added %s  %s\n", displayName(ref.Name), displayName(ref.Dir))
 		return err
 	case "remove":
-		if len(args) == 2 {
-			return config.RemoveProject(args[1])
+		pos := args[1:]
+		if len(pos) != 1 || asksHelp(pos) { // else it is the name, also if it starts with a dash
+			var err error
+			if pos, err = plainArgs(pos, 1, 1, "projects remove NAME"); err != nil {
+				return err
+			}
 		}
+		return config.RemoveProject(pos[0])
 	}
-	return fmt.Errorf("usage: mola projects [add [-name NAME] [DIR] | remove NAME]")
+	return fmt.Errorf("usage: mola %s", usage)
 }
 
 // verdictText describes a verdict field by field, naming the fields the
@@ -519,8 +535,12 @@ func cmdTriage(ctx context.Context, srv *server.Server, args []string, w io.Writ
 		return err
 	}
 	p := srv.Engine.Project
-	if fs.NArg() > 1 || (*force && fs.NArg() == 0) {
-		return fmt.Errorf("usage: mola triage [-force TICKET | TICKET]")
+	const usage = "triage [-force TICKET | TICKET]"
+	if err := wantArgs(fs.Args(), 0, 1, usage); err != nil {
+		return err
+	}
+	if *force && fs.NArg() == 0 {
+		return fmt.Errorf("usage: mola %s", usage)
 	}
 	c := p.Tickets.Council
 	if c == nil {

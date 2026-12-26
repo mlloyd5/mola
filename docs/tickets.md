@@ -302,9 +302,9 @@ The title is one line. A value of `-` reads standard input. Types are `bug`, `fe
 |---|---|
 | `mola ticket edit <id>` with `-title`, `-d`, `-acceptance`, `-type` or `-p` | Changes only what you give |
 | `mola ticket label <id> <label>` | Adds a label; `-remove` takes it away |
-| `mola ticket defer <id> -until 2027-02-01T09:00:00Z` | Waits until then. The status stays `open`. To end it early, set a date in the past |
+| `mola ticket defer <id> -until 2027-02-01T09:00:00Z` | Waits until then, or until you run `mola ticket reopen <id>`. The status stays `open` |
 | `mola ticket defer <id>` | Waits until you run `mola ticket reopen <id>` |
-| `mola ticket reopen <id>` | Opens a closed or deferred ticket and clears its assignee |
+| `mola ticket reopen <id>` | Opens a closed or deferred ticket and clears its assignee and date |
 | `mola ticket list` | All tickets but closed ones. `-all` shows those too; `-status`, `-type` and `-label` narrow it |
 | `mola ticket ready` | Open tickets that wait for nothing and have no assignee, in the order they would run. It doesn't look at approval |
 | `mola ticket show <id>` | One ticket with its links and the latest five notes; `-notes 0` prints all |

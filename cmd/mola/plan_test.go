@@ -947,6 +947,8 @@ func TestTicketAtItsRunLimit(t *testing.T) {
 	}
 	b.write("flows/build.yaml", strings.Replace(flow, "runs: 2", "runs: 9", 1))
 	atLimit(workSpent)
+	contains(t, b.ok("route", a), "flow build won't run it again (max_objective_runs was 2 in the first run and is 9 now, but the first run for a piece of work fixes it); "+
+		"that takes a new limits.objective_group in flows/build.yaml, since changing the number isn't enough")
 	b.write("flows/build.yaml", strings.Replace(flow, "runs: 2", "runs: 9, objective_group: again", 1))
 	contains(t, b.ok("ticket", "start", a, "-yes"), "1 run failed")
 }

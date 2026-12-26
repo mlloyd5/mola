@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/mlloyd5/mola/internal/proc"
@@ -61,20 +63,42 @@ func (w *Checkout) Apply(ctx context.Context, patch []byte) error {
 	return nil
 }
 
+// apply writes files as a checkout of the result would. git apply itself goes by
+// the attributes from before the patch, so a filter that the patch brings would
+// miss the first files for it.
 func apply(ctx context.Context, root string, patch []byte, env []string) error {
 	if len(patch) == 0 {
 		return nil
 	}
-	// The patch can bring hooks along.
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: root, Env: env, Timeout: 2 * time.Minute,
-		Args: []string{"-c", "core.hooksPath=/dev/null", "apply", "--index", "--whitespace=nowarn", "-"}, Stdin: bytes.NewReader(patch)})
+	dir, err := os.MkdirTemp("", "mola-index-*")
 	if err != nil {
 		return err
 	}
-	if r.ExitCode != 0 {
-		return fmt.Errorf("replay checkpoint: %s", r.Stderr)
+	defer os.RemoveAll(dir)
+	git := func(stdin []byte, env []string, args ...string) (string, error) {
+		// The patch can bring hooks along.
+		r, err := proc.Run(ctx, proc.Cmd{Name: Git, Dir: root, Env: env, Timeout: 2 * time.Minute,
+			Args: append([]string{"-c", "core.hooksPath=/dev/null"}, args...), Stdin: bytes.NewReader(stdin)})
+		if err == nil && r.ExitCode != 0 {
+			err = fmt.Errorf("replay checkpoint: %s", r.Stderr)
+		}
+		return strings.TrimSpace(r.Stdout), err
 	}
-	return nil
+	aside := append(slices.Clone(env), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
+	if _, err := git(nil, aside, "read-tree", "HEAD"); err != nil {
+		return err
+	}
+	if _, err := git(patch, aside, "apply", "--cached", "--whitespace=nowarn", "-"); err != nil {
+		return err
+	}
+	// A partial clone can lack files outside a sparse checkout.
+	tree, err := git(nil, aside, "write-tree", "--missing-ok")
+	if err != nil {
+		return err
+	}
+	// The patch counts outside a sparse checkout too.
+	_, err = git(nil, env, "read-tree", "-m", "-u", "--no-sparse-checkout", "--no-recurse-submodules", "HEAD", tree)
+	return err
 }
 
 // CheckEvaluator is Source.CheckEvaluator for the commit that w started from.
@@ -165,7 +189,10 @@ func (s Source) Replay(ctx context.Context, patch []byte, label, check string, t
 	}
 	if r.ExitCode != 0 {
 		// Redact each stream before truncation can leave part of a value.
-		msg := s.Secrets.Redact(r.Stderr) + s.Secrets.Redact(r.Stdout)
+		msg := strings.TrimSpace(s.Secrets.Redact(r.Stderr) + s.Secrets.Redact(r.Stdout))
+		if msg == "" {
+			return "", fmt.Errorf("%s exited %d and printed nothing", label, r.ExitCode)
+		}
 		return "", fmt.Errorf("%s exited %d: %.1000s", label, r.ExitCode, msg)
 	}
 	return r.Stdout, nil

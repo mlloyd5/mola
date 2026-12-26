@@ -490,7 +490,10 @@ func cmdPoll(ctx context.Context, srv *server.Server, args []string) error {
 	if err != nil {
 		return err
 	}
-	fl, err := flowArg(p, pos)
+	if err := wantArgs(pos, 1, 1, "poll <flow> [-ticket ID]"); err != nil {
+		return err
+	}
+	fl, err := flowNamed(p, pos[0])
 	if err != nil {
 		return err
 	}

@@ -352,21 +352,56 @@ func (p *Project) SharedWorkdirWarnings() []string {
 	uses := slices.DeleteFunc(p.Uses(), func(u Use) bool {
 		return u.Dir == "" || p.Flows[u.Flow].Trigger.Type == "manual"
 	})
-	var out []string
+	// One line for all calls that the same others can spoil.
+	var by []string
+	watchers, writers := map[string][]Use{}, map[string][]Use{}
 	for _, a := range uses {
 		watched := p.watched(a)
+		var others []Use
 		for _, b := range uses {
-			if watched == "" || a.Flow == b.Flow || b.Worktree || !p.writes(b.Agent) || !blames(watched, b.Dir, true) {
-				continue
-			}
-			w := fmt.Sprintf("%s/%s (%s) may run while %s/%s (%s) changes the same checkout, which would count as a change by %s; run %s in worktrees",
-				a.Flow, a.Step, a.Agent, b.Flow, b.Step, b.Agent, a.Agent, b.Agent)
-			if !slices.Contains(out, w) {
-				out = append(out, w)
+			if watched != "" && a.Flow != b.Flow && !b.Worktree && p.writes(b.Agent) && blames(watched, b.Dir, true) {
+				others = append(others, b)
 			}
 		}
+		if len(others) == 0 {
+			continue
+		}
+		key, _ := places(others)
+		if writers[key] == nil {
+			by = append(by, key)
+		}
+		watchers[key], writers[key] = append(watchers[key], a), others
+	}
+	var out []string
+	for _, key := range by {
+		who, whose := places(watchers[key])
+		_, others := places(writers[key])
+		out = append(out, fmt.Sprintf("%s may run while %s changes the same checkout, which would count as a change by %s; run %s in worktrees", who, key, whose, others))
 	}
 	return out
+}
+
+// places names uses by step, such as "size/vote (a, b) or fix/work (c)", and
+// all their agents.
+func places(uses []Use) (steps, agents string) {
+	var ids, names []string
+	in := map[string][]string{}
+	for _, u := range uses {
+		id := u.Flow + "/" + u.Step
+		if in[id] == nil {
+			ids = append(ids, id)
+		}
+		if !slices.Contains(in[id], u.Agent) {
+			in[id] = append(in[id], u.Agent)
+		}
+		if !slices.Contains(names, u.Agent) {
+			names = append(names, u.Agent)
+		}
+	}
+	for i, id := range ids {
+		ids[i] = fmt.Sprintf("%s (%s)", id, strings.Join(in[id], ", "))
+	}
+	return strings.Join(ids, " or "), strings.Join(names, ", ")
 }
 
 // watched is a directory whose checkout must not change while u runs, or empty.

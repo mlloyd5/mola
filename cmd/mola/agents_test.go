@@ -108,6 +108,45 @@ func TestValidateWarnsAboutLimits(t *testing.T) {
 	}
 }
 
+// What can never work is refused, but only here: the other flows still run.
+func TestValidateChecksFlows(t *testing.T) {
+	for _, c := range []struct{ flow, err, warning string }{
+		{"trigger: {type: cron, schedule: nonsense}\nsteps:\n  s: {shell: x}\n", "flow bad: trigger: cron schedule", ""},
+		{"steps:\n  s: {shell: '{{ .Event.x '}\n", "flow bad: step s: template: shell:1: unclosed action", ""},
+		{"trigger: {type: script, command: ./gone.sh}\nsteps:\n  s: {shell: x}\n", "", "bad: trigger: ./gone.sh doesn't exist"},
+		{"steps:\n  s: {shell: x, goal: '> 1'}\n", "", "goal has no effect in a shell step"},
+		{"steps:\n  s: {shell: '{{ .Evnt }}'}\n", "", "shell reads .Evnt"},
+		{"limits: {max_steps: 1}\nsteps:\n  s: {agent: a, prompt: x, after: [{name: h, run: x, retries: 1}]}\n", "", "set at least 2"},
+		{"steps:\n  s: {agent: p, prompt: x}\n", "", "agent p: epsilon has no effect"},
+	} {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "flows"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		pool := ""
+		if strings.Contains(c.flow, "agent: p") {
+			pool = "  p: {pool: [a], epsilon: 0.5}\n"
+		}
+		for name, text := range map[string]string{"mola.yaml": "agents:\n  a: {harness: echo}\n" + pool, "flows/bad.yaml": c.flow, "flows/good.yaml": "steps:\n  s: {shell: 'true'}\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var err error
+		stderr := captureStderr(t, func() { err = run([]string{"-C", dir, "validate"}) })
+		if c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) || c.err == "" && err != nil {
+			t.Errorf("%s: %v", c.flow, err)
+		}
+		if n := strings.Count(stderr, "warning:"); !strings.Contains(stderr, c.warning) || c.warning != "" && n != 1 || c.warning == "" && n != 0 {
+			t.Errorf("%s: %s", c.flow, stderr)
+		}
+		captureStderr(t, func() { err = run([]string{"-C", dir, "run", "good"}) })
+		if err != nil {
+			t.Errorf("%s: run good: %v", c.flow, err)
+		}
+	}
+}
+
 func captureStderr(t *testing.T, f func()) string {
 	t.Helper()
 	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))

@@ -99,12 +99,12 @@ mola validate
 ```
 
 ```text
-ok: 6 agents, 1 flows
+ok: 6 agents, 1 flow
 ```
 
 ## Rules for the whole file
 
-- Every key is optional. Without a `mola.yaml`, a directory counts as an empty project, and `mola validate` says `ok: 0 agents, 0 flows`.
+- Every key is optional. Without a `mola.yaml`, a directory counts as an empty project, and `mola validate` says `ok: 0 agents, 0 flows`. A directory that doesn't exist is an error.
 - An unknown key is an error, so a typo can't go unnoticed.
 - Durations are text with a unit: `90s`, `30m`, `1h30m`. A bare number is an error.
 - Relative paths start at the project directory, not at the directory where you run `mola`.
@@ -331,4 +331,4 @@ Each condition is one value or a list, and all of them must hold. An epic never 
 | `ticket flows need limits.objective_fields: [issue]` | Add it, with `max_objective_runs` |
 | `route 1 accepts any ticket, so the routes after it can never match` | Move `match: {}` to the end |
 
-`mola validate` finds mistakes in the structure. It doesn't check that a model or a repository exists, or that a template works. Try a new flow with the `echo` harness first.
+`mola validate` finds mistakes in the structure. It doesn't check that a model or a repository exists, and finds [only some mistakes in templates](flow-reference.md#what-validate-finds). Try a new flow with the `echo` harness first.

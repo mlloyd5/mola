@@ -136,7 +136,7 @@ The reason for a refusal is the end of what the command printed, up to 4 KB, wit
 
 A refused step is visited again. The agent starts a new session with the same prompt, and a section at the end that says which hook refused and why. `.Last`, `MOLA_LAST_STEP` and `MOLA_LAST_OUTPUT_FILE` are still the step before, not the refused attempt. Whatever the last attempt changed is still there, so a `before` hook that wants a clean checkout refuses every second attempt.
 
-- Every attempt is a visit. It counts towards `max_visits`, `max_steps`, `max_cost_usd` and the objective's budget. `validate` refuses a `max_visits` that is too low for the retries, but not a `max_steps`: leave room there for each retry, or the run ends as `limit`.
+- Every attempt is a visit. It counts towards `max_visits`, `max_steps`, `max_cost_usd` and the objective's budget. `validate` refuses a `max_visits` that is too low for the retries, and warns about a `max_steps` that is too low even on the shortest way through the flow. Leave room there for each retry on longer ways too, or the run ends as `limit`.
 - `retries` is per step and hook, for the whole run. A flow that loops back to the step doesn't get new ones.
 - `before` hooks run again. `MOLA_HOOK_ATTEMPT` is 2 for the first retry.
 - A refused visit has status `refused` in `mola show`. The last one, when no retries are left, has `error`.

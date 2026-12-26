@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -180,6 +181,50 @@ func (e *entry) offerStop(db *store.Store, project string, a store.Activity) {
 		why = "its worker is silent, so nothing would hear it; Attention has what can be done"
 	}
 	e.cannot = append(e.cannot, noKey{"s", "stop", why})
+}
+
+// cmdStop asks the worker of a run to stop it, like s on the dashboard.
+func cmdStop(ctx context.Context, st *store.Store, args []string, out io.Writer) error {
+	pos, err := plainArgs(args, 1, 1, "stop <run-id>")
+	if err != nil {
+		return err
+	}
+	if err := operatorOnly("stop"); err != nil {
+		return err
+	}
+	r, err := lookupRun(ctx, st, pos[0])
+	if err != nil {
+		return err
+	}
+	active, err := st.Active(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(active, func(a store.Activity) bool { return a.RunID == r.ID })
+	if i < 0 {
+		return fmt.Errorf("run %s isn't running any more; mola show %s says how it ended", r.ID, r.ID)
+	}
+	switch state := active[i].State; state {
+	case "unverified", "stale":
+		_, end, err := giveUp(ctx, st, r)
+		switch {
+		case err != nil:
+			return err
+		case end != "":
+			return fmt.Errorf("the worker of run %s is silent, so nothing would hear it; once you are sure that it has stopped, %s ends the run", r.ID, end)
+		case state == "stale":
+			return fmt.Errorf("the worker of run %s is silent, so nothing would hear it; try again in a minute", r.ID)
+		}
+		return fmt.Errorf("run %s can't be stopped yet, because its first step hasn't begun; try again in a moment", r.ID)
+	case store.Stopping:
+		_, err = fmt.Fprintf(out, "run %s was asked to stop already; it does within %s\n", r.ID, store.HeartbeatInterval)
+		return err
+	}
+	if err := st.RequestStop(ctx, r.ID); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "asked run %s to stop; it does within %s\n", r.ID, store.HeartbeatInterval)
+	return err
 }
 
 // stopRun asks the worker of a run to stop that run alone.

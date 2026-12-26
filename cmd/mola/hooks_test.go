@@ -62,12 +62,12 @@ f/two (a)
   before  open (project): echo zebra; exit 1  [10m]
 f/two (b): no hooks
 f/two (judge b): no hooks
-ok: 3 agents, 1 flows
+ok: 3 agents, 1 flow
 `
 	if err != nil || got != want {
 		t.Fatalf("%v\n%s", err, got)
 	}
-	if got, err := stdoutOf(t, "-C", dir, "validate"); err != nil || got != "ok: 3 agents, 1 flows\n" {
+	if got, err := stdoutOf(t, "-C", dir, "validate"); err != nil || got != "ok: 3 agents, 1 flow\n" {
 		t.Fatal(got, err)
 	}
 

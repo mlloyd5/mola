@@ -10,12 +10,12 @@ import (
 	"github.com/mlloyd5/mola/internal/store"
 )
 
-func (e *Engine) admit(ctx context.Context, fl *config.Flow, c *Context) error {
-	policy, err := objective(fl, c.Event)
+func (e *Engine) admit(ctx context.Context, fl *config.Flow, runID string, data map[string]any) error {
+	policy, err := objective(fl, data)
 	if err != nil || policy.Objective == "" {
 		return err
 	}
-	return e.Store.Admit(ctx, c.RunID, policy)
+	return e.Store.Admit(ctx, runID, policy)
 }
 
 // Refusal returns the store.ErrBudget that would stop one more run of fl for an

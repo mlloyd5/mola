@@ -652,6 +652,22 @@ func TestTicketRevAndUntilValues(t *testing.T) {
 	}
 }
 
+// A date that has passed holds nothing back, so show doesn't say it does.
+func TestTicketShowDeferred(t *testing.T) {
+	ticketEnv(t)
+	dir := ticketProject(t, "")
+	id := ok(t, dir, "", "new", "Later")
+	ok(t, dir, "", "defer", id, "-until", "2999-01-02T03:04:05Z")
+	if out := ok(t, dir, "", "show", id); !strings.Contains(out, "deferred until 2999-01-02T03:04:05Z") {
+		t.Fatal(out)
+	}
+	ok(t, dir, "", "reopen", id)
+	ok(t, dir, "", "defer", id, "-until", "2000-01-02T03:04:05Z")
+	if out := ok(t, dir, "", "show", id); strings.Contains(out, "deferred") {
+		t.Fatal(out)
+	}
+}
+
 // TestTicketNeedsProject refuses a directory with no mola.yaml rather than
 // reading no tickets there or starting a second store.
 func TestTicketNeedsProject(t *testing.T) {

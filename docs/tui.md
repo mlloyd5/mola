@@ -305,7 +305,7 @@ If the worker stops within a second, the message says `finished` or `failed` ins
 
 ## Stopping work
 
-`s` on a running ticket, or on a run in [Live](#4-live), stops that run and nothing else its worker does:
+`s` on a running ticket, or on a run in [Live](#4-live), stops that run and nothing else its worker does. `mola stop <run-id>` in a terminal does the same:
 
 ```text
  MOLA  / mission control    21:09:50    12 need you
@@ -326,7 +326,7 @@ If the worker stops within a second, the message says `finished` or `failed` ins
 
 The worker sees the request at its next heartbeat, so the run and its ticket say `stopping` for up to 10 seconds. Then it is a failed run, `stopped by you`: accept what it did, or release the ticket so that it can run again. If it shouldn't, `h` takes its approval away first.
 
-A worker that was already running when you upgraded from a version without `s` doesn't see the request: its run says `stopping` but goes on. Stop that worker with `kill`.
+A worker that was already running when you upgraded from a version that couldn't stop runs doesn't see the request: its run says `stopping` but goes on. Stop that worker with `kill`.
 
 To stop a worker altogether, run `kill PID` in a terminal, with the number from the message line or the log. The run it was working on ends as `failed`. A ticket that the council was judging stays `triaging`.
 
@@ -829,7 +829,7 @@ After `y`, Mola applies the patch in a fresh clone and runs the flow's `verify` 
 
 The generation goes up, the winner becomes `accepted` and the other candidates from that round become `stale`.
 
-If it fails, the baseline doesn't change and the message line shows the reason, such as `verify exited 1:` followed by any output from the command.
+If it fails, the baseline doesn't change and the message line shows the reason, such as `verify exited 1:` and what the command printed.
 
 **Changes:** the accepted baseline in Mola's local database. Promoting doesn't merge, commit or push anything. Rollback is only available on the command line.
 

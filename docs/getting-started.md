@@ -153,7 +153,7 @@ git pull
 go build -o "$HOME/.local/bin/mola" ./cmd/mola
 ```
 
-There is no version command. `go version -m "$HOME/.local/bin/mola"` prints the commit that it was built from, as `vcs.revision`.
+`mola version` says which commit it was built from: the last part of what it prints.
 
 ## Make your own project
 

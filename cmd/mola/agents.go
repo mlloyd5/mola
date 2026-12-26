@@ -11,14 +11,20 @@ import (
 	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/harness"
 	"github.com/mlloyd5/mola/internal/secret"
+	"github.com/mlloyd5/mola/internal/trigger"
 	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 // cmdAgents prints what each agent may do, and who sees to it: its CLI, Mola
 // afterwards, or nobody.
-func cmdAgents(ctx context.Context, p *config.Project, scan *secret.Scanner, names []string, out io.Writer) error {
+func cmdAgents(ctx context.Context, p *config.Project, scan *secret.Scanner, args []string, out io.Writer) error {
+	names, err := plainArgs(args, 0, len(args), "agents [name...]")
+	if err != nil {
+		return err
+	}
 	for _, name := range names {
 		if _, ok := p.Agents[name]; !ok {
 			return fmt.Errorf("unknown agent %q; mola agents lists them", name)
@@ -210,6 +216,22 @@ func quoteArgs(args []string) string {
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+// checkFlows refuses triggers and templates that can never work, and lists what
+// is doubtful in flows and pools. Only mola validate does this: the project's
+// other flows still work, so no other command should stop.
+func checkFlows(p *config.Project) (warnings []string, err error) {
+	for _, name := range slices.Sorted(maps.Keys(p.Flows)) {
+		if err := trigger.Check(p.Flows[name].Trigger); err != nil {
+			return nil, fmt.Errorf("flow %s: trigger: %w", name, err)
+		}
+	}
+	templates, err := engine.CheckTemplates(p)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(p.TriggerWarnings(), p.StepWarnings(), templates, p.RetryWarnings(), p.PoolWarnings()), nil
 }
 
 // warnLimits tells mola validate's reader where a limit covers less than it

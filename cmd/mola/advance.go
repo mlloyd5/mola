@@ -28,7 +28,7 @@ func advanceHelp(args []string, w io.Writer) (bool, error) {
 	if len(args) == 0 {
 		return true, errors.New(advanceUsage)
 	}
-	if args[0] == "help" || args[0] == "-h" {
+	if args[0] == "help" || asksHelp(args) {
 		_, err := io.WriteString(w, advanceUsage)
 		return true, err
 	}

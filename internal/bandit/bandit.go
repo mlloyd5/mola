@@ -5,6 +5,7 @@ package bandit
 import (
 	"math"
 	"math/rand"
+	"slices"
 )
 
 // Strategies.
@@ -27,6 +28,7 @@ type ArmStats struct {
 	Successes float64 // RewardSum clamped to [0, Pulls]
 	Failures  float64 // Pulls - Successes
 	Pending   int     // in-flight pulls not yet settled (round robin / min_pulls only)
+	Unsettled int     // pulls that ended without a result; they count as tries only
 }
 
 // NewArmStats fills Successes and Failures from pulls and rewardSum.
@@ -34,6 +36,10 @@ func NewArmStats(arm string, pulls int, rewardSum float64, pending int) ArmStats
 	s := math.Max(0, math.Min(rewardSum, float64(pulls)))
 	return ArmStats{Arm: arm, Pulls: pulls, RewardSum: rewardSum, Successes: s, Failures: float64(pulls) - s, Pending: pending}
 }
+
+// tries also counts pulls without a result. An arm that never gives one must
+// not hold up the others.
+func (a ArmStats) tries() int { return a.Pulls + a.Pending + a.Unsettled }
 
 // Mean is the empirical mean reward (0 when never pulled).
 func (a ArmStats) Mean() float64 {
@@ -50,8 +56,10 @@ func (a ArmStats) PosteriorMean() float64 {
 
 // Options tune Choose.
 type Options struct {
-	Epsilon  float64 // exploration rate for epsilon-greedy
-	MinPulls int     // arms with fewer (settled + pending) pulls are tried first, in order
+	Epsilon float64 // exploration rate for epsilon-greedy
+	// Arms with fewer pulls, settled or pending, are tried first, in order. After
+	// n pulls without a result, an arm waits for 2^n tries of the others.
+	MinPulls int
 }
 
 // Choose picks an arm. arms must be in config order (it breaks ties). It
@@ -60,41 +68,68 @@ func Choose(strategy string, arms []ArmStats, opts Options, rng *rand.Rand) stri
 	if len(arms) == 0 {
 		return ""
 	}
+	tries := 0
 	for _, a := range arms {
-		if a.Pulls+a.Pending < opts.MinPulls {
+		tries += a.tries()
+	}
+	for _, a := range arms {
+		if a.Pulls+a.Pending < opts.MinPulls && (a.Unsettled == 0 || tries-a.tries() >= 1<<min(a.Unsettled, 30)) {
 			return a.Arm
 		}
 	}
 	switch strategy {
 	case RoundRobin:
-		best := 0
-		for i, a := range arms {
-			if a.Pulls+a.Pending < arms[best].Pulls+arms[best].Pending {
-				best = i
-			}
-		}
-		return arms[best].Arm
+		return leastTried(arms)
 	case UCB:
-		total := 0
+		total, value := 0, values(arms)
 		for _, a := range arms {
-			if a.Pulls == 0 {
+			if a.Pulls+a.Unsettled == 0 {
 				return a.Arm
 			}
-			total += a.Pulls
+			total += a.Pulls + a.Unsettled
 		}
 		return argmax(arms, func(a ArmStats) float64 {
-			return a.Mean() + math.Sqrt(2*math.Log(float64(total))/float64(a.Pulls))
+			return value(a) + math.Sqrt(2*math.Log(float64(total))/float64(a.Pulls+a.Unsettled))
 		})
 	case Epsilon:
 		if rng.Float64() < opts.Epsilon {
 			return arms[rng.Intn(len(arms))].Arm
 		}
-		return argmax(arms, ArmStats.Mean)
+		value, high := values(arms), math.Inf(-1)
+		for _, a := range arms {
+			high = max(high, value(a))
+		}
+		best := slices.DeleteFunc(slices.Clone(arms), func(a ArmStats) bool { return value(a) < high })
+		// Pulls without a result don't change a mean, so equals take turns.
+		if slices.ContainsFunc(best, func(a ArmStats) bool { return a.Unsettled > 0 }) {
+			return leastTried(best)
+		}
+		return best[0].Arm
 	default: // Thompson
 		return argmax(arms, func(a ArmStats) float64 {
 			return Beta(rng, 1+a.Successes, 1+a.Failures)
 		})
 	}
+}
+
+// values returns the mean of an arm. One that was tried without any result
+// counts as 0, but as no better than the worst of the others.
+func values(arms []ArmStats) func(ArmStats) float64 {
+	low := 0.0
+	for _, a := range arms {
+		low = min(low, a.Mean())
+	}
+	return func(a ArmStats) float64 {
+		if a.Pulls == 0 && a.Unsettled > 0 {
+			return low
+		}
+		return a.Mean()
+	}
+}
+
+// leastTried returns the first arm with the fewest tries.
+func leastTried(arms []ArmStats) string {
+	return argmax(arms, func(a ArmStats) float64 { return -float64(a.tries()) })
 }
 
 // argmax returns the first arm with the highest value.

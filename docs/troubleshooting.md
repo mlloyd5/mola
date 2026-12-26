@@ -39,7 +39,7 @@ These commands change nothing in your project and call no model:
 mola: "/path/to/directory" has no mola.yaml; run this in the project directory or pass -C <project dir>
 ```
 
-You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `findings` and `finding` say so. **The other commands take such a directory as an empty project**, without an error:
+You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `findings` and `finding` say so. **The other commands take such a directory as an empty project**, without an error, since a project can also have only `flows/`:
 
 | What you see | Command |
 |---|---|
@@ -51,15 +51,19 @@ You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `fin
 
 `mola ui` is different: it opens a project from the list of [`mola projects`](cli.md#mola-projects), if there is one.
 
-Go to the project, or use `mola -C <directory> <command>`. Some of these commands leave an empty `.mola/` behind, which you can delete.
+Go to the project, or use `mola -C <directory> <command>`.
 
 ### `flag provided but not defined: -C`
 
 `-C` goes before the command: `mola -C <directory> run <flow>`.
 
-### `flag: help requested`
+### `the directory ... doesn't exist; check -C`
 
-`-h` prints the help, then this line, and exits with 1. Nothing is wrong. `mola help` exits with 0.
+The directory after `-C`, in `MOLA_DIR` or in the list of [`mola projects`](cli.md#mola-projects) doesn't exist. Check the path. If you moved the project, remove the old entry with `mola projects remove NAME` and add the new one.
+
+### `unexpected argument`
+
+The command doesn't take what the message quotes. Look for a missing `-` before a flag, or missing quotes around a text with spaces. `-h` right after the command shows what it takes.
 
 ### `field ... not found in type`
 
@@ -123,11 +127,12 @@ level=ERROR msg="poll failed" flow=tick err="config changed since mola started; 
 | `flow reached fail` | An edge led to `fail`, as the flow says | See which step chose it |
 | `bad character U+002D '-'` | A step ID with a dash can't be used as `.Steps.my-step` | Write `index .Steps "my-step"` |
 | `workdir: the template ... gave an empty path` | The step's or agent's `workdir` came out empty, so there is nowhere to work. `.WinnerWorkdir` is empty after `select: all` or a missed `quorum` | Send that case to another step with `else`, or use a field that is always there |
-| `unknown repo "lib"` | `.Repos.lib` isn't under `repos` in `mola.yaml`. `validate` doesn't notice this | Add the repository |
+| `unknown repo "lib"` | `.Repos.lib` isn't under `repos` in `mola.yaml`. `mola validate` finds this too | Add the repository |
+| `the directory ... doesn't exist` | The `workdir` of the step or its agent isn't there. A relative one starts at the project | Correct it, or create the directory in an earlier step |
 | `claude: exec: "claude": executable file not found in $PATH` | The CLI isn't installed, or not on the `PATH` that Mola was started with | Run `mola doctor` |
 | `timed out` | The step took longer than its `timeout`, 30 minutes unless you set one | Look at what the step left behind, then set a longer `timeout` |
 | `interrupt signal received` | You pressed `Ctrl-C` | Start the run again |
-| `stopped by operator` | Somebody pressed `s` on the dashboard | If it had a ticket, decide about that on the Attention screen |
+| `stopped by operator` | Somebody used `mola stop`, or `s` on the dashboard | If it had a ticket, decide about that on the Attention screen |
 
 A run doesn't undo anything when it fails. Look at your checkout before you start it again.
 
@@ -249,10 +254,10 @@ A run ends as `limit` when it reaches a limit. The error says which one:
 | `max_cost_usd 0.01 exceeded (spent 0.0200) after step one` | `limits.max_cost_usd` |
 | `max_duration 1s exceeded` | `limits.max_duration` |
 | `objective limit: max_objective_runs 3` | `limits.max_objective_runs`: this ticket or event has had all its runs |
-| `objective limit: policy differs from prior runs` | You changed the objective's limits. See [below](#at-limit) |
+| `objective limit: max_objective_runs was 3 in the first run and is 5 now` | You changed the objective's limits. Put the old number back, or see [below](#at-limit) |
 | `objective limit: ... unpriced calls 1 (max 1.0000)` | `max_objective_cost_usd` stops as soon as the cost of one call isn't known |
 
-**A flow with retries needs more steps than it has.** Each attempt that an `after` hook refuses is a step and a visit. Three steps, of which one has `retries: 1`, need `max_steps: 4`.
+**A flow with retries needs more steps than it has.** Each attempt that an `after` hook refuses is a step and a visit. Three steps, of which one has `retries: 1`, need `max_steps: 4`. `mola validate` warns if even the shortest way through the flow has no room for them.
 
 The cost is known only after a call, so a run can spend more than `max_cost_usd`. A command of your own reports no cost, and counts as $0 there. With `max_objective_cost_usd` such a call blocks all further runs for the same work, so use `max_objective_runs` for these agents. See [Cost and telemetry](cost.md).
 
@@ -294,7 +299,7 @@ An approval is for one flow. The edit, or a changed rule or verdict, sends the t
 at limit (fix): flow fix won't run it again (max_objective_runs 3); that takes a new limits.objective_group in flows/fix.yaml, since changing the number isn't enough
 ```
 
-Every run for a ticket counts, also one that failed. **A higher number doesn't help**, because the limit is fixed by the ticket's first run. If you change it, the message becomes `policy differs from prior runs`.
+Every run for a ticket counts, also one that failed. **A higher number doesn't help**, because the limit is fixed by the ticket's first run. If you change it, the message says so: `max_objective_runs was 3 in the first run and is 5 now`.
 
 First find out why so many runs weren't enough. Then give the flow a new group name, which starts the count again **for every ticket of this flow**:
 
@@ -353,7 +358,7 @@ The command wants an answer and can't ask for one, as in a script. Look at the l
 
 ### `is for the operator, not a run`
 
-`MOLA_RUN_ID` is set, so Mola takes the command to come from a run. Runs can't approve, start, advance or close. If you see this in your own terminal, you probably started the shell from inside a run: `unset MOLA_RUN_ID`.
+`MOLA_RUN_ID` is set, so Mola takes the command to come from a run. Runs can't approve, start, advance or close tickets, accept or clean up what was done, or stop other runs. If you see this in your own terminal, you probably started the shell from inside a run: `unset MOLA_RUN_ID`.
 
 ### `no route sends it tickets`
 
@@ -446,7 +451,7 @@ Look at the files. If you don't need them, remove them yourself with `git worktr
 mola: can't use tickets.db: this process needs write access to the state directory, which an agent's sandbox may block: attempt to write a readonly database (1544)
 ```
 
-Even reading a ticket needs write access to `.mola/`. If an agent sees this, its sandbox blocks the directory: allow it there, or put what the agent needs in its prompt. If you see it, check who owns `.mola/` and its files. `can't use mola.db` in `mola memory` means the same. Other commands say `migrate: attempt to write a readonly database`.
+Even reading a ticket needs write access to `.mola/`. If an agent sees this, its sandbox blocks the directory: allow it there, or put what the agent needs in its prompt. If you see it, check who owns `.mola/` and its files. `can't use mola.db` means the same.
 
 ### `the ticket store is busy`
 
@@ -488,4 +493,4 @@ See [Exit codes](cli.md#exit-codes) on the command line page. **`mola poll` exit
 
 ## Report a problem
 
-If a message isn't here, search the [issues](https://github.com/mlloyd5/mola/issues) or open one. Add the output of `mola show <run-id>`, and read it first: it can have your code, prompts and paths in it.
+If a message isn't here, search the [issues](https://github.com/mlloyd5/mola/issues) or open one. Add the output of `mola version` and `mola show <run-id>`, and read it first: it can have your code, prompts and paths in it.

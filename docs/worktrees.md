@@ -140,7 +140,7 @@ settings:
 mola cleanup <run-id>
 ```
 
-To remove them, add `--apply`, after the run ID and not before it:
+To remove them, add `--apply`:
 
 ```bash
 mola cleanup <run-id> --apply

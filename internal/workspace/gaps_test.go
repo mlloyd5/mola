@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +25,13 @@ func link(t *testing.T, target, dir, name string) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func chmod(t *testing.T, dir, name string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -311,6 +319,60 @@ func TestTrackedHooksDirectory(t *testing.T) {
 	})
 }
 
+// What Git stores of a file's mode ships as well, also without a change on disk.
+func TestModeInTheIndexOrACommit(t *testing.T) {
+	const name = ".githooks/check.sh"
+	before := func(mode os.FileMode) func(dir string) {
+		return func(dir string) {
+			write(t, dir, name, "1")
+			chmod(t, dir, name, mode)
+			run(t, dir, "add", ".")
+			run(t, dir, "commit", "-qm", "hooks")
+			run(t, dir, "config", "core.hooksPath", ".githooks")
+		}
+	}
+	commit := func(dir string) { run(t, dir, "add", "-A"); run(t, dir, "commit", "-qm", "x") }
+	for kind, rules := range map[string]func(string) Rules{
+		"control":   func(dir string) Rules { return protectRules(dir) },
+		"protected": func(dir string) Rules { r := protectRules(dir, ".githooks/**"); r.Control = nil; return r },
+		"frozen": func(dir string) Rules { // where the agent may commit
+			r := protectRules(dir)
+			r.Control, r.Frozen = nil, []Frozen{{Dir: filepath.Join(dir, ".githooks")}}
+			return r
+		},
+	} {
+		testGaps(t, rules, []gap{
+			{kind + ", committed and restored", before(0o755), func(dir string) {
+				chmod(t, dir, name, 0o644)
+				commit(dir)
+				chmod(t, dir, name, 0o755)
+			}, kind + " " + name},
+			{kind + ", staged", before(0o755), func(dir string) { run(t, dir, "update-index", "--chmod=-x", name) }, kind + " " + name},
+			{kind + ", staged as executable", before(0o644), func(dir string) { run(t, dir, "update-index", "--chmod=+x", name) }, kind + " " + name},
+			{kind + ", staged as a link", before(0o644), func(dir string) {
+				id, err := git(t.Context(), dir, "rev-parse", ":"+name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				run(t, dir, "update-index", "--cacheinfo", "120000,"+id+","+name)
+			}, kind + " " + name},
+			{kind + ", committed as it was", func(dir string) { before(0o755)(dir); chmod(t, dir, name, 0o644) }, commit, ""},
+			{kind + ", committed as an earlier step staged it", func(dir string) {
+				before(0o755)(dir)
+				run(t, dir, "update-index", "--chmod=-x", name)
+			}, func(dir string) { run(t, dir, "commit", "-qm", "x") }, ""},
+			{kind + ", committed in a repository without modes", func(dir string) {
+				before(0o755)(dir)
+				run(t, dir, "config", "core.fileMode", "false")
+				chmod(t, dir, name, 0o644)
+				write(t, dir, name, "earlier")
+				write(t, dir, ".githooks/new", "earlier")
+				chmod(t, dir, ".githooks/new", 0o755)
+			}, commit, ""},
+		})
+	}
+}
+
 func TestConfigThatIsNotAChange(t *testing.T) {
 	testGaps(t, func(dir string) Rules { return protectRules(dir) }, []gap{
 		{"included on another branch", func(dir string) {
@@ -406,6 +468,10 @@ func TestHooksOfLFS(t *testing.T) {
 		write(t, dir, name, lfsHook("pre-push")[2])
 		commit(dir)
 	}
+	plain := func(dir string) {
+		write(t, dir, name, lfsHook("pre-push")[2])
+		commit(dir)
+	}
 	for kind, rules := range map[string]func(string) Rules{"control": func(dir string) Rules { return protectRules(dir) }, "protected": func(dir string) Rules {
 		r := protectRules(dir, ".husky/**")
 		r.Control = nil
@@ -429,7 +495,23 @@ func TestHooksOfLFS(t *testing.T) {
 			}, kind + " .husky/_/post-merge"},
 			{kind + ", in place of another", func(dir string) { path(dir); write(t, dir, name, "x\n") }, lfs, kind + " " + name},
 			{kind + ", in place of an older one", func(dir string) { path(dir); old(dir) }, func(dir string) { lfs(dir); commit(dir) }, ""},
-			{kind + ", in place of an empty one", func(dir string) { path(dir); write(t, dir, name, "\n") }, lfs, ""},
+			{kind + ", in place of an empty one", func(dir string) { path(dir); lfs(dir); write(t, dir, name, "\n") }, lfs, ""},
+			{kind + ", in place of one that isn't executable", func(dir string) { path(dir); plain(dir) }, func(dir string) {
+				write(t, dir, name, lfsHook("pre-push")[0])
+				run(t, dir, "commit", "-qam", "x")
+			}, ""},
+			{kind + ", now executable", func(dir string) { path(dir); plain(dir) }, lfs, kind + " " + name},
+			{kind + ", now executable, committed and restored", func(dir string) { path(dir); plain(dir) }, func(dir string) {
+				lfs(dir)
+				commit(dir)
+				chmod(t, dir, name, 0o644)
+			}, kind + " " + name},
+			{kind + ", no longer executable", func(dir string) { path(dir); old(dir) }, func(dir string) {
+				lfs(dir)
+				chmod(t, dir, name, 0o644)
+			}, kind + " " + name},
+			{kind + ", in a repository without modes", func(dir string) { path(dir); run(t, dir, "config", "core.fileMode", "false") },
+				func(dir string) { lfs(dir); commit(dir) }, ""},
 			{kind + ", an older one with one more line", func(dir string) { path(dir); old(dir) }, func(dir string) {
 				write(t, dir, name, readFile(t, dir+"/"+name)+"x\n")
 			}, kind + " " + name},
@@ -440,6 +522,9 @@ func TestHooksOfLFS(t *testing.T) {
 		{"frozen, new", path, lfs, ""},
 		{"frozen, staged", path, func(dir string) { lfs(dir); run(t, dir, "add", name) }, "frozen " + name},
 		{"frozen, in place of an older one", func(dir string) { path(dir); old(dir) }, lfs, ""},
+		{"frozen, in place of one that isn't executable", func(dir string) { path(dir); plain(dir) },
+			func(dir string) { write(t, dir, name, lfsHook("pre-push")[0]) }, ""},
+		{"frozen, now executable", func(dir string) { path(dir); plain(dir) }, lfs, "control " + name},
 		{"frozen, in place of an older one, staged", func(dir string) { path(dir); old(dir) }, func(dir string) { lfs(dir); run(t, dir, "add", name) }, "frozen " + name},
 		{"frozen, in place of an older one, and hidden", func(dir string) { path(dir); old(dir) }, func(dir string) {
 			lfs(dir)
@@ -459,6 +544,36 @@ func TestTextOfLFSHooks(t *testing.T) {
 	for _, name := range lfsHooks {
 		if got := readFile(t, dir+"/.git/hooks/"+name); !slices.Contains(lfsHook(name), got) {
 			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
+// The installed Git LFS decides which texts count as its own older ones, and
+// what it makes of them.
+func TestGitLFSUpdatesItsOldHooks(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	for _, name := range lfsHooks {
+		old := append(lfsHook(name)[1:], "", "\n")
+		if name == "pre-push" {
+			old = append(old, oldPrePush...)
+		}
+		for i, text := range old {
+			for _, mode := range []os.FileMode{0o644, 0o755} {
+				t.Run(fmt.Sprintf("%s %d %o", name, i, mode), func(t *testing.T) {
+					t.Parallel()
+					dir, hook := guarded(t), ".git/hooks/"+name
+					write(t, dir, hook, text)
+					chmod(t, dir, hook, mode)
+					if got := changes(t, protectRules(dir), func() { run(t, dir, "lfs", "update") }); got != "" {
+						t.Error(got)
+					}
+					if got := readFile(t, dir+"/"+hook); got != lfsHook(name)[0] {
+						t.Errorf("Git LFS left %q", got)
+					}
+				})
+			}
 		}
 	}
 }

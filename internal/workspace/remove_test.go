@@ -396,6 +396,73 @@ func TestAppliedPatchRunsNoNewFilter(t *testing.T) {
 	})
 }
 
+// A patch can bring a filter's rule together with the first files for it.
+func TestAppliedPatchUsesTheFilterItBrings(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "config"))
+	run(t, t.TempDir(), "config", "--global", "filter.up.clean", "tr A-Z a-z")
+	run(t, t.TempDir(), "config", "--global", "filter.up.smudge", "tr a-z A-Z")
+	dir := guarded(t)
+	write(t, dir, "old.big", "old\n")
+	write(t, dir, "out/old.big", "old\n")
+	write(t, dir, "gone.txt", "x\n")
+	run(t, dir, "add", ".")
+	run(t, dir, "commit", "-qm", "before")
+	src, err := Resolve(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := func(trust *Trust) *Checkout {
+		t.Helper()
+		w, err := (&Batch{Backend: Git, Trust: trust}).Create(t.Context(), dir, t.TempDir(), "r", fmt.Sprint(time.Now().UnixNano()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	w := made(&Trust{})
+	write(t, w.Root, ".gitattributes", "*.big filter=up\n")
+	for _, name := range []string{"new.big", "old.big", "out/new.big", "out/old.big"} {
+		write(t, w.Root, name, "NEW\n")
+	}
+	remove(t, w.Root, "gone.txt")
+	run(t, w.Root, "add", ".")
+	diff, err := command(t.Context(), w.Root, Git, "diff", "--cached", "--binary", src.Commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := []byte(diff + "\n")
+	for _, limited := range []bool{false, true} {
+		for _, sparse := range []bool{false, true} {
+			trust := &Trust{}
+			trust.Begin(t.Context(), limited, dir)
+			w := made(trust)
+			if sparse {
+				run(t, w.Root, "sparse-checkout", "set", "deep")
+			}
+			if err := w.Apply(t.Context(), patch); err != nil {
+				t.Fatal(limited, sparse, err)
+			}
+			for _, name := range []string{"new.big", "old.big", "out/new.big", "out/old.big"} {
+				if got := readFile(t, filepath.Join(w.Root, name)); got != "NEW\n" {
+					t.Errorf("limited %t, sparse %t: %s is %q", limited, sparse, name, got)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(w.Root, "gone.txt")); err == nil {
+				t.Error("a file is still there")
+			}
+			if got, err := command(t.Context(), w.Root, Git, "diff", "--cached", "--binary", src.Commit); err != nil || got != diff {
+				t.Errorf("%v: staged %s", err, got)
+			}
+			if got, err := command(t.Context(), w.Root, Git, "diff"); err != nil || got != "" {
+				t.Errorf("%v: not staged: %s", err, got)
+			}
+		}
+	}
+	if err := src.Verify(t.Context(), patch, "test NEW = \"$(cat new.big)\"", time.Minute); err != nil {
+		t.Error(err)
+	}
+}
+
 // Whoever changes the config just then may have got a filter to run.
 func TestConfigThatChangesUnderANewWorktree(t *testing.T) {
 	t.Parallel()
@@ -754,4 +821,49 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// A patch needs no files outside the sparse checkout, so none may be fetched.
+func TestAppliedPatchInASparsePartialClone(t *testing.T) {
+	source := guarded(t)
+	run(t, source, "config", "uploadpack.allowFilter", "true")
+	dir := filepath.Join(t.TempDir(), "clone")
+	run(t, source, "clone", "-q", "--filter=blob:none", "--sparse", "file://"+source, dir)
+	missing := func() string {
+		t.Helper()
+		out, err := command(t.Context(), dir, Git, "rev-list", "--objects", "--all", "--missing=print")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for line := range strings.Lines(out) {
+			if strings.HasPrefix(line, "?") {
+				lines = append(lines, line)
+			}
+		}
+		slices.Sort(lines)
+		return strings.Join(lines, "")
+	}
+	before := missing()
+	if before == "" {
+		t.Fatal("nothing is missing")
+	}
+	patch := []byte("diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+patched\n")
+	for i, limited := range []bool{false, true} {
+		trust := &Trust{}
+		trust.Begin(t.Context(), limited, dir)
+		w, err := (&Batch{Backend: Git, Trust: trust}).Create(t.Context(), dir, t.TempDir(), "r", fmt.Sprint(i))
+		if err != nil {
+			t.Fatal(limited, err)
+		}
+		if err := w.Apply(t.Context(), patch); err != nil {
+			t.Fatal(limited, err)
+		}
+		if got := readFile(t, filepath.Join(w.Root, "new.txt")); got != "patched\n" {
+			t.Errorf("limited %t: %q", limited, got)
+		}
+		if after := missing(); after != before {
+			t.Errorf("limited %t: fetched files; missing before:\n%safter:\n%s", limited, before, after)
+		}
+	}
 }

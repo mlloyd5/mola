@@ -125,7 +125,7 @@ Read a ticket with `Enter` before you approve it. If someone changes it after th
 
 **With real agents this costs money.** The work runs in the background. The message line names the process and its log in `.mola/logs/`.
 
-`s` on Live, Work or Plans stops one run within 10 seconds. The run ends as `failed`, and its ticket waits on Attention. **Files that the agent changed until then stay as they are.** If the ticket shouldn't run again, take the approval away with `h` before you release it.
+`s` on Live, Work or Plans, or `mola stop <run-id>` in a terminal, stops one run within 10 seconds. The run ends as `failed`, and its ticket waits on Attention. **Files that the agent changed until then stay as they are.** If the ticket shouldn't run again, take the approval away with `h` before you release it.
 
 ## Find a row, and decide for several
 
@@ -154,7 +154,7 @@ mola status
 This is one look. `-watch` looks every second, until Ctrl-C. `-json` prints one JSON array, or with `-watch` one for each second.
 
 ```text
-Mola  02:21:05  ·  1 unfinished runs
+Mola  02:21:05  ·  1 unfinished run
 FLOW  STATE    RUN                     STEP    KIND   VISIT  STEP TIME  DONE  COST     ELAPSED
 slow  running  20261225-092102-9accf0  1:work  shell  1      3s         0     $0.0000  3s
 ```
@@ -167,9 +167,9 @@ There is one row for each unfinished run of this project: the step it is in and 
 | `stale` | It has reported nothing for more than 30 seconds. **It may still be alive**, for example if the computer was asleep. Look for the process before you decide |
 | `unverified` | The run has started, but no step has reported yet |
 | `finishing` | The step is done and saved, and the run is about to go on or end |
-| `stopping` | You asked it to stop with `s`, which its worker does within 10 seconds |
+| `stopping` | You asked it to stop with `s` or `mola stop`, which its worker does within 10 seconds |
 
-If a run stays `stopping`, its worker was started by an older version that doesn't know `s`, and goes on. Stop that worker with `kill`.
+If a run stays `stopping`, its worker was started by an older version that can't be asked, and goes on. Stop that worker with `kill`.
 
 A run that stays `stale` needs you: see [the inbox](triggers.md#the-inbox) for what to do. `mola status` only looks. It never stops, repeats or cleans up anything.
 

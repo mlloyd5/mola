@@ -155,8 +155,6 @@ steps:
 
 The first run fixes the starting commit, called the seed. Every later run starts from **that commit plus the accepted patch**, not from your latest commit. The patch is cumulative. If your code has moved on, start an experiment with a new name.
 
-**With Git LFS, commit `.gitattributes` before the experiment.** If a patch adds both an LFS rule and the first file for it, the next round gets an LFS pointer instead of the file.
-
 The agents get `MOLA_EXPERIMENT`, `MOLA_PARENT_ATTEMPT` and `MOLA_BASELINE_SCORE`, and prompts can use `.Branch.Experiment`, `.Branch.Parent` and `.Branch.BaselineScore`. Before the first promotion there is no parent, and no score either unless you [measure the seed](#measured-decisions).
 
 ### What promote checks
@@ -278,10 +276,10 @@ An attempt ID looks like `20261225-091858-fd4f73:1:1`: run, step and branch. You
 Mola runs `verify` on the target first. In this demo it wants a positive value, so the seed is refused:
 
 ```text
-mola: verify exited 1:
+mola: autonomous-counter stays as it is, because its seed can't be verified: verify exited 1 and printed nothing
 ```
 
-A rollback adds an entry to the history and deletes nothing. Attempts that were based on the baseline you left can't be promoted any more, even if you return to it. What a [pool](pools.md#rewards) has learned stays.
+If the command prints something, the message ends with that. A rollback adds an entry to the history and deletes nothing. Attempts that were based on the baseline you left can't be promoted any more, even if you return to it. What a [pool](pools.md#rewards) has learned stays.
 
 ## Hand over to another run
 

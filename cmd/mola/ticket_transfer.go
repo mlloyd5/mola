@@ -70,7 +70,7 @@ func (c *ticketCmd) export(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(c.out, "exported %d tickets to %s\n", n, displayName(*out))
+	_, err = fmt.Fprintf(c.out, "exported %s to %s\n", countTickets(n), displayName(*out))
 	return err
 }
 
@@ -201,7 +201,7 @@ func (c *ticketCmd) importTickets(ctx context.Context, args []string) error {
 	for _, r := range recs {
 		events += len(r.Events)
 	}
-	fmt.Fprintf(c.out, "imported %d tickets with %d events into %s\n", len(recs), events, c.path())
+	fmt.Fprintf(c.out, "imported %s with %s into %s\n", countTickets(len(recs)), count(events, "event"), c.path())
 	c.printReady(ready)
 	c.printAssigned(ticketdb.Assigned(recs))
 	// See "Decisions" in docs/ticket-store.md.
@@ -338,7 +338,7 @@ func (c *ticketCmd) importBeads(ctx context.Context, defType string, from []stri
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "imported %d tickets with %d events from Beads into %s\n", sum.Tickets, sum.Events, c.path())
+	fmt.Fprintf(c.out, "imported %s with %s from Beads into %s\n", countTickets(sum.Tickets), count(sum.Events, "event"), c.path())
 	c.printReady(ready)
 	fmt.Fprintln(c.out)
 	w := tabwriter.NewWriter(c.out, 0, 2, 2, ' ', 0)

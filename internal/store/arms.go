@@ -8,7 +8,7 @@ import (
 
 // arm_pulls records every visit of a prompt step that resolved a pool to a
 // concrete agent. reward stays NULL until the run is settled; unsettled pulls
-// (e.g. cancelled runs) never count towards stats.
+// (e.g. cancelled runs) only count as tries.
 const armsSchema = `
 CREATE TABLE IF NOT EXISTS arm_pulls (
 	id INTEGER PRIMARY KEY,
@@ -51,6 +51,7 @@ type ArmSummary struct {
 	Pulls     int     // settled runs
 	RewardSum float64 // sum of settled per-run rewards
 	Pending   int     // unsettled pulls of runs still running
+	Unsettled int     // unsettled pulls of runs that ended, but for winners that wait for a promotion
 	CostUSD   float64 // total cost attributed to the arm (settled or not)
 }
 
@@ -84,12 +85,15 @@ func (s *Store) ArmStats(ctx context.Context, pool string, arms []string) ([]Arm
 
 func (s *Store) ArmStatsForClass(ctx context.Context, pool string, arms []string, class string) ([]ArmSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT arm, COUNT(reward), COALESCE(SUM(reward), 0), SUM(running), SUM(cost)
+		SELECT arm, COUNT(reward), COALESCE(SUM(reward), 0), SUM(running), COUNT(*)-COUNT(reward)-SUM(running)-COALESCE(SUM(waiting), 0), SUM(cost)
 		FROM (
 			SELECT p.arm, MAX(p.reward) AS reward, SUM(p.cost_usd) AS cost,
-				CASE WHEN MAX(p.reward) IS NULL AND r.status = 'running' THEN 1 ELSE 0 END AS running
+				CASE WHEN MAX(p.reward) IS NULL AND r.status = 'running' THEN 1 ELSE 0 END AS running,
+				MAX(p.reward IS NULL AND r.status='succeeded' AND c.winner AND i.reward_mode IN ('promoted','verified','improvement')
+					AND (i.cost_weight=0 OR i.cost_known)) AS waiting
 			FROM arm_pulls p LEFT JOIN runs r ON r.id = p.run_id LEFT JOIN invocations i ON i.pull_id=p.id
 			LEFT JOIN run_profiles f ON f.run_id=p.run_id
+			LEFT JOIN candidates c ON c.run_id=i.run_id AND c.seq=i.seq AND c.branch_index=i.branch_index
  WHERE p.pool = ? AND coalesce(f.holdout,0)=0 AND (?='' OR f.task_class=?)
 			GROUP BY p.arm,p.run_id,CASE WHEN i.branch_index>=0 AND i.reward_mode!='run' THEN p.id ELSE 0 END
 		)
@@ -101,7 +105,7 @@ func (s *Store) ArmStatsForClass(ctx context.Context, pool string, arms []string
 	by := map[string]ArmSummary{}
 	for rows.Next() {
 		var a ArmSummary
-		if err := rows.Scan(&a.Arm, &a.Pulls, &a.RewardSum, &a.Pending, &a.CostUSD); err != nil {
+		if err := rows.Scan(&a.Arm, &a.Pulls, &a.RewardSum, &a.Pending, &a.Unsettled, &a.CostUSD); err != nil {
 			return nil, err
 		}
 		by[a.Arm] = a

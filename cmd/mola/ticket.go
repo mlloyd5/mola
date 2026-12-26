@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -110,7 +111,7 @@ func ticketHelp(args []string, w io.Writer) (bool, error) {
 	if len(args) == 0 {
 		return true, errors.New(ticketUsage)
 	}
-	if args[0] == "help" || args[0] == "-h" {
+	if args[0] == "help" || asksHelp(args) {
 		_, err := io.WriteString(w, ticketUsage)
 		return true, err
 	}
@@ -401,7 +402,7 @@ func printTicket(w io.Writer, v ticketView) {
 	if t.Assignee != "" {
 		fmt.Fprintf(w, "assignee %s\n", displayName(t.Assignee))
 	}
-	if t.DeferUntil != "" {
+	if until, err := time.Parse(time.RFC3339, t.DeferUntil); err == nil && until.After(time.Now()) {
 		fmt.Fprintf(w, "deferred until %s\n", t.DeferUntil)
 	}
 	if len(t.Labels) > 0 {
@@ -1051,7 +1052,7 @@ func (c *ticketCmd) atWork(ctx context.Context, id, holder string) error {
 	if _, end, err := giveUp(ctx, st, run); err != nil || end != "" {
 		return err // its worker is gone
 	}
-	return fmt.Errorf("run %s is still working on %s; stop it first (s on the dashboard), or give the ticket away anyway with -force", holder, id)
+	return fmt.Errorf("run %s is still working on %s; stop it first (mola stop %s), or give the ticket away anyway with -force", holder, id, holder)
 }
 
 // decide is write for what ends the work on a ticket, given the run that holds
@@ -1141,7 +1142,7 @@ func (c *ticketCmd) closeFiledBy(ctx context.Context, run, note string, yes bool
 		return err
 	}
 	if !yes {
-		if err := c.confirm(ctx, fmt.Sprintf("Close these %d tickets?", len(filed))); err != nil {
+		if err := c.confirm(ctx, fmt.Sprintf("Close these %s?", countTickets(len(filed)))); err != nil {
 			return err
 		}
 	}

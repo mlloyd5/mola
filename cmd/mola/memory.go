@@ -66,7 +66,7 @@ func memoryHelp(args []string, w io.Writer) (bool, error) {
 	if len(args) == 0 {
 		return true, errors.New(memoryUsage)
 	}
-	if args[0] == "help" || args[0] == "-h" {
+	if args[0] == "help" || asksHelp(args) {
 		_, err := io.WriteString(w, memoryUsage)
 		return true, err
 	}
@@ -101,7 +101,7 @@ func (c *memoryCmd) open(ctx context.Context, index bool, fn func(*memory.Memory
 		path := filepath.Join(c.p.Settings.StateDir, "mola.db")
 		st, err := store.Open(path)
 		if err != nil {
-			return fmt.Errorf("can't use mola.db: even reading needs write access to the state directory, which an agent's sandbox may block: %w", err)
+			return err
 		}
 		defer st.Close()
 		if index {

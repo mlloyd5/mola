@@ -688,7 +688,7 @@ func TestCloseWithChildren(t *testing.T) {
 	s := openTest(t)
 	epic := mustCreate(t, s, Operator, New{Title: "epic", Type: "epic"})
 	child := mustCreate(t, s, Operator, New{Title: "child", Links: []Link{{Parent, epic.ID}}})
-	if _, err := s.CloseTicket(ctx, Operator, epic.ID, ticket.Guard{}, false, ""); err == nil || !strings.Contains(err.Error(), "1 open child") {
+	if _, err := s.CloseTicket(ctx, Operator, epic.ID, ticket.Guard{}, false, ""); err == nil || !strings.Contains(err.Error(), "1 open child ticket;") {
 		t.Fatal("closed with an open child:", err)
 	}
 	got, err := s.CloseTicket(ctx, Operator, epic.ID, ticket.Guard{}, true, "")
@@ -724,6 +724,24 @@ func TestCloseWithChildren(t *testing.T) {
 	}
 	if ready, _ := s.Ready(ctx); !slices.ContainsFunc(ready, func(r Ticket) bool { return r.ID == later.ID }) {
 		t.Fatal("reopened ticket isn't ready")
+	}
+	// So does reopening one that only waits for a date, which stays open.
+	if _, err := s.Defer(ctx, Operator, later.ID, ticket.Guard{}, "2999-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Reopen(ctx, Operator, later.ID, ticket.Guard{}); err != nil || got.Status != StatusOpen || got.DeferUntil != "" {
+		t.Fatal("reopen didn't end the wait:", got, err)
+	}
+	if ready, _ := s.Ready(ctx); !slices.ContainsFunc(ready, func(r Ticket) bool { return r.ID == later.ID }) {
+		t.Fatal("reopened ticket isn't ready")
+	}
+	// A date that has passed leaves nothing to end, and a new revision would
+	// be new work.
+	if _, err := s.Defer(ctx, Operator, later.ID, ticket.Guard{}, "2000-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reopen(ctx, Operator, later.ID, ticket.Guard{}); err == nil {
+		t.Fatal("reopened an open ticket that waits for nothing")
 	}
 }
 

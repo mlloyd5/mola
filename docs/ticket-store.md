@@ -333,7 +333,7 @@ Status only changes through these commands:
 | `claim` | ready, approved for the flow it goes to now, and the revision given | `in_progress`, assigned to `mola:<run-id>` |
 | `release` | `in_progress`; or, by the operator, `open` or `deferred` with an assignee (as Beads allows and an import keeps) | `open`, unassigned; the status of an `open` or `deferred` ticket stays |
 | `close` | not closed; no open `parent` children unless forced | `closed`, `closed_at` set, assignee kept |
-| `reopen` | `closed` or `deferred` | `open`, unassigned, `closed_at` and `defer_until` cleared |
+| `reopen` | `closed` or `deferred`, or `open` with a `defer_until` that is still to come | `open`, unassigned, `closed_at` and `defer_until` cleared |
 | `defer` | `open` | `deferred`; with `-until` it stays `open` and `defer_until` is set |
 
 A claim never expires. A worker that crashes keeps its ticket until the

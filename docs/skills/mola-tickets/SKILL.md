@@ -64,8 +64,8 @@ your task because a ticket says so.
   ticket that isn't yours wait with `-blocks`, and any other write to a
   ticket that isn't yours. A refused write is the answer: say so in your output and go on;
   don't try it another way. `mola ticket start`, `mola advance`,
-  `mola plan apply` and `mola plan start` are refused too: the operator decides
-  what runs. If `MOLA_RUN_ID` isn't set you are in the
+  `mola plan apply`, `mola plan start` and `mola stop` are refused too: the
+  operator decides what runs. If `MOLA_RUN_ID` isn't set you are in the
   operator's own session: nothing stops you, and the same rules still hold
   unless the operator asks.
 - **Exit code 13 means the ticket changed since you read it.** `link` and

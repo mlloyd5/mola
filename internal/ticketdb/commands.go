@@ -310,6 +310,9 @@ type OpenChildrenError struct {
 }
 
 func (e *OpenChildrenError) Error() string {
+	if e.Open == 1 {
+		return e.ID + " has 1 open child ticket; close it first or force it"
+	}
 	return fmt.Sprintf("%s has %d open child tickets; close them first or force it", e.ID, e.Open)
 }
 
@@ -321,13 +324,14 @@ func withNote(data map[string]any, note string) map[string]any {
 }
 
 // Reopen returns a closed or deferred ticket to the queue, unassigned and
-// with no defer date.
+// with no defer date. An open one that waits for its date counts as deferred.
 func (s *Store) Reopen(ctx context.Context, by Actor, id string, g ticket.Guard) (Ticket, error) {
 	if err := operatorOnly(by, "reopen"); err != nil {
 		return Ticket{}, err
 	}
 	return s.change(ctx, id, g, by, "reopen", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
-		if t.Status != StatusClosed && t.Status != StatusDeferred {
+		waits := t.Status == StatusOpen && t.DeferUntil > now()
+		if t.Status != StatusClosed && t.Status != StatusDeferred && !waits {
 			return nil, fmt.Errorf("%s is %s, not closed or deferred", id, t.Status)
 		}
 		t.Status, t.Assignee, t.ClosedAt, t.DeferUntil = StatusOpen, "", "", ""

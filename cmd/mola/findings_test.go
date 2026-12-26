@@ -210,6 +210,16 @@ func TestReproduceDoesNotExitWith1WithoutAProject(t *testing.T) {
 	}
 }
 
+// 0 would say that the problem is there.
+func TestReproduceDoesNotExitWith0ForHelp(t *testing.T) {
+	dir, _ := reviewed(t)
+	for _, args := range [][]string{{"1", "-run", "exit 1", "-h"}, {"-h", "1", "-run", "exit 1"}} {
+		if _, err := mola(t, "", append([]string{"-C", dir, "finding", "reproduce"}, args...)...); err == nil || exitCode(err) != 2 {
+			t.Error(args, err)
+		}
+	}
+}
+
 // A person has to see the command that ran. On one line, the comment would
 // hide the exit.
 func TestFindingShowKeepsTheCommandsLines(t *testing.T) {

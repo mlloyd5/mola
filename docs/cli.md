@@ -9,7 +9,7 @@ nav_order: 1
 Every command of `mola`, with its flags and an example. For a short list in the terminal, run `mola help`.
 
 ```text
-mola [-C dir] <command> [flags]
+mola [-C dir] [-v] <command> [flags]
 ```
 
 **Sections:** [overview](#overview) · [run and watch](#run-and-watch) · [project checks](#project-checks) · [tickets and plans](#tickets-and-plans) · [review and memory](#review-and-memory) · [experiments and pools](#experiments-and-pools) · [operations](#operations) · [the project directory](#the-project-directory) · [flags](#flags) · [inside a run](#inside-a-run) · [environment](#environment) · [exit codes](#exit-codes)
@@ -26,6 +26,7 @@ mola [-C dir] <command> [flags]
 | [`triage`](#mola-triage) | Has the council judge tickets | calls agents | no | yes |
 | [`ui`](#mola-ui) | The dashboard | what you decide there | yes | needs a terminal |
 | [`status`](#mola-status) | Runs at work | no | no | yes |
+| [`stop`](#mola-stop) | Stops a run in the background | the run | no | no |
 | [`runs`](#mola-runs) | Past runs | no | no | yes |
 | [`show`](#mola-show) | One run and its steps | no | no | yes |
 | [`calls`](#mola-calls) | The agent calls of a run | no | no | yes |
@@ -43,16 +44,17 @@ mola [-C dir] <command> [flags]
 | [`finding`](#mola-finding) | Reads and decides one finding | its status | no | not `confirm`, `dismiss` |
 | [`memory`](#mola-memory) | Searches what was recorded | no | no | yes |
 | [`experiments`](#mola-experiments) | Candidates and baselines | no | no | yes |
-| [`promote`](#mola-promote) | Accepts a winner | the baseline | no | yes |
-| [`rollback`](#mola-rollback) | Goes back to an older baseline | the baseline | no | yes |
-| [`cleanup`](#mola-cleanup) | Removes worktrees that lost | with `--apply` | no | yes |
+| [`promote`](#mola-promote) | Accepts a winner | the baseline | no | no |
+| [`rollback`](#mola-rollback) | Goes back to an older baseline | the baseline | no | no |
+| [`cleanup`](#mola-cleanup) | Removes worktrees that lost | with `--apply` | no | not with `--apply` |
 | [`handoff`](#mola-handoff) | A run's result as an event | no | no | yes |
 | [`arms`](#mola-arms) | What pools have learned | no | no | yes |
-| [`inbox`](#mola-inbox) | Events that wait or were cut off | `ack`, `retry` | no | yes |
-| [`reconcile`](#mola-reconcile) | Ends a run that lost its worker | the run's status | no | yes |
+| [`inbox`](#mola-inbox) | Events that wait or were cut off | `ack`, `retry` | no | not `ack`, `retry` |
+| [`reconcile`](#mola-reconcile) | Ends a run that lost its worker | the run's status | no | no |
 | [`purge`](#mola-purge) | Deletes saved prompts | deletes text | yes | no |
+| [`version`](#mola-version) | Which build of Mola this is | no | no | yes |
 
-"Yes" for a run only means that Mola doesn't refuse. If an agent shouldn't be able to `promote` or to start runs, don't let it run `mola` freely: list what it needs in [`commands`](agent-limits.md#access).
+"Yes" for a run only means that Mola doesn't refuse. If an agent shouldn't be able to start runs, don't let it run `mola` freely: list what it needs in [`commands`](agent-limits.md#access).
 
 ## Run and watch
 
@@ -112,7 +114,7 @@ If there is nothing to do, it prints `no new events`. **It exits with 0 even if 
 mola serve
 ```
 
-Asks the triggers of all flows, each at its own interval, and runs what is new until you stop it with Ctrl-C. It also has the council judge tickets. It writes only a log, to standard error. It reads the configuration when it starts, so restart it after a change. **It ignores any arguments, so `mola serve -h` starts it too.**
+Asks the triggers of all flows, each at its own interval, and runs what is new until you stop it with Ctrl-C. It also has the council judge tickets. It writes only a log, to standard error. It reads the configuration when it starts, so restart it after a change.
 
 ### mola triage
 
@@ -147,14 +149,26 @@ mola status [-watch] [-json]
 Shows the runs at work now. `-watch` repeats it every second until you press Ctrl-C, which doesn't stop the runs. `-json` prints a list, one line each time.
 
 ```text
-Mola  02:33:38  ·  1 unfinished runs
+Mola  02:33:38  ·  1 unfinished run
 FLOW  STATE    RUN                     STEP  KIND   VISIT  STEP TIME  DONE  COST     ELAPSED
 f     running  20261225-093336-c9482c  1:s   shell  1      1s         0     $0.0000  1s
 ```
 
-No command stops a run that works in the background, such as one from `mola ticket start` or `mola plan start`. Open `mola ui`, select it on Live and press `s`, see [Start and stop work](dashboard.md#start-and-stop-work).
-
 `DONE` and `COST` count only finished steps. A state of `stale` means that the run gave no sign of life for 30 seconds: its worker crashed, or the computer slept. [mola status](dashboard.md#mola-status) explains the other states.
+
+### mola stop
+
+```text
+mola stop <run-id>
+```
+
+Stops one run that works in the background, such as one from `mola ticket start`, `mola plan start` or `mola serve`, and nothing else its worker does. `s` on the [dashboard](dashboard.md#start-and-stop-work) does the same. The start of a run's ID is enough.
+
+```text
+asked run 20261225-093336-c9482c to stop; it does within 10s
+```
+
+The run ends as `failed`, with the error `stopped by operator`. Files that its agent changed stay as they are, and its ticket, if it has one, waits on the dashboard's Attention screen. The command doesn't wait for the end: `mola status` shows the run as `stopping` until then. It exits with 1 if the run has ended, hasn't begun its first step, or lost its worker.
 
 ### mola runs
 
@@ -200,10 +214,10 @@ Prints the agent calls of a run as JSON: agent, model, outcome, time, tokens and
 mola validate [-v]
 ```
 
-Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it doesn't find](flow-reference.md#what-validate-doesnt-find).
+Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it finds](flow-reference.md#what-validate-finds), and what it can't.
 
 ```text
-ok: 6 agents, 1 flows
+ok: 6 agents, 1 flow
 ```
 
 ### mola flows
@@ -277,7 +291,7 @@ These commands write. Each prints the ticket's new revision, and `new` prints th
 | `mola ticket link <id>` | `-blocked-by`, `-blocks`, `-related`, `-from`, `-parent` | Links it to another ticket |
 | `mola ticket unlink <id>` | the same | Removes a link |
 | `mola ticket defer <id>` | `-until` | Hides it until you reopen it. With a time such as `2027-01-31T09:00:00Z`, it stays open and only waits until then |
-| `mola ticket reopen <id>` | | Opens a closed or deferred ticket |
+| `mola ticket reopen <id>` | | Opens a closed or deferred ticket, also one that waits for a date |
 | `mola ticket claim` | | For a run: takes the ticket that it was started for |
 | `mola ticket release <id>` | `-force` | Takes it back from its run. `-force` also while the run is at work |
 | `mola ticket close <id>` | `-note`, `-force` | Closes it. `-force` also with open child tickets |
@@ -304,7 +318,7 @@ Three commands are only for you, not for a run:
 
 | Command | Flags | What it does |
 |---|---|---|
-| `mola ticket start <id>` | `-dry-run`, `-yes` | Shows what would run and starts it in the background; to stop it, see [mola status](#mola-status). Asks if the ticket isn't approved yet, and approves it. **Calls agents** |
+| `mola ticket start <id>` | `-dry-run`, `-yes` | Shows what would run and starts it in the background; to stop it, use [mola stop](#mola-stop). Asks if the ticket isn't approved yet, and approves it. **Calls agents** |
 | `mola ticket export` | `-o file` | Writes all tickets with their history, one JSON object for each line |
 | `mola ticket import <file>` | `-from-beads`, `-default-type` | Restores an export into a project without tickets. `-from-beads` reads [Beads tickets](moving-from-beads.md) instead |
 
@@ -467,7 +481,7 @@ accepted 20261225-092444-122290:1:1 for counter (score 2)
 mola rollback NAME <attempt-id or seed>
 ```
 
-Goes back to an attempt that was promoted before, or to the original commit with `seed`. The `verify` command must pass there too. Without output, it worked.
+Goes back to an attempt that was promoted before, or to the original commit with `seed`. The `verify` command must pass there too. If it doesn't, the error has its exit code and what it printed, and the baseline stays. Without output, it worked.
 
 ### mola cleanup
 
@@ -475,7 +489,7 @@ Goes back to an attempt that was promoted before, or to the original commit with
 mola cleanup <run-id> [--apply]
 ```
 
-Lists the worktrees of a successful run, with `keep`, `eligible` or `removed` for each. With `--apply` it removes the eligible ones: those that lost and have no changes. Git branches stay.
+Lists the worktrees of a successful run, with `keep`, `eligible` or `removed` for each. With `--apply` it removes the eligible ones: those that lost and have no changes. Git branches stay. The flag can also come before the ID.
 
 ### mola handoff
 
@@ -536,6 +550,18 @@ mola purge -prompts [-before YYYY-MM-DD] [-yes]
 Delete the text of 2 saved prompts (1 KB)? This can't be undone. [y/N]
 ```
 
+### mola version
+
+```text
+mola version
+```
+
+Prints the version. If Mola was built in a Git checkout, that has the date and the start of the commit, and `+dirty` if the checkout had changes that weren't committed. `mola --version` is the same. Both work outside a project.
+
+```text
+mola v0.0.0-20261225191642-caec644e072e
+```
+
 ## The project directory
 
 Mola looks for `mola.yaml` in one directory and doesn't search the ones above it:
@@ -545,20 +571,20 @@ Mola looks for `mola.yaml` in one directory and doesn't search the ones above it
 3. `$MOLA_DIR`.
 4. The current directory.
 
-The commands under 2 refuse a directory without `mola.yaml`. **The others take any directory as an empty project**, and some create `.mola/` there. Only `mola ui` first looks for a project in the list of [`mola projects`](#mola-projects), and opens that instead. If `mola flows` or `mola runs` prints only a heading, you are probably in the wrong place.
+The commands under 2 refuse a directory without `mola.yaml`. **The others take any directory that exists as a project**, an empty one if it has no `flows/` either. Only `mola ui` first looks for a project in the list of [`mola projects`](#mola-projects), and opens that instead. A directory that doesn't exist is an error. Only `run`, `poll`, `serve`, `triage` and commands that write tickets or plans create `.mola/`; a command that reads doesn't. If `mola flows` or `mola runs` prints only a heading, you are probably in the wrong place.
 
 ## Flags
 
 - `-C dir` and `-v` (more log lines) belong to `mola` itself, so they come before the command: `mola -C /path/to/project runs`.
-- One dash or two, a space or `=`: `-n 5`, `--n 5` and `-n=5` are the same. Three forms are exceptions and work only as written here: `mola cleanup <run-id> --apply`, `mola experiments -name NAME` and `mola experiments -history NAME`.
-- With `ticket`, `plan`, `advance`, `memory`, `findings`, `finding`, `poll` and `run <flow>`, flags can follow the other arguments. With `route`, `calls`, `doctor`, `arms` and `triage` they come first.
-- `validate`, `flows`, `runs` and `run` ignore arguments that they don't expect.
+- One dash or two, a space or `=`: `-n 5`, `--n 5` and `-n=5` are the same.
+- With `ticket`, `plan`, `advance`, `memory`, `findings`, `finding`, `poll`, `run`, `cleanup` and `experiments`, flags can follow the other arguments. With `route`, `calls`, `doctor`, `arms` and `triage` they come first.
+- An argument that a command doesn't expect is an error: `mola flows shop` says `unexpected argument "shop"`.
 
-For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory help`, `mola finding help` or `mola advance help`. These exit with 0. `mola -h`, and `-h` after most other commands, print help too, but then `flag: help requested`, and exit with 1. You did nothing wrong.
+For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory help`, `mola finding help` or `mola advance help`. `-h` or `--help` right after any command, as in `mola run -h`, prints how to call it and its flags. That does nothing else, and exits with 0. After other arguments it can be an error.
 
 ## Inside a run
 
-Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`.
+Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `stop`, `promote`, `rollback`, `cleanup --apply`, `reconcile`, `inbox ack`, `inbox retry`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`. `run`, `poll`, `serve` and `triage` work, since a step may start other runs.
 
 A run may read every ticket. It may file new ones, without approval, claim the one it was started for, add notes, and release its own. It can't approve, edit or close tickets. It doesn't see other runs of flows with `holdout: true`.
 

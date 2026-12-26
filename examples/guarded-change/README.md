@@ -19,7 +19,7 @@ change/build (builder)
   before  own-branch (project): /path/to/project/scripts/own-branch.sh  [10m]
   after   tests (project, retries 2): check test, /path/to/project/test.sh  [1m]
 ...
-ok: 1 agents, 2 flows
+ok: 1 agent, 2 flows
 ```
 
 `slug.sh` turns a title into part of a web address, and `test.sh` says that it doesn't do that yet:

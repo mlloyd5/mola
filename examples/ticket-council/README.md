@@ -163,10 +163,11 @@ agents:
 
 - Make the project a Git repository first. Mola needs it to see whether `planner` changed something.
 - `worker` edits the files in your checkout and commits nothing. Have it work on a Git branch, and add your tests as a [check](../../docs/hooks.md). [examples/feature-delivery](../feature-delivery) does both.
-- `mola validate` now warns about flows that can get in each other's way under `mola serve`, one line for each pair:
+- `mola validate` now warns about flows that can get in each other's way under `mola serve`:
 
   ```text
   warning: careful/plan (planner) may run while quick-fix/fix (worker) changes the same checkout, which would count as a change by planner; run worker in worktrees
+  warning: clarify/ask (planner) or size/vote (sizer-1, sizer-2, sizer-3) may run while careful/work (worker) or quick-fix/fix (worker) changes the same checkout, which would count as a change by planner, sizer-1, sizer-2, sizer-3; run worker in worktrees
   ```
 
   The call by `planner` would end as `violation`, although `worker` made the change. Run one flow at a time with `mola poll`, or let the agents that edit work in [worktrees](../../docs/worktrees.md).

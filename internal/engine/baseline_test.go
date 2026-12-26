@@ -2,6 +2,7 @@ package engine
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,23 @@ func TestMeasuredPromotionAndRollback(t *testing.T) {
 		t.Fatal("tampered rollback")
 	}
 	check("", 4, 10)
+}
+
+func TestFailedRollbackSaysWhy(t *testing.T) {
+	e, fl, _ := experimentFixture(t)
+	pa := fl.Step("attempt").Parallel
+	say := filepath.Join(t.TempDir(), "say")
+	pa.Verify = "test ! -e " + say + " || { cat " + say + "; exit 1; }"
+	r, _ := runFlow(t, e, fl, map[string]any{"delta": 1})
+	wantSucceeded(t, r)
+	_, err := e.Promote(t.Context(), r.ID, 1)
+	must(t, err)
+	for text, want := range map[string]string{"": "its seed can't be verified: verify exited 1 and printed nothing", "too small\n": "verify exited 1: too small"} {
+		must(t, os.WriteFile(say, []byte(text), 0600))
+		if err := e.Rollback(t.Context(), pa.Experiment, "seed"); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
 }
 
 func TestReplayRejectsInflatedScore(t *testing.T) {

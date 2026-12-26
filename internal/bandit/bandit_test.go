@@ -104,3 +104,39 @@ func TestStatsClamp(t *testing.T) {
 		t.Fatalf("%+v", a)
 	}
 }
+
+// Tries that gave no result say nothing about how good an arm is, but they
+// must not keep a strategy on it.
+func TestUnsettledTries(t *testing.T) {
+	arm := func(name string, pulls int, reward float64, unsettled int) ArmStats {
+		a := NewArmStats(name, pulls, reward, 0)
+		a.Unsettled = unsettled
+		return a
+	}
+	for _, c := range []struct {
+		strategy string
+		arms     []ArmStats
+		want     string
+	}{
+		{Thompson, []ArmStats{arm("a", 0, 0, 1), arm("b", 0, 0, 0)}, "b"}, // min_pulls
+		{RoundRobin, []ArmStats{arm("a", 0, 0, 2), arm("b", 1, 1, 0)}, "b"},
+		{UCB, []ArmStats{arm("a", 0, 0, 1), arm("b", 1, 1, 0)}, "b"},
+		{UCB, []ArmStats{arm("a", 0, 0, 2), arm("b", 0, 0, 1)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 0, 0, 3), arm("b", 2, 0, 0)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 0, 0, 3), arm("b", 2, -1, 0)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 0, 0, 2), arm("b", 0, 0, 1)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 3, 3, 2), arm("b", 2, 0, 0)}, "a"},
+		{Epsilon, []ArmStats{arm("a", 2, 0, 0), arm("b", 0, 0, 1)}, "b"}, // a only fails, so b gets another chance
+		{Epsilon, []ArmStats{arm("a", 0, 0, 1), arm("b", 1, 1, 0)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 0, 0, 1), arm("b", 2, 2, 0)}, "a"}, // another chance after 2 others
+		{Epsilon, []ArmStats{arm("a", 0, 0, 2), arm("b", 3, 3, 0)}, "b"},
+		{Epsilon, []ArmStats{arm("a", 0, 0, 2), arm("b", 4, 4, 0)}, "a"}, // then after 4
+		{Epsilon, []ArmStats{arm("a", 5, 0, 0), arm("b", 2, 0, 0)}, "a"}, // equals with results keep their order
+		{UCB, []ArmStats{arm("a", 0, 0, 3), arm("b", 3, -3, 0)}, "a"},
+		{UCB, []ArmStats{arm("a", 0, 0, 4), arm("b", 3, -3, 0)}, "b"},
+	} {
+		if got := Choose(c.strategy, c.arms, Options{MinPulls: 1}, rand.New(rand.NewSource(1))); got != c.want {
+			t.Errorf("%s %+v: got %s, want %s", c.strategy, c.arms, got, c.want)
+		}
+	}
+}

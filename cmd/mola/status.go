@@ -10,23 +10,32 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/printable"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
-func cmdStatus(ctx context.Context, st *store.Store, args []string) error {
+func cmdStatus(ctx context.Context, p *config.Project, st *store.Store, temp bool, args []string) error {
 	fs := newFlags("status")
 	watch := fs.Bool("watch", false, "refresh every second until interrupted")
 	asJSON := fs.Bool("json", false, "print a JSON array per snapshot")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 {
-		return fmt.Errorf("usage: mola status [-watch] [-json]")
+	if err := wantArgs(fs.Args(), 0, 0, "status [-watch] [-json]"); err != nil {
+		return err
 	}
 	info, err := os.Stdout.Stat()
 	clear := *watch && !*asJSON && err == nil && info.Mode()&os.ModeCharDevice != 0 && os.Getenv("TERM") != "dumb"
 	for {
+		if temp && !noDatabase(p) { // the project's first run has begun
+			db, _, err := openState(p, false)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			st, temp = db, false
+		}
 		rows, err := st.Active(ctx)
 		if ctx.Err() != nil {
 			return nil
@@ -55,7 +64,7 @@ func cmdStatus(ctx context.Context, st *store.Store, args []string) error {
 
 func printActivity(out io.Writer, rows []store.Activity, now time.Time) error {
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintf(w, "Mola  %s  ·  %d unfinished runs\n", now.Format(time.TimeOnly), len(rows))
+	fmt.Fprintf(w, "Mola  %s  ·  %s\n", now.Format(time.TimeOnly), count(len(rows), "unfinished run"))
 	if len(rows) > 0 {
 		fmt.Fprintln(w, "FLOW\tSTATE\tRUN\tSTEP\tKIND\tVISIT\tSTEP TIME\tDONE\tCOST\tELAPSED")
 	}

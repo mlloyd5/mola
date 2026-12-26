@@ -177,9 +177,11 @@ A finding has `.ID`, `.Severity`, `.Title`, `.File`, `.LineStart`, `.LineEnd`, `
 | `env` | `{{ env "HOME" }}` | An environment variable of Mola's own, or nothing |
 
 - `default` keeps `false` and `0`.
-- `truncate` counts bytes, so it can cut a letter such as `é` in half.
+- `truncate` counts characters, not bytes.
 - `trim`, `lower`, `upper` and `base` want text. A number or a missing field fails the step. Write `{{ lower (default "" .Event.kind) }}`.
-- **A number of seven digits or more prints as `1.2345678e+07`.** Write `{{ json .Event.number }}` or `{{ printf "%.0f" .Event.number }}`.
+- Whole numbers from an event or from `output: json` print with all their digits. **A number above 9007199254740992 has lost some**, and prints as `1.2345678901234568e+18`. Have the trigger send such an ID as text.
+- `.EventID` is text. If the trigger's `id` is a number of seven digits or more, it is `1.2345678e+07`. Write `{{ .Event.id }}`, or have the trigger send the ID as text.
+- A score of seven digits or more prints as `1.2345678e+07`. Write `{{ printf "%.0f" .Steps.measure.Score }}`.
 - Numbers from an event have decimals inside, so `{{ eq .Event.number 7 }}` is an error. Compare with `7.0`, or in the shell.
 
 ## Missing values
@@ -190,10 +192,11 @@ A finding has `.ID`, `.Severity`, `.Title`, `.File`, `.LineStart`, `.LineEnd`, `
 | The same inside `quote` | Gives `'<nil>'` |
 | A field of a missing field, as in `{{ .Event.nope.name }}` | The step fails |
 | A step that hasn't run, as in `{{ .Steps.later.Output }}` | The step fails |
-| A repository that `mola.yaml` doesn't name | The step fails |
-| A field that Mola doesn't have, as in `{{ .Evnt }}` | The step fails |
+| A repository that `mola.yaml` doesn't name | `mola validate` refuses it. The step fails |
+| A step that the flow doesn't have | `mola validate` warns. The step fails |
+| A field that Mola doesn't have, as in `{{ .Evnt }}` | `mola validate` warns. The step fails |
 
-`mola validate` finds none of these. Use `default` for a field that can be missing, and try each path of a flow once with the `echo` harness.
+`mola validate` can't know the others before a run. It does refuse a template with a mistake in its syntax. Use `default` for a field that can be missing, and try each path of a flow once with the `echo` harness.
 
 ## Event fields
 

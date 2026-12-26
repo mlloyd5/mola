@@ -44,7 +44,7 @@ mola: run limit: max_cost_usd 1.00 exceeded (spent 1.2000) after step build
 
 What to know:
 
-- **`max_steps` counts every visit.** A loop of two steps uses two for each round, and each retry by an [`after` hook](hooks.md#retries) is one more. Leave room for them, or the run stops before its last step.
+- **`max_steps` counts every visit.** A loop of two steps uses two for each round, and each retry by an [`after` hook](hooks.md#retries) is one more. Leave room for them, or the run stops before its last step. `mola validate` warns if there is none even on the shortest way.
 - **`max_cost_usd` is soft.** Mola looks at it between steps, so the last step can go over. The run above had a limit of $1 and calls of $0.40. A parallel step can go over by all of its branches: four of them ended at $1.60.
 - **A call of unknown cost counts as $0.** That is every custom command, and Codex and Antigravity without a [price](vendors.md#prices). `mola validate` warns about flows where that happens. Use `max_steps`, `max_duration` and `timeout` there.
 - What your scripts spend, for example with `curl` or another CLI, isn't seen at all.
@@ -90,7 +90,7 @@ mola: run limit: objective limit: max_objective_runs 2
 
 What to know:
 
-- **The first run fixes the policy.** If you later change `max_objective_runs`, `max_objective_cost_usd` or `reserve_usd`, every further run for that work is refused, also if you raised the number: `objective limit: policy differs from prior runs`. To go on, give the flow a new `objective_group`. **That starts the count again**, for all work of the flow.
+- **The first run fixes the policy.** If you later change `max_objective_runs`, `max_objective_cost_usd` or `reserve_usd`, every further run for that work is refused, also if you raised the number: `objective limit: max_objective_runs was 3 in the first run and is 5 now`. To go on, put the old number back, or give the flow a new `objective_group`. **That starts the count again**, for all work of the flow.
 - **Text and numbers are different.** `-set number=7` gives the text `"7"`, which isn't the 7 of `-data '{"number": 7}'` or of a trigger. They have separate budgets.
 - **The cost limit stops when it doesn't know.** If a call ends without a known cost, no further call for this work starts. That is the opposite of `max_cost_usd`. So don't use it with custom commands. A [council](councils.md) can't have it at all.
 - Each call reserves its amount first, also when several run at once. With $0.80 spent, a limit of $1 and a reserve of $0.50, the next call is refused, although $0.20 is left:

@@ -71,7 +71,9 @@ no new events
 Use this for everything that has no trigger of its own: a chat channel, another issue tracker, a directory, a queue. Mola runs `command` with `sh` in the project directory, and reads JSON from its output: one object on each line, or one array of objects. Each object becomes an event, and its fields are `.Event.<name>` in the flow.
 
 - **`id` decides what is new.** Mola runs an ID once for each flow. Without `id`, Mola uses a hash of the whole object, so the same object runs once.
+- **Send a long number as text**, such as `"id": "12345678"`. As a number of seven digits or more, it shows as `1.2345678e+07` in `mola runs` and `.EventID`. Above 9007199254740992, two IDs can become the same, and the second doesn't run. If a trigger already sends numbers, changing them to text makes its old events new.
 - To run again when something changes, put the change into the ID, such as `<file>@<checksum>` or `<number>@<updated-at>`.
+- `null` is no event. `jq` prints it when it finds nothing.
 - If the command exits with an error, or runs longer than 5 minutes, nothing is queued and the next check tries again.
 - The first check starts runs for everything the command prints. There is no `backfill` for scripts.
 - `command` isn't a template. `{{ }}` in it isn't replaced.
@@ -94,7 +96,7 @@ steps:
   say: {shell: 'echo line {{ .Event.line }}'}
 ```
 
-The cursor is saved together with the events, so none is lost if Mola stops in between.
+The cursor is saved together with the events, so none is lost if Mola stops in between. A large number that an older Mola saved can reach the script once more as `1.766666666e+09`; print cursors as text, as above, to rule that out.
 
 ### cron
 
@@ -114,6 +116,7 @@ steps:
 - **The first check only starts counting** and runs nothing. After that, a check runs the flow if a scheduled time has passed since the last one.
 - If several times passed while nothing was watching, you get one run, for the latest.
 - `backfill: true` is accepted, but makes hardly a difference: the first check then also runs a time that was due within the last second.
+- `mola validate` refuses a schedule that isn't valid. So do `mola poll` and `mola serve`.
 - To run the flow now, use `mola run digest`. That run has no `scheduled_at`, so give it a `default`, as here.
 
 ### github_pr

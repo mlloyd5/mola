@@ -32,7 +32,7 @@ mola run hello -set task="a cron schedule"
 ```
 
 ```text
-ok: 1 agents, 1 flows
+ok: 1 agent, 1 flow
 20261225-091844-b387cb  hello  succeeded  steps=1  cost=$0.0000
 ```
 
@@ -356,7 +356,7 @@ mola: flows/build.yaml: step test: yaml: unmarshal errors:
   line 2: field nxt not found in type config.Step
 ```
 
-It doesn't run your commands or fill in templates, so a misspelled field in a template shows up only in a run. To see a flow's path without paying for it, set `harness: echo` on its agents for a while: they answer with the prompt they were given.
+It doesn't run your commands or fill in templates. It finds a mistake in a template's syntax and a misspelled field of Mola's own, such as `.Evnt`, but a misspelled field of the event shows up only in a run. To see a flow's path without paying for it, set `harness: echo` on its agents for a while: they answer with the prompt they were given.
 
 Templates and YAML both use quotation marks. If a prompt has `"` in it, put single quotes around it or use a block that starts with `|`. This one fails with "did not find expected key":
 

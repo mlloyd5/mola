@@ -140,10 +140,7 @@ func (p *Project) UnpricedWarnings() []string {
 		}
 		fix := "use timeout, max_steps or max_duration to limit it"
 		if p.CostSource(a) == harness.CostPriced {
-			fix = "set its model and add that to prices in mola.yaml"
-			if a.Model != "" {
-				fix = fmt.Sprintf("add %q to prices in mola.yaml", a.Model)
-			}
+			fix = priceFix(a)
 		}
 		w := fmt.Sprintf("%s: max_cost_usd counts calls by %s as $0, because %s doesn't report what they cost; %s", u.Flow, u.Agent, a.Harness, fix)
 		if !slices.Contains(out, w) {
@@ -151,4 +148,12 @@ func (p *Project) UnpricedWarnings() []string {
 		}
 	}
 	return out
+}
+
+// priceFix says what to do about an agent whose calls need a price.
+func priceFix(a Agent) string {
+	if a.Model == "" {
+		return "set its model and add that to prices in mola.yaml"
+	}
+	return fmt.Sprintf("add %q to prices in mola.yaml", a.Model)
 }

@@ -316,6 +316,9 @@ func Load(dir string) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := os.Stat(abs); errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("the directory %s doesn't exist; check -C, $MOLA_DIR or the list of mola projects", abs)
+	}
 	p := &Project{Dir: abs, Agents: map[string]Agent{}, Harnesses: map[string]HarnessDef{}, Flows: map[string]*Flow{}, loaded: map[string]string{}}
 
 	var pf projectFile

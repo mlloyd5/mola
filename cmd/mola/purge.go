@@ -22,8 +22,12 @@ func cmdPurge(ctx context.Context, st *store.Store, args []string, in io.Reader,
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !*prompts || fs.NArg() != 0 {
-		return fmt.Errorf("usage: mola purge -prompts [-before YYYY-MM-DD] [-yes]")
+	const usage = "purge -prompts [-before YYYY-MM-DD] [-yes]"
+	if err := wantArgs(fs.Args(), 0, 0, usage); err != nil {
+		return err
+	}
+	if !*prompts {
+		return fmt.Errorf("usage: mola %s", usage)
 	}
 	before, err := parseDay("-before", *day)
 	if err != nil {

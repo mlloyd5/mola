@@ -104,6 +104,26 @@ func TestWorktreeAgentMustStayInIt(t *testing.T) {
 	}
 }
 
+// A tracked file counts for every shape of pattern, also in a worktree, which is
+// below the state directory.
+func TestProtectedFileInAWorktree(t *testing.T) {
+	const inPlace, worktree = oneCall, "steps:\n  x: {parallel: {agent: a, prompt: hi, count: 1, worktree: true}}\n"
+	for _, flow := range []string{inPlace, worktree} {
+		for _, pattern := range []string{"tests/**", "tests/a.sh", "tests/*.sh"} {
+			e, fl := limitedProject(t, "protect: ['"+pattern+"']", "echo x >>main.go; echo x >>tests/a.sh", flow)
+			dir := e.Project.Dir
+			must(t, os.Mkdir(filepath.Join(dir, "tests"), 0o755))
+			must(t, os.WriteFile(filepath.Join(dir, "tests/a.sh"), []byte("t\n"), 0o644))
+			gitT(t, dir, "add", ".")
+			gitT(t, dir, "commit", "-qm", "tests")
+			r, _ := runFlow(t, e, fl, nil)
+			if c := onlyCall(t, e, r.ID); c.Outcome != "violation" || !strings.HasSuffix(c.Detail, "protected files: tests/a.sh") {
+				t.Errorf("%s in %s: %+v", pattern, flow, c)
+			}
+		}
+	}
+}
+
 // The usual order: one step writes a package, the next only reviews it.
 func TestReviewerCannotRewriteWhatAnEarlierStepLeftUncommitted(t *testing.T) {
 	const flow = "steps:\n  w: {shell: 'mkdir newpkg && echo a >newpkg/a.go', next: x}\n  x: {agent: a, prompt: hi}\n"

@@ -67,3 +67,31 @@ steps:
 		}
 	}
 }
+
+func TestChangedObjectiveLimits(t *testing.T) {
+	e, fl := setup(t, `
+limits: {objective_fields: [issue], max_objective_runs: 2, max_objective_cost_usd: 1, reserve_usd: 0.5}
+steps:
+  x: {shell: 'true'}
+`)
+	ev := map[string]any{"issue": "a"}
+	r, _ := runFlow(t, e, fl, ev)
+	wantSucceeded(t, r)
+	for _, c := range []struct {
+		runs int
+		cost float64
+		want string
+	}{
+		{3, 1, "objective limit: max_objective_runs was 2 in the first run and is 3 now, but the first run for a piece of work fixes it; put it back, or start a new count with a new limits.objective_group"},
+		{0, 2.5, "objective limit: max_objective_runs was 2 in the first run and is 0 now, and max_objective_cost_usd was 1 in the first run and is 2.5 now, but the first run for a piece of work fixes them; put them back, or start a new count with a new limits.objective_group"},
+	} {
+		fl.Limits.MaxObjectiveRuns, fl.Limits.MaxObjectiveCost = c.runs, c.cost
+		if r, _ = runFlow(t, e, fl, ev); r.Status != store.StatusLimit || r.Error != c.want {
+			t.Errorf("%s: %s", r.Status, r.Error)
+		}
+	}
+	// The old numbers work again: a refused run doesn't count.
+	fl.Limits.MaxObjectiveRuns, fl.Limits.MaxObjectiveCost = 2, 1
+	r, _ = runFlow(t, e, fl, ev)
+	wantSucceeded(t, r)
+}
