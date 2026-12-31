@@ -308,6 +308,6 @@ words=$(wc -w <"$MOLA_OUTPUT_FILE")
 
 ### Variables that Mola reads
 
-`MOLA_DIR` and `MOLA_PROJECTS` are for you to set. See [Command line](cli.md#environment).
+`MOLA_DIR`, `MOLA_PROJECTS` and `MOLA_SETTINGS` are for you to set. See [Command line](cli.md#environment).
 
 <!-- {% endraw %} -->

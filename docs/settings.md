@@ -1,0 +1,105 @@
+---
+title: Your settings
+parent: Reference
+nav_order: 8
+---
+
+# Your settings
+
+`settings.yaml` is your own file, outside every project. It says what Mola may spend in a day, for all your projects or for some of them. Without this file there is no daily cap, and nothing else changes either.
+
+**Sections:** [the file](#the-file) · [keys](#keys) · [which value counts](#which-value-counts) · [the daily cap](#the-daily-cap) · [mistakes in the file](#mistakes-in-the-file) · [what it isn't](#what-it-isnt)
+
+## The file
+
+It is `~/.config/mola/settings.yaml`, next to the list of [`mola projects`](cli.md#mola-projects). `$XDG_CONFIG_HOME` and `$MOLA_PROJECTS` move both. `$MOLA_SETTINGS` names another file.
+
+```yaml
+# ~/.config/mola/settings.yaml
+project_usd_per_day: 20        # for each project
+projects:
+  ~/repositories/shop:         # this directory and everything below it
+    project_usd_per_day: 5
+```
+
+`mola settings` shows what holds for a project, and which file says so:
+
+```bash
+mola settings
+```
+
+```text
+KEY                  VALUE  FROM
+project_usd_per_day  $5.00  settings.yaml, ~/repositories/shop
+
+Today: $1.25 spent, $1.00 reserved for calls that run or whose cost isn't known, $2.75 left
+2 listed projects may spend up to $25.00 a day together
+```
+
+## Keys
+
+| Key | Default | Meaning |
+|---|---|---|
+| `project_usd_per_day` | no cap | The most dollars that the agent calls of one project may cost in a day. More than 0 |
+| `autonomy` | empty | What Mola may decide in your place. This version has no keys for it |
+| `projects` | none | Other values for some directories. Only in `settings.yaml` |
+
+Each key under `projects` is a directory that starts with `/` or `~/`. Its entry can have the first two keys. It holds for everything below the directory too, such as the project's worktrees. `mola validate` warns about an entry if the directory has no `mola.yaml` and no listed project is below it.
+
+`mola.yaml` can have the first two keys under [`settings`](configuration.md#settings).
+
+## Which value counts
+
+1. The entry for the project's directory. If several entries hold for it, the nearest one that sets the key counts, and may allow more than the others. Links are followed first.
+2. Otherwise the value at the top of `settings.yaml`.
+3. A value in `mola.yaml` counts only if it is stricter. A project can lower your cap and never raise it. `mola validate` warns about a value that has no effect.
+
+A key that isn't there says nothing: the next place decides.
+
+**Mola reads the file again before each call.** What you make stricter counts at once, also for a `mola serve` that is running. What you make looser counts only after you restart it. So a change that something else makes to the file can't give a running Mola more room.
+
+If the file can't be read at that moment, or `mola.yaml` has changed since Mola started, the cap stays as it was.
+
+## The daily cap
+
+Mola adds up what the calls of a project cost since midnight, in your time zone. A call counts for the day on which it started. Before each call it checks whether there is room for one more. Every call counts: branches, judges, reviewers, retries, councils, and what you start by hand with `mola run`.
+
+**What a call will cost isn't known before it ends.** So Mola reserves an amount for it. That is the largest of these, but at most the cap:
+
+- $1
+- The agent's own [`limits.usd`](agent-limits.md#fields)
+- The most that a call by this agent has cost so far
+
+The reservation counts until the real cost is known. If a call never reports one, the reservation stays. The same goes for a CLI that reports tokens and a cost of $0: it has no price for the model. Give such an agent a [price](vendors.md#prices). The built-in `echo` reserves nothing.
+
+**When there is no room:**
+
+- A run that needs another call ends as `limit`. The error says how much was counted and where the cap is set. Members of a [pool](pools.md#runs-without-a-result) get no result from it.
+- `mola serve` and `mola poll` start no more runs of flows that call agents. They need room for the flow's `max_cost_usd`, or for its dearest call if that is more. What is queued stays there, and new events stay with the trigger. After midnight `serve` goes on by itself. Until then the dashboard and `mola route` say why.
+- A [council](councils.md) judges no more tickets. That doesn't count as a failed try.
+- Flows without agents go on.
+
+To go on the same day, raise the cap and restart `mola serve`. A ticket that a stopped run still holds needs `mola ticket release <id>`.
+
+What to know:
+
+- **The cap can be exceeded.** A call that is running isn't stopped, so it can end above its reservation. Set `limits.usd` for your agents: `mola validate` names the ones without. Only Claude Code enforces that limit.
+- **A flow whose `max_cost_usd` is as high as the cap** starts only while nothing else was spent that day. `mola validate` warns about it.
+- **The cap is for one project directory.** Each copy has its own `.mola` and its own count. So a run may not use `mola run`, `poll`, `serve` or `triage` in another copy of its project, such as a worktree, if there is a cap. You still can.
+- Mola sees only calls of agents in its flows. It doesn't count `mola doctor -live`, or what your scripts and your own sessions with an agent CLI spend.
+
+## Mistakes in the file
+
+An unknown key or a value that makes no sense is an error with its place:
+
+```text
+mola: /home/me/.config/mola/settings.yaml:3: unknown key project_usd
+```
+
+It stops `run`, `poll`, `serve`, `triage`, `ticket start`, `plan start`, `validate` and `settings`, and everything on the dashboard that starts work. All other commands print it as a warning and go on, so you can still look around.
+
+A `mola serve` that is already running goes on with the last cap that it could read.
+
+## What it isn't
+
+This guides agents that mean well. It isn't a security boundary: an agent with a shell runs as you and can write this file, or the database that has the costs. The file is one of the [control files](agent-limits.md#what-mola-compares), so a call by an agent with `access` ends as `violation` if the file changed meanwhile, also if it was you who changed it. For a limit that holds in any case, set one with your provider. See [Security](security.md).

@@ -231,6 +231,7 @@ These leave no result, only the cost:
 - Calls that a [`before` hook](hooks.md#results) stopped, or whose `after` hook was broken. If that ends a parallel step before a branch was chosen, its other branches don't count either.
 - Calls of unknown cost in a pool with `cost_weight`.
 - Holdout runs.
+- Runs that the [daily cap](settings.md#the-daily-cap) ended.
 
 Any other run that doesn't succeed counts as a loss with `reward: run`. That includes a run that ended as `limit` at `max_steps` or `max_cost_usd`.
 

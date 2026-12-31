@@ -39,4 +39,4 @@ Each guide covers one job, from the shortest example to the details. If Mola is 
 - [Triggers and serve](triggers.md): start flows by schedule, pull request, script or ticket, and recover deliveries.
 - [Dashboard](dashboard.md): see what needs you, and decide.
 - [Worktrees and other repositories](worktrees.md): give each attempt its own copy, clean up, and attach other repositories.
-- [Cost and telemetry](cost.md): limit what a run or a piece of work may spend, and see what sends data.
+- [Cost and telemetry](cost.md): limit what a run, a piece of work or a day may cost, and see what sends data.

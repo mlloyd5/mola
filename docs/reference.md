@@ -14,4 +14,5 @@ Look up commands, keys and variables here. To learn how to use them, start with 
 - [Templates and variables](templates.md): what prompts and commands can use, and the fields of each event.
 - [Agent calls and saved prompts](calls.md): what Mola records about each call, how calls end, and how to delete prompts.
 - [Dashboard screens](tui.md): every screen and key of `mola ui`.
+- [Your settings](settings.md): the file outside your projects with your daily cap.
 - [Ticket store design](ticket-store.md): how tickets are kept in the database, for scripts and contributors.

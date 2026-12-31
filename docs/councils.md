@@ -254,6 +254,8 @@ triaging: rule 1 is waiting for the council: it gave no verdict in 1 try and tri
 
 A council can't use `max_objective_cost_usd`. A failed call reports no price, and that limit would then block its ticket for good. `max_cost_usd` limits each run.
 
+If the [daily cap](settings.md#the-daily-cap) leaves no room, no council starts, and the tickets wait for the next day. A run that the cap stops isn't a failed try, but counts towards `max_objective_runs`.
+
 A ticket at the limit stays `triaging`. Trying again doesn't help, and neither does a higher number, because the first run fixed the limit. Give the flow a new group name, which starts every ticket's count again, and judge the ticket:
 
 ```yaml

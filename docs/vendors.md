@@ -78,7 +78,7 @@ Claude Code, Pi and OpenCode report what a call costs. Codex and Antigravity rep
 - `mola calls` marks an estimate with `"cost_estimated": true`. It counts towards limits and pool rewards like a reported cost.
 - An estimate can be wrong: Codex can switch to another model, long contexts and service tiers have their own prices, and a ChatGPT plan isn't billed by token. If a turn fails, Codex doesn't say what it used, so the cost of that call stays unknown. The same goes for a call whose output Mola couldn't read to the end.
 
-A call without a known cost counts as **$0** towards `max_cost_usd`, so that limit doesn't hold it back. `mola validate` warns about each flow where that applies. `max_objective_cost_usd` stops instead, since it can't tell what is left. Custom commands report neither cost nor tokens, so a price doesn't help there: limit them with `timeout`, `max_steps` or `max_duration`.
+A call without a known cost counts as **$0** towards `max_cost_usd`, so that limit doesn't hold it back. `mola validate` warns about each flow where that applies. `max_objective_cost_usd` stops instead, since it can't tell what is left, and the [daily cap](settings.md#the-daily-cap) counts at least $1 for it. Custom commands report neither cost nor tokens, so a price doesn't help there: limit them with `timeout`, `max_steps` or `max_duration`.
 
 ## Codex
 
