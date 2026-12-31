@@ -238,6 +238,11 @@ func TestPlanStatusWaitsForTheCheckout(t *testing.T) {
 			if c.never != "" && strings.Contains(got, c.never) {
 				t.Error(got)
 			}
+			if c.status == store.StatusFailed { // Mola was killed, and its delivery is still there
+				r := rows[a.Ticket]
+				r.giveUp = "mola inbox ack 1"
+				contains(t, operator{p: p}.held(r, ""), "mola inbox ack 1 ends it, and then it may have merged its work into main on origin as 111111111111: run git pull")
+			}
 			shown, err := mola(t, "", "-C", dir, "show", r.ID)
 			if note := "it may have merged its work into main on origin as 111111111111"; err != nil || strings.Contains(shown, note) != (c.status == store.StatusFailed) {
 				t.Error(shown, err)
