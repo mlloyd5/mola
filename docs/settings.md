@@ -70,7 +70,7 @@ Mola adds up what the calls of a project cost since midnight, in your time zone.
 - The agent's own [`limits.usd`](agent-limits.md#fields)
 - The most that a call by this agent has cost so far
 
-The reservation counts until the real cost is known. If a call never reports one, the reservation stays. The same goes for a CLI that reports tokens and a cost of $0: it has no price for the model. Give such an agent a [price](vendors.md#prices). The built-in `echo` reserves nothing.
+The reservation counts until the real cost is known. If a call never reports one, the reservation stays. The same goes for a CLI that reports tokens and a cost of $0, as OpenCode and Pi do for a model that they have no price for. Such a call always counts as at least $1, also with a free model on your own computer. For Codex and Antigravity, which report only tokens, set a [price](vendors.md#prices). For other CLIs `prices` has no effect. The built-in `echo` reserves nothing.
 
 **When there is no room:**
 
@@ -83,7 +83,7 @@ To go on the same day, raise the cap and restart `mola serve`. A ticket that a s
 
 What to know:
 
-- **The cap can be exceeded.** A call that is running isn't stopped, so it can end above its reservation. Set `limits.usd` for your agents: `mola validate` names the ones without. Only Claude Code enforces that limit.
+- **The cap can be exceeded.** A call that is running isn't stopped, so it can end above its reservation. For agents that use Claude Code, set `limits.usd`. No other CLI has such a limit, and Mola refuses the key there. `mola validate` names both: the agents that could have it, and those that can't.
 - **A flow whose `max_cost_usd` is as high as the cap** starts only while nothing else was spent that day. The same goes for a step that reserves that much. `mola validate` warns about both.
 - **A parallel step can need more than the whole cap.** With three branches and a cap of $2, Mola refuses the third call if the other two are still running, and the run ends. `mola validate` names such steps. Use fewer branches or a higher cap.
 - **Flows that run at the same time can still stop each other halfway.** Before a run starts, Mola looks at what is spent and reserved by then. It doesn't add what other runs may still need up to their `max_cost_usd`. Leave room for that in the cap.

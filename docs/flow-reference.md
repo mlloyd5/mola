@@ -308,7 +308,7 @@ It warns about what is probably a mistake:
 - A template with a field that Mola doesn't have, such as `.Evnt`, or with a step that the flow doesn't have. It doesn't find every one: not inside `with`, `range` or `define`, not by way of a variable, and not in the `command` of a harness
 - A `max_steps` that is too low for the retries of the hooks, even on the shortest way through the flow
 - A script that a `script` trigger runs and that doesn't exist, if the command shows clearly which file it is
-- A value in `mola.yaml` or an entry in [your settings](settings.md) that has no effect. With a daily cap, also agents without `limits.usd`, and flows and steps that need all of it or more
+- A value in `mola.yaml` or an entry in [your settings](settings.md) that has no effect. With a daily cap, also agents without `limits.usd`, whether or not their CLI can take it, and flows and steps that need all of it or more
 - [Pool settings](pools.md#settings) that have no effect or keep the pool from learning
 
 These mistakes show only in a run:

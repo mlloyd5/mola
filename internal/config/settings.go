@@ -15,6 +15,8 @@ import (
 	"sync"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mlloyd5/mola/internal/harness"
 )
 
 // OwnerSettings say what Mola may spend and do by itself. The owner writes them
@@ -574,18 +576,29 @@ func (p *Project) hungryFlows(cap float64) (out []string) {
 
 // unlimitedAgents warns about agents whose calls can cost any amount. With a
 // daily cap Mola then has to guess what a call will cost.
-func (p *Project) unlimitedAgents() []string {
-	var names []string
+func (p *Project) unlimitedAgents() (out []string) {
+	var could, cant []string
 	for _, u := range p.Uses() {
-		if a := p.Agents[u.Agent]; a.Limits.USD == nil && !p.Free(a) && !slices.Contains(names, u.Agent) {
-			names = append(names, u.Agent)
+		a := p.Agents[u.Agent]
+		if a.Limits.USD != nil || p.Free(a) || slices.Contains(could, u.Agent) || slices.Contains(cant, u.Agent) {
+			continue
+		}
+		if h, err := p.Harness(a.Harness); err == nil && harness.Supports(h, "limits.usd", "1") == nil {
+			could = append(could, u.Agent)
+		} else {
+			cant = append(cant, u.Agent)
 		}
 	}
-	if len(names) == 0 {
-		return nil
+	const guess = "The daily cap reserves $1 for each of their calls, or what their dearest one cost, and a call can end above it"
+	if len(could) > 0 {
+		slices.Sort(could)
+		out = append(out, fmt.Sprintf("agents without limits.usd: %s. %s", strings.Join(could, ", "), guess))
 	}
-	slices.Sort(names)
-	return []string{fmt.Sprintf("agents without limits.usd: %s. The daily cap reserves $1 for each of their calls, or what their dearest one cost, and a call can end above it", strings.Join(names, ", "))}
+	if len(cant) > 0 {
+		slices.Sort(cant)
+		out = append(out, fmt.Sprintf("agents whose CLI can't take limits.usd: %s. %s", strings.Join(cant, ", "), guess))
+	}
+	return out
 }
 
 // Free reports whether the agent calls no model: it uses the built-in echo.

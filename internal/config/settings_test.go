@@ -293,6 +293,7 @@ agents:
 	}{
 		{"no cap", "autonomy: {}", agents, nil},
 		{"cap", "project_usd_per_day: 20", agents, []string{"agents without limits.usd: open."}},
+		{"cap, other CLIs", "project_usd_per_day: 20", "agents: {open: {harness: codex}, capped: {harness: h}, free: {harness: opencode}, unused: {harness: pi}, pool: {pool: [open, capped]}}\nvendors: [anthropic, openai]\nharnesses: {h: {command: [cat]}}", []string{"agents whose CLI can't take limits.usd: capped, free, open."}},
 		{"looser", "project_usd_per_day: 20", "settings: {project_usd_per_day: 30}", []string{"mola.yaml: settings.project_usd_per_day: $30.00 has no effect: your own settings are stricter ($20.00)"}},
 		{"stricter", "project_usd_per_day: 20", "settings: {project_usd_per_day: 10}", nil},
 		{"equal", "project_usd_per_day: 20", "settings: {project_usd_per_day: 20}", nil},
@@ -303,7 +304,7 @@ agents:
 		t.Run(c.name, func(t *testing.T) {
 			o := newOwner(t, c.settings, c.project+"\n")
 			o.write(filepath.Join(o.dir, "flows", "f.yaml"), "steps: {s: {shell: 'true'}}\n")
-			if c.project == agents {
+			if strings.Contains(c.project, "unused") {
 				o.write(filepath.Join(o.dir, "flows", "f.yaml"), "steps:\n  s: {agent: pool, prompt: hi, next: t}\n  t: {agent: free, prompt: hi}\n")
 			}
 			if strings.Contains(c.project, "usd: 0.5") {
