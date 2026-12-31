@@ -243,7 +243,7 @@ func TestShowEndsAtTheError(t *testing.T) {
 
 func TestCountsInWords(t *testing.T) {
 	var b strings.Builder
-	if err := printActivity(&b, make([]store.Activity, 1), time.Now()); err != nil || !strings.Contains(b.String(), "1 unfinished run\n") {
+	if err := printActivity(&b, make([]store.Activity, 1), nil, time.Now()); err != nil || !strings.Contains(b.String(), "1 unfinished run\n") {
 		t.Fatal(b.String(), err)
 	}
 	dir := flowProject(t)

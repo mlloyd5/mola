@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
@@ -303,6 +304,32 @@ func TestPollWithoutRoom(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	if out, err = mola(t, "", "-C", dir, "inbox"); err != nil || !strings.Contains(out, `"state":"queued"`) {
+		t.Fatal(out, err)
+	}
+}
+
+// Whoever looks in a terminal sees why serve stands still.
+func TestStatusSaysWhatServeCannotRun(t *testing.T) {
+	dir := flowProject(t)
+	st, err := store.Open(filepath.Join(dir, ".mola", "mola.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.PollFailed(t.Context(), "nightly", "daily cap: $3.00 of $2.00 is spent\nor reserved today", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	out, err := mola(t, "", "-C", dir, "status")
+	if err != nil || !strings.HasSuffix(out, "0 unfinished runs\nmola serve can't run nightly: daily cap: $3.00 of $2.00 is spent or reserved today\n") {
+		t.Fatal(out, err)
+	}
+	if out, err = mola(t, "", "-C", dir, "status", "-json"); err != nil || out != "[]\n" {
+		t.Fatal(out, err)
+	}
+	if err := st.PollWorked(t.Context(), "nightly"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = mola(t, "", "-C", dir, "status"); err != nil || strings.Contains(out, "nightly") {
 		t.Fatal(out, err)
 	}
 }

@@ -147,7 +147,7 @@ Opens the [dashboard](dashboard.md). It needs a terminal, and asks before each d
 mola status [-watch] [-json]
 ```
 
-Shows the runs at work now. `-watch` repeats it every second until you press Ctrl-C, which doesn't stop the runs. `-json` prints a list, one line each time.
+Shows the runs at work now, and which flows a running `mola serve` can't start. `-watch` repeats it every second until you press Ctrl-C, which doesn't stop the runs. `-json` prints a list, one line each time.
 
 ```text
 Mola  02:33:38  ·  1 unfinished run
