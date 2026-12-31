@@ -9,8 +9,15 @@ import (
 
 // No test may read the settings of whoever runs it.
 func TestMain(m *testing.M) {
-	os.Setenv("MOLA_SETTINGS", filepath.Join(os.TempDir(), "no-such-mola-settings.yaml"))
-	os.Exit(m.Run())
+	empty, err := os.CreateTemp("", "mola-settings-*.yaml")
+	if err != nil {
+		panic(err)
+	}
+	empty.Close()
+	os.Setenv("MOLA_SETTINGS", empty.Name())
+	code := m.Run()
+	os.Remove(empty.Name())
+	os.Exit(code)
 }
 
 // owner is a home directory with a project and a settings.yaml.
@@ -263,14 +270,14 @@ func TestChangedProjectTurnsAutonomyOff(t *testing.T) {
 	o.want(p, 4, true)
 }
 
-// Whoever names a file believes that it counts.
-func TestMissingSettingsFileIsReported(t *testing.T) {
+// Whoever names a file believes that it counts, and that its cap does.
+func TestMissingSettingsFileIsAnError(t *testing.T) {
 	o := newOwner(t, "", "")
 	p := o.load()
 	want := func(text string) {
 		t.Helper()
-		if w, err := p.SettingWarnings(); err != nil || len(w) != 1 || !strings.Contains(w[0], text) || !strings.Contains(w[0], "no daily cap") {
-			t.Error(w, err, "want", text)
+		if _, err := p.SettingWarnings(); err == nil || !strings.Contains(err.Error(), text) {
+			t.Error(err, "want", text)
 		}
 	}
 	o.write(filepath.Join(o.home, ".config", "mola", "x"), "")

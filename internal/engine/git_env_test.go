@@ -2,7 +2,6 @@ package engine
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/mlloyd5/mola/internal/proc"
@@ -13,6 +12,13 @@ import (
 func TestMain(m *testing.M) {
 	proc.ClearGitRepo()
 	// Nor may they read the settings of whoever runs them.
-	os.Setenv("MOLA_SETTINGS", filepath.Join(os.TempDir(), "no-such-mola-settings.yaml"))
-	os.Exit(m.Run())
+	empty, err := os.CreateTemp("", "mola-settings-*.yaml")
+	if err != nil {
+		panic(err)
+	}
+	empty.Close()
+	os.Setenv("MOLA_SETTINGS", empty.Name())
+	code := m.Run()
+	os.Remove(empty.Name())
+	os.Exit(code)
 }

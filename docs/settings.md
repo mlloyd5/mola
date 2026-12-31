@@ -12,7 +12,7 @@ nav_order: 8
 
 ## The file
 
-It is `~/.config/mola/settings.yaml`, next to the list of [`mola projects`](cli.md#mola-projects). `$XDG_CONFIG_HOME` and `$MOLA_PROJECTS` move both. `$MOLA_SETTINGS` names another file. Write its whole path: `~` works there only if your shell replaces it. `mola validate` warns if the file that you named isn't there, or if `settings.yaml` is a link that leads nowhere, since Mola then goes on without a cap.
+It is `~/.config/mola/settings.yaml`, next to the list of [`mola projects`](cli.md#mola-projects). `$XDG_CONFIG_HOME` and `$MOLA_PROJECTS` move both. `$MOLA_SETTINGS` names another file. Write its whole path: `~` works there only if your shell replaces it. If the file that you named isn't there, or `settings.yaml` is a link that leads nowhere, that is a [mistake](#mistakes-in-the-file), not "no settings": you would believe in a cap that isn't there.
 
 ```yaml
 # ~/.config/mola/settings.yaml

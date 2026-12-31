@@ -58,6 +58,10 @@ func TestSettingsCommand(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := mola(t, "", "-C", dir, "settings"); err == nil || !strings.Contains(err.Error(), "$MOLA_SETTINGS names") {
+		t.Error(err)
+	}
+	t.Setenv("MOLA_SETTINGS", "") // the same file, in its usual place
 	out, err := mola(t, "", "-C", dir, "settings")
 	if err != nil {
 		t.Fatal(err)
@@ -161,8 +165,7 @@ func TestMistakeInSettings(t *testing.T) {
 }
 
 func TestDashboardStartsNothingWithAMistakeInSettings(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.yaml")
-	t.Setenv("MOLA_SETTINGS", path)
+	path := ownSettings(t, "")
 	c := newConsole(t)
 	launched := 0
 	fakeLaunch(t, func(*config.Project, []string) *worker { launched++; return &worker{pid: 7} })
@@ -274,7 +277,7 @@ func TestRunStaysInItsProject(t *testing.T) {
 	if _, err := mola(t, "", "-C", tree, "run", "good"); err == nil || !strings.Contains(err.Error(), "there is a daily cap") {
 		t.Error(err)
 	}
-	if err := os.Remove(path); err != nil {
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	works(tree)

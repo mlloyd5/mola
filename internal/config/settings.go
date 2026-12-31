@@ -143,7 +143,8 @@ type ownerEntry struct {
 	info os.FileInfo // nil if there is no such directory
 }
 
-// readOwnerFile reads settings.yaml. A missing file sets nothing.
+// readOwnerFile reads settings.yaml. A missing file sets nothing, unless the
+// owner named it: then the cap they believe in would be gone without a word.
 func readOwnerFile(path string) (ownerFile, error) {
 	var f ownerFile
 	if path == "" {
@@ -151,7 +152,7 @@ func readOwnerFile(path string) (ownerFile, error) {
 	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return f, nil
+		return f, missing(path)
 	}
 	if err != nil {
 		return f, err
@@ -478,9 +479,6 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	if p.SettingsFile() == "" {
 		out = append(out, "there is no home directory, so Mola reads no settings.yaml: set HOME or MOLA_SETTINGS")
 	}
-	if why := missing(p.SettingsFile()); why != "" {
-		out = append(out, fmt.Sprintf("%s, so nothing from your settings counts, and there is no daily cap from them", why))
-	}
 	for _, k := range ownerKeys {
 		if asks := k.value(p.Settings.Asks); reflect.ValueOf(asks).IsNil() || reflect.DeepEqual(asks, k.value(owner)) {
 			continue
@@ -506,19 +504,16 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	return out, nil
 }
 
-// missing says that there is no file at path although the owner named it. No
+// missing is the error for a path without a file, if the owner named one. No
 // file in the usual place is no mistake.
-func missing(path string) string {
-	if _, err := os.Stat(path); path == "" || !errors.Is(err, os.ErrNotExist) {
-		return ""
-	}
+func missing(path string) error {
 	if _, err := os.Lstat(path); err == nil {
-		return path + " is a link to a file that isn't there"
+		return fmt.Errorf("%s is a link to a file that isn't there; correct the link, or remove it to go on without settings", path)
 	}
 	if os.Getenv("MOLA_SETTINGS") != "" {
-		return "$MOLA_SETTINGS names " + path + ", which isn't there"
+		return fmt.Errorf("$MOLA_SETTINGS names %s, which isn't there; create the file, which may be empty, or unset the variable", path)
 	}
-	return ""
+	return nil
 }
 
 // CapSource says where the daily cap is written.
