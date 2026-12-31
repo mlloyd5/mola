@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -41,6 +42,14 @@ func TestFixOfAReview(t *testing.T) {
 
 func TestFixWarnings(t *testing.T) {
 	const mend = "  mend: {agent: a, prompt: x, next: diff}\n"
+	const review = "agent: a, prompt: x, output: review, review_input: d"
+	const after = "after: [{name: h, run: ./t, retries: 2}]"
+	two := func(limits string, visits int) map[string]string {
+		return map[string]string{"f": fmt.Sprintf("limits: {%s}\nsteps:\n  diff: {shell: x, next: right}\n  right: {%s, max_visits: %d, fix: mend1, next: safe}\n  safe: {%[2]s, max_visits: 2, fix: mend2}\n  mend1: {agent: a, prompt: x, next: diff}\n  mend2: {agent: a, prompt: x, next: diff}\n", limits, review, visits)}
+	}
+	hooks := func(limits string) map[string]string {
+		return map[string]string{"f": "limits: {" + limits + "}\nsteps:\n  diff: {shell: x, next: look}\n  look: {" + review + ", fix: mend}\n  mend: {agent: a, prompt: x, next: diff, " + after + "}\n"}
+	}
 	for _, c := range []struct {
 		name  string
 		flows map[string]string
@@ -48,7 +57,7 @@ func TestFixWarnings(t *testing.T) {
 	}{
 		// diff, look, mend, diff, look, end
 		{"enough steps", reviewWith("max_steps: 6", ", fix: mend", mend), nil},
-		{"too few steps", reviewWith("max_steps: 5", ", fix: mend", mend), []string{"f: step look: max_steps 5 leaves no room for the fix: the shortest run with it takes 6 steps; set at least 6"}},
+		{"too few steps", reviewWith("max_steps: 5", ", fix: mend", mend), []string{"f: step look: max_steps 5 leaves no room for the fix: the shortest run takes 6 steps if the reviews find something; set at least 6"}},
 		{"no fix", reviewWith("max_steps: 3", "", mend), nil},
 		{"one visit to the review", reviewWith("", ", fix: mend, max_visits: 1", mend), []string{"f: step look: max_visits 1 of step look leaves no room for the fix"}},
 		{"two visits to the review", reviewWith("", ", fix: mend, max_visits: 2", mend), nil},
@@ -56,6 +65,20 @@ func TestFixWarnings(t *testing.T) {
 		{"one visit to a step beside", map[string]string{"f": "steps:\n  once: {shell: x, next: diff, max_visits: 1}\n  diff: {shell: x, next: look}\n  look: {agent: a, prompt: x, output: review, review_input: d, fix: mend}\n  mend: {agent: a, prompt: x, next: diff, max_visits: 1}\n"}, nil},
 		{"always ran before", map[string]string{"f": "steps:\n  build: {agent: a, prompt: x, next: look}\n  look: {agent: a, prompt: x, output: review, review_input: d, fix: build}\n"}, []string{"f: step look: fix: build has no effect, because the run always comes through step build before"}},
 		{"can run before", map[string]string{"f": "steps:\n  g: {gate: x, then: build, else: look}\n  build: {agent: a, prompt: x, next: look}\n  look: {agent: a, prompt: x, output: review, review_input: d, fix: build}\n"}, nil},
+		// diff, right, mend1, diff, right, safe, mend2, diff, right, safe
+		{"two reviews with room", two("max_steps: 10", 3), nil},
+		{"two reviews without steps", two("max_steps: 9", 3), []string{"max_steps 9 leaves no room for the fix: the shortest run takes 10 steps"}},
+		{"two reviews without visits", two("", 2), []string{"max_visits 2 of step right leaves no room for the fix: the run comes there 3 times if the reviews find something; set at least 3"}},
+		// Only one of them can send the run there. For the second it takes longer.
+		{"two reviews with one fix", map[string]string{"f": "limits: {max_steps: 5}\nsteps:\n  one: {" + review + ", next: two, fix: mend}\n  two: {" + review + ", fix: mend}\n  mend: {agent: a, prompt: x, next: one}\n"}, nil},
+		{"the longer one", map[string]string{"f": "limits: {max_steps: 4}\nsteps:\n  one: {" + review + ", next: two, fix: mend}\n  two: {" + review + ", fix: mend}\n  mend: {agent: a, prompt: x, next: one}\n"}, []string{"f: step two: max_steps 4 leaves no room for the fix: the shortest run takes 5 steps"}},
+		// diff, look, mend three times, diff, look
+		{"hooks of the fix", hooks("max_steps: 7"), nil},
+		{"hooks of the fix without steps", hooks("max_steps: 6"), []string{"f: step look: max_steps 6 leaves no room for the fix: the shortest run takes 7 steps"}},
+		{"hooks after the fix", map[string]string{"f": "limits: {max_steps: 5}\nsteps:\n  look: {" + review + ", fix: mend}\n  mend: {agent: a, prompt: x, next: tidy}\n  tidy: {agent: a, prompt: x, next: look, " + after + "}\n"}, []string{"takes 6 steps"}},
+		{"a review on the way back", map[string]string{"f": "steps:\n  look: {" + review + ", fix: mend}\n  mend: {agent: a, prompt: x, next: re}\n  re: {" + review + ", fix: mend2, max_visits: 1, next: look}\n  mend2: {agent: a, prompt: x, next: re}\n"}, []string{"max_visits 1 of step re leaves no room"}},
+		{"always ran before a review on the way back", map[string]string{"f": "steps:\n  look: {" + review + ", fix: mend}\n  mend: {agent: a, prompt: x, next: re}\n  re: {" + review + ", fix: mend, next: look}\n"}, []string{"f: step re: fix: mend has no effect"}},
+		{"no way to the review", map[string]string{"f": "limits: {max_steps: 1}\nsteps:\n  s: {shell: x}\n  look: {" + review + ", fix: mend, max_visits: 1}\n  mend: {agent: a, prompt: x, next: look}\n"}, nil},
 	} {
 		p, err := project(t, fixAgents, c.flows)
 		if err != nil {
@@ -162,6 +185,22 @@ func TestAutonomyWarnings(t *testing.T) {
 		"mola.yaml: settings.autonomy.findings: fix has no effect: your own settings are stricter (record)",
 		"f: step x: autonomy.violations: retry has no effect for agent f, because it doesn't have access: edit",
 		"has no effect for agent p,")
+	// A worktree of a checkout that isn't compared.
+	lib := t.TempDir()
+	o.write(o.dir+"/.git/HEAD", "")
+	o.write(lib+"/.git/HEAD", "")
+	o.write(o.dir+"/mola.yaml", agents+"repos: {lib: {path: "+lib+", write: true}, own: {path: lib, write: true}, ro: "+lib+"}\n")
+	o.write(o.dir+"/flows/f.yaml", `steps:
+  lib: {parallel: {worktree: true, prompt: x, repos: [lib], branches: [{agent: e}]}}
+  own: {parallel: {worktree: true, prompt: x, repos: [own, ro], branches: [{agent: e}, {agent: e, workdir: "{{ .X }}"}]}}
+  dir: {parallel: {worktree: true, prompt: x, branches: [{agent: e, workdir: `+lib+`}]}}
+`)
+	if w, err = o.load().SettingWarnings(); err != nil {
+		t.Fatal(err)
+	}
+	wantWarnings(t, "other checkouts", w,
+		"f: step lib: autonomy.violations: retry has no effect for agent e, because Mola doesn't compare the checkout of repo lib,",
+		"f: step dir: autonomy.violations: retry has no effect for agent e, because its workdir is in another checkout")
 	o.settings("autonomy: {violations: stop, findings: fix}")
 	if w, err = o.load().SettingWarnings(); err != nil || len(w) != 0 {
 		t.Error(w, err)

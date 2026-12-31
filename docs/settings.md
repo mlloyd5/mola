@@ -150,11 +150,11 @@ With `findings: fix`, the run goes to `repair` instead of `next` if all of this 
 - At least one finding is `critical`, `high` or `medium`. Findings about files or lines that don't exist don't count.
 - The `fix` step hasn't run yet in this run.
 
-So there is one round at most. The second review goes to `next`, whatever it found: a gate there can still stop the run. Nobody has checked the findings when the fix starts, and the fix changes no finding's status.
+So there is one round at most for a review. Its second visit goes to `next`, whatever it found: a gate there can still stop the run. Nobody has checked the findings when the fix starts, and the fix changes no finding's status.
 
 With `record`, or without the setting, `fix` is ignored. The setting is only about this key. A fix round that you wrote yourself, with a gate, works as before.
 
-`fix` must be a prompt step, and there must be a way back from it to the review. `mola validate` warns if `max_visits` or `max_steps` leaves no room for the round, and if the run always comes through the `fix` step before the review: then it has always run already.
+`fix` must be a prompt step, and there must be a way back from it to the review. If several reviews have a `fix`, each has a round of its own, which can lead through the other reviews again. `mola validate` warns if `max_visits` or `max_steps` leaves no room for the rounds of all of them, with the retries of [hooks](hooks.md#retries) on the `fix` step. It looks at the shortest way through the flow, so leave more room if yours can take longer. It also warns if the run always comes through the `fix` step before the review: then it has always run already.
 
 ## Another try after a forbidden change
 

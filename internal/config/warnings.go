@@ -59,22 +59,7 @@ func (p *Project) RetryWarnings() []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(p.Flows)) {
 		fl := p.Flows[name]
-		retries := map[string]int{}
-		for _, plan := range p.HookPlans(fl) {
-			st, n := fl.Step(plan.Step), 0
-			if st.Kind != KindPrompt {
-				continue // no hook repeats a parallel step
-			}
-			for _, h := range plan.Hooks {
-				n += h.Retries
-			}
-			if st.MaxVisits > 0 {
-				n = min(n, st.MaxVisits-1)
-			}
-			if n > retries[st.ID] { // for a pool, the member with the most
-				retries[st.ID] = n
-			}
-		}
+		retries := p.hookRetries(fl)
 		if len(retries) == 0 {
 			continue
 		}
@@ -92,6 +77,27 @@ func (p *Project) RetryWarnings() []string {
 	return out
 }
 
+// hookRetries counts how often the hooks of each step can send it back.
+func (p *Project) hookRetries(fl *Flow) map[string]int {
+	retries := map[string]int{}
+	for _, plan := range p.HookPlans(fl) {
+		st, n := fl.Step(plan.Step), 0
+		if st.Kind != KindPrompt {
+			continue // no hook repeats a parallel step
+		}
+		for _, h := range plan.Hooks {
+			n += h.Retries
+		}
+		if st.MaxVisits > 0 {
+			n = min(n, st.MaxVisits-1)
+		}
+		if n > retries[st.ID] { // for a pool, the member with the most
+			retries[st.ID] = n
+		}
+	}
+	return retries
+}
+
 // shortestRun counts the steps of the shortest run that goes through a step
 // and doesn't fail, with these retries. It is 0 if there is none.
 func (f *Flow) shortestRun(through string, retries map[string]int) int {
@@ -101,8 +107,8 @@ func (f *Flow) shortestRun(through string, retries map[string]int) int {
 		}
 		return 1 + retries[id]
 	}
-	before, reached := f.fewest(f.Start, visits)[through]
-	after, ends := f.fewest(through, visits)[Done]
+	before, reached := f.fewest(f.Start, visits, (*Step).targets)[through]
+	after, ends := f.fewest(through, visits, (*Step).targets)[Done]
 	if !reached || !ends {
 		return 0
 	}
@@ -111,8 +117,8 @@ func (f *Flow) shortestRun(through string, retries map[string]int) int {
 
 // fewest counts the steps of the shortest way from a step to each one that the
 // run can get to, with both. visits says how much a step counts, or a negative
-// number for one that the way must not go through.
-func (f *Flow) fewest(from string, visits func(id string) int) map[string]int {
+// number for one that the way must not go through, and ways where each one leads.
+func (f *Flow) fewest(from string, visits func(id string) int, ways func(*Step) []string) map[string]int {
 	out := map[string]int{}
 	if n := visits(from); n >= 0 {
 		out[from] = n
@@ -121,7 +127,7 @@ func (f *Flow) fewest(from string, visits func(id string) int) map[string]int {
 		again = false
 		for _, st := range f.Steps {
 			n, reached := out[st.ID]
-			for _, next := range st.targets() {
+			for _, next := range ways(st) {
 				more := visits(next)
 				if old, ok := out[next]; !reached || more < 0 || ok && old <= n+more {
 					continue
@@ -153,6 +159,15 @@ func (st *Step) targets() []string {
 		}
 	}
 	return []string{cmp.Or(st.Next, Done)}
+}
+
+// ways is targets, and the fix of a review, where the run goes only if the owner's
+// settings allow it.
+func (st *Step) ways() []string {
+	if st.Fix != "" {
+		return append(st.targets(), st.Fix)
+	}
+	return st.targets()
 }
 
 // PoolWarnings lists settings with which a pool can't learn what it seems to.

@@ -67,6 +67,34 @@ func TestFixAfterAReview(t *testing.T) {
 	}
 }
 
+// Each review can lead to its own fix. The second one goes through the first
+// review again.
+func TestFixesAfterTwoReviews(t *testing.T) {
+	const flow = `    agent: a
+    prompt: 'RUN: reply "$(finding high a.go 1 1)"'
+    fix: mend1
+    max_visits: %d
+    next: safe
+  safe: {agent: a, prompt: 'RUN: reply "$(finding high a.go 1 1)"', output: review, review_input: a.go, fix: mend2, max_visits: 2}
+  mend1: {agent: a, prompt: hi, next: look}
+  mend2: {agent: a, prompt: hi, next: look}`
+	for visits, want := range map[int]string{
+		3: "look ok, mend1 ok, look ok, safe ok, mend2 ok, look ok, safe ok",
+		2: "look ok, mend1 ok, look ok, safe ok, mend2 ok",
+	} {
+		withSettings(t, fixOn)
+		e, fl := reviewFlow(t, fmt.Sprintf(flow, visits), "")
+		r, steps := runFlow(t, e, fl, nil)
+		if got := path(steps); got != want || (visits == 3) != (r.Status == store.StatusSucceeded) {
+			t.Errorf("%d visits: %s, %s (%s)", visits, r.Status, got, r.Error)
+		}
+		// mola validate says so before.
+		if w := e.Project.FixWarnings(); (visits == 3) != (len(w) == 0) {
+			t.Errorf("%d visits: %q", visits, w)
+		}
+	}
+}
+
 // A single reviewer is an ordinary prompt step.
 func TestFixAfterOneReviewer(t *testing.T) {
 	withSettings(t, fixOn)

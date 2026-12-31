@@ -247,8 +247,9 @@ func (s *Snapshot) ChangesIn(ctx context.Context, dirs []string) (out []Change, 
 
 // within returns the paths of items below the one of dirs that has them, or nil
 // if one isn't in there. That must hold for the path before the call and for the
-// real one now, since the call can put a link in place of a directory. A ref, HEAD or a setting is in the repository that all worktrees
-// share, and a worktree's .git says which one that is.
+// real one now, since the call can put a link in place of a directory. A ref, HEAD
+// or a setting is in the repository that all worktrees share, and a worktree's
+// .git says which one that is.
 func within(dirs []string, items []item) []string {
 	var out []string
 	for _, i := range items {
