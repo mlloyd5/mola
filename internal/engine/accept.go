@@ -86,12 +86,15 @@ func (e *Engine) execAccept(ctx context.Context, st *config.Step, rs *runState) 
 			ctx = context.WithoutCancel(ctx)
 		}
 	}
-	if a.Left, err = e.left(ctx, rs, a.Accepted, v); err != nil {
-		return fail(err)
-	}
 	rs.accepted = nil
 	if a.Accepted {
 		rs.accepted = v
+	}
+	if a.Left, err = e.left(ctx, rs, a.Accepted, v); err != nil {
+		if v.delivery == nil {
+			return fail(err)
+		}
+		a.Left = "Look at the project's checkout: Mola could not (" + e.Store.Secrets.Redact(oneLine(err.Error())) + ")."
 	}
 	out, err := json.Marshal(a)
 	return stepResult{output: string(out)}, err
@@ -324,6 +327,8 @@ func (e *Engine) left(ctx context.Context, rs *runState, accepted bool, v *verdi
 	} else if d != nil && d.As == config.DeliverPR {
 		// After a squash, no checkout ever has the commit.
 		merge = "merge " + d.URL + " with a merge commit, and pull that into the project's checkout"
+	} else if d != nil && d.Commit != "" {
+		merge = fmt.Sprintf("pull if %s on origin has commit %.12s by now, or else %s", d.Base, d.Commit, merge)
 	}
 	switch {
 	case id == "" && there:
@@ -353,17 +358,17 @@ func (e *Engine) ticketOf(rs *runState) string {
 // for, or nil: a ticket can follow it, or the project's checkout has to. It is saved
 // together with the end of the run, or a crash between the two would leave the
 // ticket waiting for good.
-func (e *Engine) acceptance(ctx context.Context, rs *runState) *store.Acceptance {
+func (e *Engine) acceptance(ctx context.Context, rs *runState, v *verdict, d *Delivery) *store.Acceptance {
 	id := e.ticketOf(rs)
-	if rs.accepted == nil || id == "" && !rs.accepted.delivery.merged() {
+	if id == "" && !d.merged() {
 		return nil
 	}
 	head, err := workspace.Head(context.WithoutCancel(ctx), e.Project.Dir)
 	if err != nil { // it is only for the record
 		e.Log.Warn("find the project's commit", "run", rs.ctx.RunID, "err", err)
 	}
-	a := &store.Acceptance{RunID: rs.ctx.RunID, Ticket: id, Commit: rs.accepted.commit, ProjectHead: head, Reviewed: rs.accepted.review != nil}
-	if d := rs.accepted.delivery; d.merged() {
+	a := &store.Acceptance{RunID: rs.ctx.RunID, Ticket: id, Commit: v.commit, ProjectHead: head, Reviewed: v.review != nil}
+	if d != nil && d.Commit != "" { // on origin, or perhaps
 		a.Merged, a.Base = d.Commit, d.Base
 	}
 	return a

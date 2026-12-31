@@ -340,9 +340,15 @@ type settler struct {
 	e     *Engine
 	calls []string
 	why   string // the work must stay here
+	file  string // or, once this is there, because the ticket changed
 }
 
-func (s *settler) Deliverable(context.Context, string, string) (string, error) { return s.why, nil }
+func (s *settler) Deliverable(context.Context, string, string) (string, error) {
+	if _, err := os.Stat(s.file); err == nil {
+		return "it changed after the claim", nil
+	}
+	return s.why, nil
+}
 
 // Settle notes how the run stood when it was asked.
 func (s *settler) Settle(ctx context.Context) error {

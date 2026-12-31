@@ -45,8 +45,29 @@ type Acceptance struct {
 	SettledAt   string `json:"settled_at,omitempty"`
 }
 
-func addAcceptance(ctx context.Context, tx *sql.Tx, a Acceptance) error {
-	_, err := tx.ExecContext(ctx, "INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,merged,base,at) VALUES(?,?,?,?,?,?,?,?)",
+// ExpectMerge saves an acceptance just before its merge is pushed. If Mola ends
+// before the run does, this is all that is known about the push. Finalize puts
+// the final one in its place.
+func (s *Store) ExpectMerge(ctx context.Context, a Acceptance) error {
+	return addAcceptance(ctx, s.db, a)
+}
+
+// ForgetMerge is for a push that origin refused.
+func (s *Store) ForgetMerge(ctx context.Context, run string) error {
+	return forgetMerge(ctx, s.db, run)
+}
+
+type execer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func forgetMerge(ctx context.Context, db execer, run string) error {
+	_, err := db.ExecContext(ctx, "DELETE FROM acceptances WHERE run_id=?", run)
+	return err
+}
+
+func addAcceptance(ctx context.Context, db execer, a Acceptance) error {
+	_, err := db.ExecContext(ctx, "INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,merged,base,at) VALUES(?,?,?,?,?,?,?,?)",
 		a.RunID, a.Ticket, a.Commit, a.ProjectHead, a.Reviewed, a.Merged, a.Base, now())
 	return err
 }
@@ -68,9 +89,11 @@ func (s *Store) Acceptance(ctx context.Context, run string) (*Acceptance, error)
 	return &a, err
 }
 
-// PendingAcceptances lists those that wait, the oldest first.
+// PendingAcceptances lists those of runs that have ended which wait, the oldest
+// first.
 func (s *Store) PendingAcceptances(ctx context.Context) ([]Acceptance, error) {
-	rows, err := s.db.QueryContext(ctx, acceptanceColumns+"WHERE state='pending' ORDER BY at,run_id")
+	rows, err := s.db.QueryContext(ctx, acceptanceColumns+`WHERE state='pending'
+ AND NOT EXISTS(SELECT 1 FROM runs WHERE id=run_id AND status='running') ORDER BY at,run_id`)
 	if err != nil {
 		return nil, err
 	}

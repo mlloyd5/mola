@@ -61,11 +61,11 @@ func deliverWarnings(ctx context.Context, p *config.Project) []string {
 	case origin.Push == "":
 		return append(out, key+"the project has no remote origin, so nothing can be pushed")
 	}
-	switch branch, n, subjects, err := workspace.Unpushed(ctx, p.Dir); {
+	switch text, err := workspace.Unpushed(ctx, p.Dir); {
 	case err != nil:
 		out = append(out, key+"Mola can't compare the project with origin: "+err.Error())
-	case n > 0:
-		out = append(out, key+"nothing can be pushed now: "+workspace.UnpushedText(branch, n, subjects))
+	case text != "":
+		out = append(out, key+"nothing can be pushed now: "+text)
 	}
 	return out
 }

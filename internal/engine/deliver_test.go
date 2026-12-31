@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
@@ -92,6 +93,18 @@ func (d *delivering) elsewhere(file, text string) string {
 	return "cd " + d.other + " && echo " + text + " >" + file + " && git add . && git -c user.name=o -c user.email=o@o commit -qm theirs && git push -q origin main"
 }
 
+// onMerge runs shell code as the check of the merge with what somebody else has
+// pushed. The check of the work itself comes before and does nothing.
+func (d *delivering) onMerge(code string) {
+	c := d.e.Project.Checks["tests"]
+	c.Run = "case $MOLA_WORKDIR in *-merged) " + code + ";; esac"
+	d.e.Project.Checks["tests"] = c
+}
+
+func reviewSince(base string) string {
+	return strings.Replace(deliverFlow, "'{{ .Steps.begin.Output }}'", base, 1)
+}
+
 func TestMerge(t *testing.T) {
 	d := newDelivering(t, "merge", deliverFlow)
 	base := d.git("rev-parse", "HEAD")
@@ -159,13 +172,29 @@ func TestNothingIsPushed(t *testing.T) {
 		"the owner's commits": {prepare: func(d *delivering, _ map[string]any) {
 			d.git("commit", "-q", "--allow-empty", "-m", "my secret plan")
 		}, want: "main has 1 commit that origin doesn't (my secret plan); push them first"},
-		"token in a file":    {build: "echo " + token + " >x; git add .; git commit -qm x; git rm -q x; echo 4 >>a.go; git commit -qam y", want: "a commit has github-token, in its message or in a/x b/x"},
-		"token in a message": {build: "echo 4 >>a.go; git commit -qam " + token, want: "a commit has github-token"},
-		"token in the title": {prepare: func(_ *delivering, ev map[string]any) { ev["title"] = "Use " + token }, flow: ticketTrigger + deliverFlow, want: "the text of the pull request has github-token"},
-		"sensitive file":     {build: "echo x >.env; git add -f .env; git commit -qm x; git rm -q .env; echo 4 >>a.go; git commit -qam y", want: `sensitive path ".env"`},
-		"too much":           {build: "head -c 17000000 /dev/zero | tr '\\0' a >big; git add .; git commit -qm x; git rm -q big; echo 4 >>a.go; git commit -qam y", want: "git output exceeds 16 MiB"},
-		"workflow":           {build: "mkdir -p .github/workflows; echo x >.github/workflows/ci.yml; git add .; git commit -qm x", want: "GitHub runs a workflow as soon as it is pushed"},
-		"action and gone":    {build: "mkdir -p .github/actions; echo x >.github/actions/a; git add .; git commit -qm x; git rm -qr .github; echo 4 >>a.go; git commit -qam y", want: "the commits change .github/actions/a"},
+		// What the reviewers are shown can begin later than the work.
+		"a review since origin main": {flow: reviewSince("origin/main"), prepare: func(d *delivering, _ map[string]any) {
+			d.git("commit", "-q", "--allow-empty", "-m", "my secret plan")
+		}, want: "main has 1 commit that origin doesn't (my secret plan); push them first"},
+		"a topic branch": {flow: reviewSince("main"), prepare: func(d *delivering, _ map[string]any) {
+			d.git("checkout", "-q", "-b", "topic")
+			d.git("commit", "-q", "--allow-empty", "-m", "my secret plan")
+		}, want: "the project's checkout is on topic and has 1 commit that main on origin doesn't (my secret plan): switch back to main, or get them into main on origin first"},
+		"a merge of the owner's branch": {prepare: func(d *delivering, _ map[string]any) {
+			d.git("checkout", "-q", "-b", "wip")
+			d.git("commit", "-q", "--allow-empty", "-m", "my secret plan")
+			d.git("checkout", "-q", "main")
+		}, build: "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y wip", want: "the work has 1 commit from another Git branch (my secret plan)"},
+		"this computer's name": {build: `echo 4 >>a.go; git -c user.email="me@$(hostname)" commit -qam x`, want: "an address with the name of this computer"},
+		"submodule":            {build: "git update-index --add --cacheinfo 160000,1234567890123456789012345678901234567890,sub; git commit -qm x; mkdir sub", want: `the submodule "sub"`},
+		"a file in LFS":        {build: `printf 'version https://git-lfs.github.com/spec/v1\noid sha256:aa\nsize 1\n' >x.bin; git add .; git commit -qm x`, want: "in Git LFS (a/x.bin b/x.bin)"},
+		"token in a file":      {build: "echo " + token + " >x; git add .; git commit -qm x; git rm -q x; echo 4 >>a.go; git commit -qam y", want: "a commit has github-token, in its message or in a/x b/x"},
+		"token in a message":   {build: "echo 4 >>a.go; git commit -qam " + token, want: "a commit has github-token"},
+		"token in the title":   {prepare: func(_ *delivering, ev map[string]any) { ev["title"] = "Use " + token }, flow: ticketTrigger + deliverFlow, want: "the text of the pull request has github-token"},
+		"sensitive file":       {build: "echo x >.env; git add -f .env; git commit -qm x; git rm -q .env; echo 4 >>a.go; git commit -qam y", want: `sensitive path ".env"`},
+		"too much":             {build: "head -c 17000000 /dev/zero | tr '\\0' a >big; git add .; git commit -qm x; git rm -q big; echo 4 >>a.go; git commit -qam y", want: "git output exceeds 16 MiB"},
+		"workflow":             {build: "mkdir -p .github/workflows; echo x >.github/workflows/ci.yml; git add .; git commit -qm x", want: "GitHub runs a workflow as soon as it is pushed"},
+		"action and gone":      {build: "mkdir -p .github/actions; echo x >.github/actions/a; git add .; git commit -qm x; git rm -qr .github; echo 4 >>a.go; git commit -qam y", want: "the commits change .github/actions/a"},
 		"new address": {prepare: func(d *delivering, ev map[string]any) {
 			ev["late"] = inProject(d, "git remote set-url --push origin "+d.other)
 		}, want: "about origin changed during the run"},
@@ -195,13 +224,19 @@ func TestNothingIsPushed(t *testing.T) {
 		"no address of mine": {prepare: func(d *delivering, _ map[string]any) { d.git("config", "--unset", "user.email") },
 			build: "echo 4 >>a.go; git -c user.email=x@x commit -qam x", want: "it needs user.name and user.email"},
 		"no longer allowed": {prepare: func(d *delivering, ev map[string]any) {
-			// The first check is of the work, the second of the merge.
-			p := os.Getenv("MOLA_SETTINGS")
 			ev["late"] = d.elsewhere("b.go", "x")
-			c := d.e.Project.Checks["tests"]
-			c.Run = "test ! -e b.go || echo 'autonomy: {deliver: never}' >" + p
-			d.e.Project.Checks["tests"] = c
+			d.onMerge("echo 'autonomy: {deliver: never}' >" + os.Getenv("MOLA_SETTINGS"))
 		}, want: "your settings no longer allow it"},
+		"new address while checking": {prepare: func(d *delivering, ev map[string]any) {
+			ev["late"] = d.elsewhere("b.go", "x")
+			d.onMerge("git -C " + d.dir + " remote set-url --push origin " + d.other)
+		}, want: "about origin changed during the run"},
+		"ticket changed while checking": {flow: ticketTrigger + deliverFlow, prepare: func(d *delivering, ev map[string]any) {
+			ev["late"] = d.elsewhere("b.go", "x")
+			file := filepath.Join(d.other, "changed")
+			d.e.Settler = &settler{e: d.e, file: file}
+			d.onMerge("touch " + file)
+		}, want: "ticket t-1: it changed after the claim"},
 		"the ticket": {flow: ticketTrigger + deliverFlow, prepare: func(d *delivering, _ map[string]any) { d.e.Settler = &settler{e: d.e, why: "the next stage is test"} }, want: "ticket t-1: the next stage is test"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -463,22 +498,186 @@ func TestMergeThatBecomesAPullRequest(t *testing.T) {
 	}
 }
 
-// A push that was made must be on record, also if the run is stopped.
+// A push that was made must be on record, also if the run is stopped. Otherwise
+// the checkout stays behind, and the ticket is done a second time.
 func TestDeliveryOfAStoppedRun(t *testing.T) {
-	d := newDelivering(t, "merge", deliverFlow)
-	d.wrapReceive(`git-receive-pack "$1"; touch "` + d.other + `/pushed"; sleep 5`)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go waitFor(ctx, filepath.Join(d.other, "pushed"), cancel)
-	r, err := d.e.Run(ctx, d.fl, eventOf(work("", "", "", "")))
-	if err != nil || r.Status != store.StatusFailed {
-		t.Fatal(r, err)
+	for name, limit := range map[string]time.Duration{"stop": 0, "max_duration": 6 * time.Second} {
+		d := newDelivering(t, "merge", ticketTrigger+deliverFlow)
+		s := &settler{e: d.e}
+		d.e.Settler = s
+		d.wrapReceive(`git-receive-pack "$1"; touch "` + d.other + `/pushed"; sleep 20`)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if limit == 0 {
+			go waitFor(ctx, filepath.Join(d.other, "pushed"), cancel)
+		}
+		d.fl.Limits.MaxDuration = config.Duration(limit)
+		r, err := d.e.Run(ctx, d.fl, eventOf(work("", "", "", "")))
+		if err != nil || r.Status != store.StatusSucceeded || r.Error != "" {
+			t.Fatal(name, r, err)
+		}
+		_, step, out, err := d.e.Store.AcceptStep(t.Context(), r.ID)
+		must(t, err)
+		a, ok := ParseAcceptance(out)
+		if !ok || step == "" || a.Delivery == nil || a.Delivery.As != config.DeliverMerge || !strings.Contains(d.refs(), a.Delivery.Commit) {
+			t.Fatalf("%s: %s %+v\n%s", name, out, a.Delivery, d.refs())
+		}
+		pending, err := d.e.Store.PendingAcceptances(t.Context())
+		if err != nil || len(pending) != 1 || pending[0].Merged != a.Delivery.Commit || pending[0].Base != "main" || pending[0].Ticket != "t-1" || len(s.calls) != 1 {
+			t.Fatal(name, pending, s.calls, err)
+		}
 	}
-	_, step, out, err := d.e.Store.AcceptStep(t.Context(), r.ID)
+}
+
+// Origin can still be at a push that Mola gave up on.
+func TestPushThatMayArrive(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		d := newDelivering(t, "merge", ticketTrigger+deliverFlow)
+		d.e.Settler = &settler{e: d.e}
+		calls := d.onGitHub(nil)
+		// It never answers, and nothing shows yet.
+		d.wrapReceive(`touch "` + d.other + `/pushing"; sleep 60`)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if stopped {
+			go waitFor(ctx, filepath.Join(d.other, "pushing"), cancel)
+		} else {
+			d.fl.Step("accept").Timeout = config.Duration(4 * time.Second)
+		}
+		r, err := d.e.Run(ctx, d.fl, eventOf(work("", "", "", "")))
+		if want := map[bool]string{false: store.StatusSucceeded, true: store.StatusFailed}[stopped]; err != nil || r.Status != want {
+			t.Fatal(r, err)
+		}
+		_, _, out, err := d.e.Store.AcceptStep(t.Context(), r.ID)
+		must(t, err)
+		a, _ := ParseAcceptance(out)
+		if got := a.Delivery; got == nil || got.As != "" || got.Commit == "" || !strings.Contains(got.Reason, "can still arrive: look at main on origin") {
+			t.Fatalf("%s %+v", out, a.Delivery)
+		}
+		if strings.Contains(calls(), "pr\n") {
+			t.Error("a pull request for work that may be merged:", calls())
+		}
+		if !strings.Contains(a.Left, "Please pull if main on origin has commit") {
+			t.Error(a.Left)
+		}
+		got, err := d.e.Store.Acceptance(t.Context(), r.ID)
+		if err != nil || got == nil || got.Merged != a.Delivery.Commit || got.Base != "main" || got.State != store.AcceptancePending {
+			t.Fatal(got, err)
+		}
+	}
+}
+
+// What is known about a push before it is made is all that remains if Mola is
+// killed then. A push that origin refuses leaves nothing.
+func TestPushIsWrittenDownFirst(t *testing.T) {
+	d := newDelivering(t, "merge", ticketTrigger+deliverFlow)
+	d.e.Settler = &settler{e: d.e}
+	copied := filepath.Join(d.other, "db")
+	db := filepath.Join(d.e.Project.Settings.StateDir, "mola.db")
+	d.wrapReceive(`cp "` + db + `" "` + copied + `"; cp "` + db + `-wal" "` + copied + `-wal"; exit 1`)
+	r, _ := d.run(work("", "", "", ""))
+	then, err := store.Open(copied)
 	must(t, err)
-	a, ok := ParseAcceptance(out)
-	if !ok || step == "" || a.Delivery == nil || a.Delivery.As != config.DeliverMerge || !strings.Contains(d.refs(), a.Delivery.Commit) {
-		t.Fatalf("%s %+v\n%s", out, a.Delivery, d.refs())
+	defer then.Close()
+	got, err := then.Acceptance(t.Context(), r.ID)
+	if err != nil || got == nil || got.Merged == "" || got.Base != "main" || got.Ticket != "t-1" {
+		t.Fatal(got, err)
+	}
+	if pending, err := then.PendingAcceptances(t.Context()); err != nil || len(pending) != 0 {
+		t.Error("the run still goes on:", pending, err)
+	}
+	if got, err = d.e.Store.Acceptance(t.Context(), r.ID); err != nil || got == nil || got.Merged != "" {
+		t.Error(got, err)
+	}
+}
+
+// Somebody pushed a commit with a key in it, and takes it back while Mola checks
+// the merge with it. The merge would still be a fast-forward.
+func TestMergeBringsNothingBack(t *testing.T) {
+	d := newDelivering(t, "merge", deliverFlow)
+	d.onMerge("git -C " + d.origin + " update-ref refs/heads/main refs/heads/main~1")
+	before := d.refs()
+	_, a := d.run(work("", "", d.elsewhere("b.go", "x"), ""))
+	if a.Delivery.As != "" || !strings.Contains(a.Delivery.Reason, "main moved on origin while Mola checked the merge") || d.refs() != before {
+		t.Fatalf("%+v\n%s", a.Delivery, d.refs())
+	}
+	// So would a pull request, if the work has it. Mola looks through all that
+	// origin doesn't have any more.
+	d = newDelivering(t, "merge", deliverFlow)
+	d.onGitHub(nil)
+	d.onMerge("git -C " + d.origin + " update-ref refs/heads/main refs/heads/main~2")
+	build := "(" + d.elsewhere("b.go", "ghp_"+strings.Repeat("aB3d", 9)) + "); git fetch -q " + d.origin + " main; git merge -q FETCH_HEAD; echo 4 >>a.go; git commit -qam x"
+	_, a = d.run(work(build, "", d.elsewhere("c.go", "x"), ""))
+	if a.Delivery.As != "" || !strings.Contains(a.Delivery.Reason, "github-token") || strings.Contains(d.refs(), "mola/") {
+		t.Fatalf("%+v\n%s", a.Delivery, d.refs())
+	}
+}
+
+func TestPullRequestNeedsAnAddress(t *testing.T) {
+	d := newDelivering(t, "pr", deliverFlow)
+	d.onGitHub(nil)
+	d.git("config", "--unset", "user.email")
+	before := d.refs()
+	_, a := d.run(work("echo 4 >>a.go; git -c user.email=x@x commit -qam x", "", "", ""))
+	if a.Delivery.As != "" || !strings.Contains(a.Delivery.Reason, "it needs user.name and user.email") || d.refs() != before {
+		t.Fatalf("%+v\n%s", a.Delivery, d.refs())
+	}
+}
+
+// A step can work on in a worktree of its own that starts from an earlier one.
+func TestMergeFromASecondWorktree(t *testing.T) {
+	flow := strings.Replace(deliverFlow, "    next: review\n", `    next: more
+  more:
+    parallel: {select: all, worktree: true, agent: a, branches: [{workdir: '{{ .Steps.build.WinnerWorkdir }}', prompt: 'RUN: echo 5 >>a.go; git commit -qam more'}]}
+    next: review
+`, 1)
+	i := strings.Index(flow, "  review:")
+	flow = flow[:i] + strings.ReplaceAll(flow[i:], ".Steps.build.WinnerWorkdir", ".Steps.more.WinnerWorkdir")
+	d := newDelivering(t, "merge", flow)
+	if _, a := d.run(work("", "", "", "")); a.Delivery.As != config.DeliverMerge || gitT(t, d.origin, "show", "main:a.go") != "1\n2\n3\n4\n5\n" {
+		t.Fatalf("%+v", a.Delivery)
+	}
+}
+
+func TestTwoDeliveriesAtOnce(t *testing.T) {
+	d := newDelivering(t, "merge", deliverFlow)
+	d.wrapReceive(`sleep 1; exec git-receive-pack "$1"`)
+	ended := make(chan string, 2)
+	for _, name := range []string{"one", "two"} {
+		ev := work("echo x >"+name+"; git add .; git commit -qm "+name, "", "", "")
+		go func() {
+			r, err := d.e.Run(t.Context(), d.fl, eventOf(ev))
+			if err != nil {
+				ended <- err.Error()
+				return
+			}
+			_, _, out, _ := d.e.Store.AcceptStep(t.Context(), r.ID)
+			if a, ok := ParseAcceptance(out); !ok || !a.Delivery.merged() {
+				ended <- r.Error + out
+				return
+			}
+			ended <- ""
+		}()
+	}
+	for range 2 {
+		if why := <-ended; why != "" {
+			t.Error(why)
+		}
+	}
+	if files := gitT(t, d.origin, "ls-tree", "--name-only", "main", "one", "two"); files != "one\ntwo\n" {
+		t.Error(files)
+	}
+}
+
+func TestStoppedWhileAnotherDelivers(t *testing.T) {
+	oneDelivery <- struct{}{}
+	defer func() { <-oneDelivery }()
+	d := newDelivering(t, "merge", deliverFlow)
+	d.fl.Limits.MaxDuration = config.Duration(3 * time.Second)
+	before, began := d.refs(), time.Now()
+	r, err := d.e.Run(t.Context(), d.fl, eventOf(work("", "", "", "")))
+	if err != nil || r.Status == store.StatusSucceeded || time.Since(began) > 20*time.Second || d.refs() != before {
+		t.Fatal(r, err, time.Since(began))
 	}
 }
 
@@ -530,6 +729,24 @@ func TestSingleBranchWins(t *testing.T) {
 	if i := slices.IndexFunc(steps, func(s store.StepRecord) bool { return s.Step == "build" }); !strings.HasPrefix(steps[i].Output, `[{"index":0,`) {
 		t.Error(steps[i].Output)
 	}
+}
+
+// While an agent works, nobody may touch the checkout that Mola compares.
+func TestARunHoldsTheLock(t *testing.T) {
+	d := newDelivering(t, "never", deliverFlow)
+	inside, goOn := filepath.Join(d.other, "inside"), filepath.Join(d.other, "go")
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.e.Run(t.Context(), d.fl, eventOf(work("", "", "touch "+inside+"; while [ ! -e "+goOn+" ]; do sleep 0.05; done", "")))
+		done <- err
+	}()
+	waitFor(t.Context(), inside, func() {
+		if alone, err := WithoutRuns(d.e.Project.Settings.StateDir, func() error { return nil }); alone || err != nil {
+			t.Error(alone, err)
+		}
+	})
+	must(t, os.WriteFile(goOn, nil, 0o600))
+	must(t, <-done)
 }
 
 func TestRunLock(t *testing.T) {

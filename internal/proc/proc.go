@@ -25,6 +25,7 @@ type Cmd struct {
 	Stdout  io.Writer // optional streaming destination instead of buffering Result.Stdout
 	Stderr  io.Writer // optional tee for stderr (e.g. logs)
 	Whole   bool      // once it exits, end what it left running in its process group
+	Alone   bool      // without a terminal, so that nothing can wait for an answer there
 }
 
 type Result struct {
@@ -57,7 +58,8 @@ func Run(ctx context.Context, c Cmd) (Result, error) {
 	cmd.Dir = c.Dir
 	cmd.Env = childEnv(c.Env, c.Unset)
 	cmd.Stdin = c.Stdin
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The leader of a new session leads a new process group as well.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: !c.Alone, Setsid: c.Alone}
 	var stopped time.Time
 	var kill *time.Timer
 	cmd.Cancel = func() error {

@@ -83,8 +83,9 @@ func (n Network) run(ctx context.Context, stdin string, args ...string) (string,
 	if err != nil {
 		return "", err
 	}
+	// ssh asks on the terminal whatever Git was told, and nobody may be there.
 	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Args: args, Dir: n.Dir, Env: append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"),
-		Stdin: strings.NewReader(stdin), Timeout: n.Timeout})
+		Stdin: strings.NewReader(stdin), Timeout: n.Timeout, Alone: true})
 	what := args[slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") && !strings.Contains(a, "=") })]
 	switch {
 	case err != nil:
@@ -126,6 +127,45 @@ func (n Network) Fetch(ctx context.Context, branch string) (string, error) {
 		return "", err
 	}
 	return git(ctx, n.Dir, "rev-parse", "--verify", ref+"^{commit}")
+}
+
+// NotIn returns those of commits that the history of head doesn't have. The
+// repository may not know them, or head.
+func NotIn(ctx context.Context, dir, head string, commits ...string) ([]string, error) {
+	out, message, err := tryGit(ctx, dir, append(append([]string{"rev-list"}, commits...), "^"+head)...)
+	if err != nil {
+		return nil, err
+	}
+	if message != "" && len(commits) > 1 { // so one of them must be the reason
+		var not []string
+		for _, c := range commits {
+			one, err := NotIn(ctx, dir, head, c)
+			if err != nil {
+				return nil, err
+			}
+			not = append(not, one...)
+		}
+		return not, nil
+	}
+	missing := map[string]bool{}
+	for _, c := range strings.Fields(out) {
+		missing[c] = true
+	}
+	return slices.DeleteFunc(slices.Clone(commits), func(c string) bool { return message == "" && !missing[c] }), nil
+}
+
+// OnOrigin reports whether branch on origin had commit when this repository last
+// heard of it.
+func OnOrigin(ctx context.Context, dir, branch, commit string) (bool, error) {
+	not, err := NotIn(ctx, dir, "refs/remotes/origin/"+branch, commit)
+	return err == nil && len(not) == 0, err
+}
+
+// Note records that branch on origin is at commit now. Git does so itself after a
+// push, unless the config has another place for what is on origin, or none.
+func (n Network) Note(ctx context.Context, commit, branch string) error {
+	_, err := n.run(ctx, "", "update-ref", "refs/remotes/origin/"+branch, commit)
+	return err
 }
 
 // Push makes commit the tip of branch on origin, if that is a fast-forward.
@@ -198,20 +238,28 @@ func Tree(ctx context.Context, dir, commit string) (string, error) {
 	return git(ctx, dir, "rev-parse", "--verify", commit+"^{tree}")
 }
 
-// Outgoing lists the files that the commits which commit has and base doesn't
-// touch, each by itself: what one adds and the next removes gets out as well.
-func Outgoing(ctx context.Context, dir, base, commit string) ([]string, error) {
-	out, err := outgoing(ctx, dir, base, commit, "--format=", "--name-only", "-z")
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for name := range strings.SplitSeq(out, "\x00") {
-		if name = strings.Trim(name, "\n"); name != "" && !slices.Contains(names, name) {
+// touched reads git log --raw -z: the files that each commit by itself touches,
+// since what one adds and the next removes gets out as well. sub is one that a
+// commit makes a submodule, or moves to another commit of it.
+func touched(raw string) (names []string, sub string) {
+	seen := map[string]bool{}
+	fields := strings.Split(raw, "\x00")
+	for i := 0; i+1 < len(fields); i++ {
+		change := strings.Fields(fields[i])
+		if len(change) < 2 || change[0][0] != ':' {
+			continue // between two commits
+		}
+		i++
+		name := fields[i]
+		if change[1] == submoduleMode {
+			sub = name
+		}
+		if !seen[name] {
+			seen[name] = true
 			names = append(names, name)
 		}
 	}
-	return names, nil
+	return names, sub
 }
 
 func outgoing(ctx context.Context, dir, base, commit string, flags ...string) (string, error) {
@@ -221,24 +269,127 @@ func outgoing(ctx context.Context, dir, base, commit string, flags ...string) (s
 	return limited(ctx, "git log", reading(dir, []string{gitConfig("log.diffMerges=separate")}, args...))
 }
 
-// CheckOutgoing refuses commits that hold a likely credential, in their
-// messages, their changes or the names of their files.
-func CheckOutgoing(ctx context.Context, dir, base, commit string, scan *secret.Scanner) error {
-	names, err := Outgoing(ctx, dir, base, commit)
+// CheckOutgoing refuses the commits that commit has and base doesn't if one of
+// them holds a likely credential, in its message, its changes or the names of its
+// files, or something that Mola can't look at. It returns the files that they
+// touch.
+func CheckOutgoing(ctx context.Context, dir, base, commit string, scan *secret.Scanner) ([]string, error) {
+	raw, err := outgoing(ctx, dir, base, commit, "--format=", "--raw", "-z")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	names, sub := touched(raw)
 	if i := slices.IndexFunc(names, sensitive); i >= 0 {
-		return fmt.Errorf("a commit has the sensitive path %q", names[i])
+		return nil, fmt.Errorf("a commit has the sensitive path %q", names[i])
+	}
+	if sub != "" {
+		return nil, fmt.Errorf("a commit changes the submodule %q, whose own commits Mola neither shows a reviewer nor pushes. Push those, and then this work yourself", sub)
 	}
 	text, err := outgoing(ctx, dir, base, commit, "--format=commit %H%n%an <%ae>%n%cn <%ce>%n%B", "-p", "--full-index")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if kind, file := findInPatch(text, scan); kind != "" {
-		return fmt.Errorf("a commit has %s, in its message or in %s", kind, strings.Replace(file, "patch header", "its first file", 1))
+		return nil, fmt.Errorf("a commit has %s, in its message or in %s", kind, strings.Replace(file, "patch header", "its first file", 1))
 	}
-	return nil
+	if file := lfsPointer(text); file != "" {
+		return nil, fmt.Errorf("a commit changes a file that is in Git LFS (%s), and neither Mola nor a reviewer has seen what is in it. Look at it, and then push the work yourself", file)
+	}
+	return names, nil
+}
+
+// lfsPointer names a file of the patch that is a pointer of Git LFS after the
+// change. The push would upload what it points to.
+func lfsPointer(patch string) string {
+	for at := 0; ; {
+		i := strings.Index(patch[at:], "\n@@ ")
+		if i < 0 {
+			return ""
+		}
+		at += i + 1
+		head, body, _ := strings.Cut(patch[at:], "\n")
+		for strings.HasPrefix(body, "-") || strings.HasPrefix(body, "\\") {
+			_, body, _ = strings.Cut(body, "\n")
+		}
+		_, after, _ := strings.Cut(head, " +")
+		first := strings.HasPrefix(after, "1,") || strings.HasPrefix(after, "1 ")
+		if first && body != "" && strings.HasPrefix(body[1:], "version https://git-lfs.github.com/spec/") {
+			return patchFile(patch[:at])
+		}
+	}
+}
+
+// Identity returns the addresses that Git puts into commits made in dir, or an
+// error if it would have to make one up.
+func Identity(ctx context.Context, dir string) (addresses []string, err error) {
+	for _, who := range []string{"GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"} {
+		out, message, err := tryGit(ctx, dir, "-c", "user.useConfigOnly=true", "var", who)
+		if err != nil {
+			return nil, err
+		}
+		_, address, _ := strings.Cut(out, "<")
+		if address, _, _ = strings.Cut(address, ">"); message != "" || address == "" {
+			return nil, errors.New("Git would put the name of this computer into the commits: it needs user.name and user.email in your Git config")
+		}
+		addresses = append(addresses, address)
+	}
+	return addresses, nil
+}
+
+// MadeUp reports whether one of the commits that commit has and base doesn't has
+// an address at this computer, other than those in own. Git makes up such a one
+// where it knows no better, as in a container.
+func MadeUp(ctx context.Context, dir, base, commit string, own []string) (bool, error) {
+	host, err := os.Hostname()
+	if err != nil {
+		return false, err
+	}
+	out, err := outgoing(ctx, dir, base, commit, "--format=%ae%n%ce", "-s")
+	name := func(host string) string { host, _, _ = strings.Cut(host, "."); return host }
+	for address := range strings.Lines(out) {
+		address = strings.TrimSpace(address)
+		at := address[strings.LastIndex(address, "@")+1:]
+		if at != address && strings.EqualFold(name(at), name(host)) && !slices.Contains(own, address) {
+			return true, nil
+		}
+	}
+	return false, err
+}
+
+// Tips returns the commits of all Git branches, and of what is stashed.
+func Tips(ctx context.Context, dir string) ([]string, error) {
+	out, err := git(ctx, dir, "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes", "refs/stash")
+	return strings.Fields(out), err
+}
+
+// Foreign is Subjects for those of the commits that were in tips already.
+func Foreign(ctx context.Context, dir, base, commit string, tips []string) (n int, subjects []string, err error) {
+	all, err := git(ctx, dir, "rev-list", base+".."+commit)
+	if err != nil {
+		return 0, nil, err
+	}
+	in := commit + "\n^" + base + "\n"
+	for _, tip := range tips {
+		in += "^" + tip + "\n"
+	}
+	made, message, err := runGit(ctx, dir, in, "rev-list", "--ignore-missing", "--stdin")
+	if err == nil && message != "" {
+		err = errors.New("git rev-list: " + oneLine(message))
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	left := strings.Fields(all)
+	mine := map[string]bool{}
+	for _, c := range strings.Fields(made) {
+		mine[c] = true
+	}
+	left = slices.DeleteFunc(left, func(c string) bool { return mine[c] })
+	if len(left) == 0 {
+		return 0, nil, nil
+	}
+	out, err := git(ctx, dir, append([]string{"log", "--no-walk=unsorted", "--format=%s"}, left[:min(len(left), 5)]...)...)
+	return len(left), strings.Split(out, "\n"), err
 }
 
 // Subjects says how many commits commit has that base doesn't, and what the
@@ -255,9 +406,8 @@ func Subjects(ctx context.Context, dir, base, commit string) (n int, subjects []
 	return n, strings.Split(out, "\n"), err
 }
 
-// UnpushedText says why Mola delivers nothing while a checkout is ahead of branch
-// on origin.
-func UnpushedText(branch string, n int, subjects []string) string {
+// Listed puts what Subjects returned in words. which says what they have in common.
+func Listed(n int, which string, subjects []string) string {
 	commits := "commits"
 	if n == 1 {
 		commits = "commit"
@@ -266,30 +416,63 @@ func UnpushedText(branch string, n int, subjects []string) string {
 	if n > len(subjects) {
 		list += "; …"
 	}
-	return fmt.Sprintf("%s has %d %s that origin doesn't (%s); push them first", branch, n, commits, list)
+	return fmt.Sprintf("%d %s %s (%s)", n, commits, which, list)
 }
 
-// Unpushed is Subjects for the checkout that holds dir, compared with what it
-// knows of origin's default branch. It asks nobody, so branch is "" if the
-// checkout has no such branch, and all of it can be old.
-func Unpushed(ctx context.Context, dir string) (branch string, n int, subjects []string, err error) {
+// UnpushedText says why Mola delivers nothing while the project's checkout, which
+// is on the Git branch at, has commits that branch on origin lacks.
+func UnpushedText(at, branch string, n int, subjects []string) string {
+	if at == branch {
+		return fmt.Sprintf("%s has %s; push them first", branch, Listed(n, "that origin doesn't", subjects))
+	}
+	if at == "" {
+		at = "no Git branch"
+	}
+	return fmt.Sprintf("the project's checkout is on %s and has %s: switch back to %s, or get them into %s on origin first", at, Listed(n, "that "+branch+" on origin doesn't", subjects), branch, branch)
+}
+
+// Branch is the Git branch that the checkout of dir is on, or "".
+func Branch(ctx context.Context, dir string) (string, error) {
+	at, _, err := tryGit(ctx, dir, "symbolic-ref", "-q", "HEAD")
+	return strings.TrimPrefix(strings.TrimSpace(at), "refs/heads/"), err
+}
+
+// Unpushed is UnpushedText for the checkout that holds dir, or "" if all that it
+// has is on origin's default branch. It asks nobody, so what it knows of origin
+// can be old, or nothing at all.
+func Unpushed(ctx context.Context, dir string) (string, error) {
 	const origin = "refs/remotes/origin/"
+	at, err := Branch(ctx, dir)
+	if err != nil {
+		return "", err
+	}
 	ref, _, err := tryGit(ctx, dir, "symbolic-ref", "-q", origin+"HEAD")
-	if err == nil && ref == "" { // git init with git remote add leaves it out
-		var at string
-		if at, _, err = tryGit(ctx, dir, "symbolic-ref", "-q", "--short", "HEAD"); at != "" {
-			ref = origin + at
+	if err != nil {
+		return "", err
+	}
+	if ref = strings.TrimSpace(ref); ref == "" { // git init with git remote add leaves it out
+		out, err := git(ctx, dir, "for-each-ref", "--format=%(refname)", origin)
+		if err != nil {
+			return "", err
+		}
+		refs := strings.Fields(out)
+		if len(refs) == 1 {
+			ref = refs[0]
+		}
+		for _, likely := range []string{at, "master", "main"} { // the last one that is there
+			if len(refs) > 1 && slices.Contains(refs, origin+likely) {
+				ref = origin + likely
+			}
 		}
 	}
-	ref = strings.TrimSpace(ref)
-	if err != nil || ref == "" {
-		return "", 0, nil, err
+	if ref == "" {
+		return "", nil
 	}
-	if tip, _, err := tryGit(ctx, dir, "rev-parse", "-q", "--verify", ref+"^{commit}"); err != nil || tip == "" {
-		return "", 0, nil, err
+	n, subjects, err := Subjects(ctx, dir, ref, "HEAD")
+	if err != nil || n == 0 {
+		return "", err
 	}
-	n, subjects, err = Subjects(ctx, dir, ref, "HEAD")
-	return strings.TrimPrefix(ref, origin), n, subjects, err
+	return UnpushedText(at, strings.TrimPrefix(ref, origin), n, subjects), nil
 }
 
 // Temporary makes a worktree of commit at root, for a look at what is in no other
@@ -328,12 +511,12 @@ func FastForward(ctx context.Context, dir, branch, commit string) (why string, e
 	if err != nil {
 		return "", err
 	}
-	at, _, err := tryGit(ctx, c.root, "symbolic-ref", "-q", "HEAD")
+	at, err := Branch(ctx, c.root)
 	if err != nil {
 		return "", err
 	}
-	if at = strings.TrimSpace(at); at != "refs/heads/"+branch {
-		if at = strings.TrimPrefix(at, "refs/heads/"); at == "" {
+	if at != branch {
+		if at == "" {
 			at = "no branch"
 		}
 		return fmt.Sprintf("it is on %s, not on %s", at, branch), nil
@@ -348,8 +531,20 @@ func FastForward(ctx context.Context, dir, branch, commit string) (why string, e
 			return "it has submodules, so update it yourself with git pull", nil
 		}
 	}
-	r, err := proc.Run(ctx, proc.Cmd{Name: Git, Args: []string{"merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", "--quiet", commit}, Dir: c.root,
-		Env: []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}, Timeout: 2 * time.Minute})
+	n, subjects, err := Subjects(ctx, c.root, commit, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if n > 0 { // Git would only say that it can't, and how to turn off its hints
+		return fmt.Sprintf("%s has %s: run git pull, and then git push", branch, Listed(n, "that origin doesn't", subjects)), nil
+	}
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
+	// Git that is stopped here leaves some of the new files behind, and then
+	// refuses to write over them. So it gets the time that it needs.
+	r, err := proc.Run(context.WithoutCancel(ctx), proc.Cmd{Name: Git, Args: []string{"merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", "--quiet", commit}, Dir: c.root,
+		Env: []string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}})
 	if err != nil {
 		return "", err
 	}
