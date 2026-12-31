@@ -177,7 +177,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 		return nil, nil, err
 	}
 	run := &store.Run{Profile: store.Profile{TaskClass: fl.TaskClass, Constraints: fl.Constraints, Description: fl.Description, Holdout: fl.Holdout}, ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: savedEvent,
-		Status: store.StatusRunning, StartedAt: time.Now()}
+		Outer: os.Getenv("MOLA_RUN_ID"), Status: store.StatusRunning, StartedAt: time.Now()}
 	runDir := filepath.Join(e.Project.Settings.StateDir, "runs", run.ID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return nil, nil, err

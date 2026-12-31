@@ -45,14 +45,16 @@ func Approvable(ctx context.Context, p *config.Project, st *store.Store) ([]tick
 	return db.Approvable(ctx, p, "", filer(st))
 }
 
-// filer finds the ticket that a run was started for, in its saved event.
+// filer finds the ticket that a run was started for, in its saved event. A run
+// that was started inside another one counts as unknown: it may work on that
+// one's ticket, and its event doesn't say so.
 func filer(st *store.Store) ticketdb.Filer {
 	return func(ctx context.Context, run string) (id string, known bool, err error) {
 		if st == nil {
 			return "", false, ctx.Err()
 		}
 		r, err := st.LookupRun(ctx, run)
-		if err != nil || r.ID != run {
+		if err != nil || r.ID != run || r.Outer != "" {
 			return "", false, ctx.Err()
 		}
 		var ev map[string]any

@@ -168,6 +168,13 @@ func TestFilerKnowsTheTicketOfARun(t *testing.T) {
 	b.check(err)
 	_, err = s.Create(ctx, ticketdb.Actor{Run: started(first.ID)}, ticketdb.New{Title: "second, and doesn't say where from", Type: "bug"})
 	b.check(err)
+	// A flow for a ticket can start a helper, whose event names none.
+	t.Setenv("MOLA_RUN_ID", started(first.ID))
+	helper, err := b.srv.Engine.Run(ctx, b.srv.Engine.Project.Flows["plan"], event.Event{ID: "helper"})
+	b.check(err)
+	t.Setenv("MOLA_RUN_ID", "")
+	_, err = s.Create(ctx, ticketdb.Actor{Run: helper.ID}, ticketdb.New{Title: "found by a helper", Type: "bug"})
+	b.check(err)
 	b.age()
 	list, err := Approvable(ctx, b.srv.Engine.Project, st)
 	if err != nil || len(list) != 1 || list[0].Ticket.ID != first.ID {

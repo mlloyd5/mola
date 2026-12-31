@@ -15,6 +15,7 @@ CREATE TABLE acceptances(
 );
 CREATE INDEX acceptances_state ON acceptances(state,at);
 ALTER TABLE review_reports ADD COLUMN base TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN outer_run TEXT NOT NULL DEFAULT '';
 `
 
 // States of an Acceptance.

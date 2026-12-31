@@ -43,7 +43,7 @@ Before `mola serve` or `mola poll` looks for work of a ticket flow, Mola approve
 
 - It is ready, a [route](tickets.md#routes) sends it to this flow, and it doesn't have the approval label yet. An old approval, or one for another flow, is up to you.
 - It matches `approve`.
-- **You filed it.** Tickets that a run filed need `filed_by_runs: true`, and even then only if they come from a ticket that no run filed. What is found while working on those waits for you, so tickets can't breed. A ticket from Beads that somebody else created counts as filed by a run.
+- **You filed it.** Tickets that a run filed need `filed_by_runs: true`, and even then only if they come from a ticket that no run filed. What is found while working on those waits for you, so tickets can't breed. So does what a run filed that another run had started with `mola run`: Mola can't tell which ticket that was for. A ticket from Beads that somebody else created counts as filed by a run.
 - You didn't take its approval away. Your last word counts.
 - Nobody has changed it in the last two minutes, since its author may still be writing.
 - Its flow has `limits.max_objective_runs`, so that a ticket that keeps failing ends some day.

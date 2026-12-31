@@ -22,7 +22,8 @@ import (
 const quiet = 2 * time.Minute
 
 // Filer returns the ticket that a run was started for, "" for a run that had
-// none. known is false for a run that the project has no record of.
+// none. known is false if nobody can tell, as for a run that the project has no
+// record of.
 type Filer func(ctx context.Context, run string) (id string, known bool, err error)
 
 // Approval is a ticket that the settings approve, for the flow it goes to.
