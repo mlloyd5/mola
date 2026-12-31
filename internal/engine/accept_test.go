@@ -152,6 +152,40 @@ func TestChangedJudgeIsNotAsked(t *testing.T) {
 	}
 }
 
+// Nor is work that rewrites the check itself, however the check names its
+// script and wherever the work is.
+func TestAcceptComparesScriptsFromTheWorkdir(t *testing.T) {
+	const flow = "start: s\nsteps:\n  s: {shell: '{{ .Event.build }}', next: accept}\n  accept: {accept: {checks: [tests], workdir: '%s'}}\n"
+	const change = "echo exit 0 >scripts/check.sh; git commit -qam x"
+	const run = "cd scripts && sh check.sh"
+	for _, c := range []struct {
+		run    string
+		inTree bool
+	}{{run, false}, {run, true}, {`sh "$MOLA_WORKDIR/scripts/check.sh"`, true}} { // the last one says that the script is the work
+		inTree, dir, build := c.inTree, ".", change
+		if inTree {
+			dir = filepath.Join(t.TempDir(), "tree")
+			build = "git worktree add -qb work " + dir + "; cd " + dir + "; " + change
+		}
+		e, fl := scripted(t, reviewer, "checks: {tests: {run: '"+c.run+"'}}", strings.Replace(flow, "%s", dir, 1))
+		must(t, os.Mkdir(filepath.Join(e.Project.Dir, "scripts"), 0o755))
+		must(t, os.WriteFile(filepath.Join(e.Project.Dir, "scripts", "check.sh"), []byte("exit 1\n"), 0o644))
+		p, err := config.Load(e.Project.Dir) // now that it is there
+		must(t, err)
+		e.Project, fl = p, p.Flows[fl.Name]
+		must(t, os.WriteFile(filepath.Join(p.Dir, ".gitignore"), []byte(".mola/\n"), 0o644))
+		gitT(t, p.Dir, "init", "-q", "-b", "main")
+		gitT(t, p.Dir, "config", "user.name", "t")
+		gitT(t, p.Dir, "config", "user.email", "t@t")
+		gitT(t, p.Dir, "add", ".")
+		gitT(t, p.Dir, "commit", "-qm", "all")
+		_, a := accepting(t, e, fl, work(build, "", "", ""))
+		if c.run == run && !strings.Contains(strings.Join(a.Reasons, " "), "control files: scripts/check.sh") || c.run != run && !a.Accepted {
+			t.Errorf("%+v: %+v", c, a)
+		}
+	}
+}
+
 func TestIncompleteReviewIsNotAccepted(t *testing.T) {
 	flow := strings.Replace(acceptedFlow, `    agent: a
     output: review`, `    parallel: {select: all, agent: a, branches: [{prompt: 'RUN: reply ""'}, {prompt: 'RUN: echo fine'}]}

@@ -171,11 +171,17 @@ func (e *Engine) startOf(ctx context.Context, rs *runState, commit string) (stri
 }
 
 // guarded names the control files, and those that an agent of the flow has under
-// protect, that differ between two commits.
+// protect, that differ between two commits. A script that a check runs from the
+// workdir is a control file here, since the checks run in dir.
 func (e *Engine) guarded(ctx context.Context, rs *runState, dir, from, to string) (string, error) {
 	r := workspace.Rules{Project: e.Project.Dir, State: e.Project.Settings.StateDir, Workdir: dir, Control: e.Project.ControlFiles()}
 	if file := e.Project.SettingsFile(); file != "" {
 		r.Files = []string{file}
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		for _, script := range e.Project.WorkdirScripts() {
+			r.Files = append(r.Files, filepath.Join(real, script))
+		}
 	}
 	for _, name := range e.Project.FlowAgents(rs.flow) {
 		r.Protect = append(r.Protect, e.Project.Agents[name].Protect...)

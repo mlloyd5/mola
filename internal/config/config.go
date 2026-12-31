@@ -45,6 +45,7 @@ type Project struct {
 	written written
 	loaded  map[string]string // files as Load read them, for Changed
 	scripts []string          // that hooks and checks run, relative to Dir
+	loose   []string          // and those that they run from the workdir, relative to that
 	owner   *ownerState       // see settings.go; nil if not from Load
 }
 
