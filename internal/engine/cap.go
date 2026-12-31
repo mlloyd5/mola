@@ -29,20 +29,24 @@ func (e *Engine) reservation(call store.Invocation, a config.Agent) store.Invoca
 
 // Room returns a store.ErrDailyCap if today's money doesn't last for another
 // run of fl, before anything has started. A run needs room for its
-// max_cost_usd, and in any case for its dearest call: it would only start to be
-// stopped. A flow whose agents cost nothing always has room.
+// max_cost_usd, and in any case for all calls of its dearest step: it would only
+// start to be stopped. More than the cap is never needed, or the flow would
+// never start. A flow whose agents cost nothing always has room.
 func (e *Engine) Room(ctx context.Context, fl *config.Flow) error {
 	cap := e.dailyCap()
 	if cap == 0 {
 		return nil
 	}
-	need := 0.0
+	calls, need := map[string]float64{}, 0.0
 	for _, name := range e.Project.FlowAgents(fl) {
 		usd, err := e.Store.Reserve(ctx, e.reservation(store.Invocation{Agent: name}, e.Project.Agents[name]))
 		if err != nil {
 			return err
 		}
-		need = max(need, usd)
+		calls[name] = usd
+	}
+	for _, st := range fl.Steps {
+		need = max(need, e.Project.StepNeed(st, func(agent string) float64 { return calls[agent] }))
 	}
 	if need == 0 {
 		return nil
@@ -51,7 +55,7 @@ func (e *Engine) Room(ctx context.Context, fl *config.Flow) error {
 	if err != nil {
 		return err
 	}
-	if err := spent.Allow(cap, max(need, min(fl.Limits.MaxCostUSD, cap))); err != nil {
+	if err := spent.Allow(cap, min(cap, max(need, fl.Limits.MaxCostUSD))); err != nil {
 		return fmt.Errorf("%w. Nothing is lost: queued work goes on after midnight. %s", err, e.raise())
 	}
 	return nil

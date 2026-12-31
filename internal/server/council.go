@@ -111,7 +111,17 @@ func (s *Server) Triage(ctx context.Context, src ticket.Source, when store.Counc
 	waiting := slices.DeleteFunc(open, func(t ticket.Ticket) bool {
 		return ticket.Decide(s.Engine.Project, t, true).State != ticket.Triaging
 	})
-	slices.SortStableFunc(waiting, func(a, b ticket.Ticket) int { return cmp.Compare(a.Council.Tries, b.Council.Tries) })
+	today := time.Now()
+	slices.SortStableFunc(waiting, func(a, b ticket.Ticket) int {
+		// One that the cap has stopped today ends the sweep, so it goes last.
+		if x, y := s.stoppedToday(a.ID, today) != nil, s.stoppedToday(b.ID, today) != nil; x != y {
+			if x {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Council.Tries, b.Council.Tries)
+	})
 	n, down := 0, 0
 	var failed []error
 	for i, t := range waiting {
@@ -176,6 +186,10 @@ func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, 
 	if err := s.Engine.Room(ctx, p.Flows[c.Flow]); err != nil {
 		return nil, nil, err
 	}
+	began := time.Now()
+	if err := s.stoppedToday(t.ID, began); err != nil && when == store.CouncilDue {
+		return nil, nil, err
+	}
 	council, err := p.CouncilHash()
 	if err != nil {
 		return nil, nil, err
@@ -202,8 +216,14 @@ func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, 
 		why = err.Error()
 	}
 	if verdict == nil && run != nil && run.HitDailyCap() {
-		// Tomorrow it can judge, so this isn't a failed attempt either.
-		return nil, run, errors.Join(&dailyCap{run.Error}, st.ReleaseCouncil(saveCtx, key, claim))
+		// Tomorrow it can judge, so this isn't a failed attempt either. Until
+		// then other flows could make and take room again and again, and each
+		// round would pay for some judges and use up a run of the ticket.
+		if s.capped == nil {
+			s.capped = map[string]capped{}
+		}
+		s.capped[t.ID] = capped{began.Format(time.DateOnly), &dailyCap{run.Error}}
+		return nil, run, errors.Join(s.capped[t.ID].err, st.ReleaseCouncil(saveCtx, key, claim))
 	}
 	if verdict == nil {
 		none, retry := s.noVerdict(t.ID, run, state, why, attempts)
@@ -245,6 +265,21 @@ func (s *Server) noVerdict(id string, run *store.Run, state *engine.StepState, w
 	}
 	none.Reason = oneLine(s.Engine.Store.Secrets.Redact(why))
 	return none, retry
+}
+
+// capped is a council run that the daily cap ended.
+type capped struct {
+	day string
+	err error
+}
+
+// stoppedToday returns the store.ErrDailyCap that ended the ticket's council on
+// the day of at, or nil.
+func (s *Server) stoppedToday(ticket string, at time.Time) error {
+	if c := s.capped[ticket]; c.day == at.Format(time.DateOnly) {
+		return c.err
+	}
+	return nil
 }
 
 // dailyCap is the store.ErrDailyCap that ended a run.

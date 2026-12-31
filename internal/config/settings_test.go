@@ -296,6 +296,8 @@ agents:
 		{"looser", "project_usd_per_day: 20", "settings: {project_usd_per_day: 30}", []string{"mola.yaml: settings.project_usd_per_day: $30.00 has no effect: your own settings are stricter ($20.00)"}},
 		{"stricter", "project_usd_per_day: 20", "settings: {project_usd_per_day: 10}", nil},
 		{"equal", "project_usd_per_day: 20", "settings: {project_usd_per_day: 20}", nil},
+		{"parallel", "project_usd_per_day: 2.5", "agents: {a: {harness: claude-code, limits: {usd: 0.5}}, free: {harness: echo}}", []string{"flow g: step x reserves $3.00 for its calls, more than the daily cap of $2.50"}},
+		{"step as high as the cap", "project_usd_per_day: 2", "agents: {a: {harness: claude-code, limits: {usd: 0.5}}, free: {harness: echo}}", []string{"flow f: one step can reserve all of the daily cap of $2.00, so mola serve", "flow g: step x reserves $3.00"}},
 		{"entries", "projects:\n  ~/repos/shop: {}\n  ~/repos: {}\n  ~/listed: {}\n  ~/typo: {}\n  ~/empty: {}\n", "", []string{":5: projects: ~/typo has no mola.yaml", ":6: projects: ~/empty has no mola.yaml"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -303,6 +305,10 @@ agents:
 			o.write(filepath.Join(o.dir, "flows", "f.yaml"), "steps: {s: {shell: 'true'}}\n")
 			if c.project == agents {
 				o.write(filepath.Join(o.dir, "flows", "f.yaml"), "steps:\n  s: {agent: pool, prompt: hi, next: t}\n  t: {agent: free, prompt: hi}\n")
+			}
+			if strings.Contains(c.project, "usd: 0.5") {
+				o.write(filepath.Join(o.dir, "flows", "f.yaml"), "trigger: {type: cron, schedule: '@daily'}\nsteps: {x: {parallel: {agent: a, count: 2, prompt: hi, select: judge, judge: free}}}\n")
+				o.write(filepath.Join(o.dir, "flows", "g.yaml"), "steps: {x: {parallel: {agent: a, count: 3, prompt: hi}}}\n")
 			}
 			o.write(filepath.Join(o.home, "listed", "deep", "mola.yaml"), "")
 			o.write(filepath.Join(o.home, "empty", "x"), "")

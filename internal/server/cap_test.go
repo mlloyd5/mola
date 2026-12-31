@@ -41,9 +41,9 @@ func setCap(t *testing.T, usd string) {
 	}
 }
 
-// capped serves a flow with an agent whose calls have no known price, so each
+// cappedServer serves a flow with an agent whose calls have no known price, so each
 // counts as $1, and one without an agent.
-func capped(t *testing.T) *Server {
+func cappedServer(t *testing.T) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	for name, text := range map[string]string{
@@ -71,7 +71,7 @@ func capped(t *testing.T) *Server {
 
 func TestNoNewEventsWithoutRoom(t *testing.T) {
 	setCap(t, "2")
-	s := capped(t)
+	s := cappedServer(t)
 	ctx, st, p := t.Context(), s.Engine.Store, &counter{}
 	agent, plain := s.Engine.Project.Flows["agent"], s.Engine.Project.Flows["plain"]
 	for range 2 {
@@ -100,7 +100,7 @@ func TestNoNewEventsWithoutRoom(t *testing.T) {
 // there is room.
 func TestQueuedWorkWaitsForRoom(t *testing.T) {
 	setCap(t, "0.5")
-	s := capped(t)
+	s := cappedServer(t)
 	ctx, st, fl := t.Context(), s.Engine.Store, s.Engine.Project.Flows["agent"]
 	var evs []event.Event
 	for _, id := range []string{"a", "b"} {
@@ -134,7 +134,7 @@ func TestQueuedWorkWaitsForRoom(t *testing.T) {
 
 func TestServeRecordsTheDailyCap(t *testing.T) {
 	setCap(t, "0.5")
-	s := capped(t)
+	s := cappedServer(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { s.loop(ctx, s.Engine.Project.Flows["agent"], &counter{}); close(done) }()
@@ -198,8 +198,8 @@ func TestCouncilWithoutRoomIsNotAnAttempt(t *testing.T) {
 	}
 }
 
-// The room before a run is for one call. If the others don't fit any more, the
-// ticket waits, without a failed attempt.
+// If the cap is too low for all judges at once, the ticket waits, without a
+// failed attempt.
 func TestCouncilStoppedByTheCap(t *testing.T) {
 	setCap(t, "1.5")
 	c := newCouncil(t, nil)
@@ -213,8 +213,93 @@ func TestCouncilStoppedByTheCap(t *testing.T) {
 		t.Fatalf("%+v %+v", tk.Council, d)
 	}
 	setCap(t, "30")
-	c.srv.Engine.Project, err = config.Load(c.dir)
+	c.srv.Engine.Project, err = config.Load(c.dir) // a restart
+	c.srv.capped = nil
 	c.check(err)
+	c.triage(1)
+	c.want(id, ticket.Unapproved, "fix")
+}
+
+// pricedCouncil has three judges whose calls cost $0.05. They wait while the
+// file wait exists.
+func pricedCouncil(t *testing.T) *councilBoard {
+	t.Helper()
+	bin := t.TempDir()
+	c := newCouncil(t, map[string]string{
+		"mola.yaml":         strings.NewReplacer("harness: a", "harness: claude-code", "harness: b", "harness: claude-code", "harness: c", "harness: claude-code").Replace(councilProject),
+		"flows/triage.yaml": strings.Replace(councilFlow, "prompt: judge", "concurrency: 1\n      prompt: judge", 1),
+	})
+	script := `#!/bin/sh
+cat >/dev/null
+echo x >>"$MOLA_PROJECT/called"
+while [ -e "$MOLA_PROJECT/wait" ]; do sleep 0.02; done
+echo '{"type":"result","subtype":"success","result":"{\"effort\":\"easy\"}","total_cost_usd":0.05}'
+`
+	c.check(os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	return c
+}
+
+// What is left isn't enough for all judges, but always for one. That one must
+// not be paid for on every poll until the ticket is out of runs.
+func TestCouncilNeedsRoomForAllJudges(t *testing.T) {
+	setCap(t, "4")
+	c := pricedCouncil(t)
+	ctx, st := t.Context(), c.srv.Engine.Store
+	c.check(st.CreateRun(ctx, &store.Run{ID: "other", Flow: "other", Event: "{}", Status: store.StatusRunning}))
+	call := store.Invocation{RunID: "other", Seq: 1, Branch: -1, Step: "s", Agent: "x", Harness: "x", Outcome: "ok", Cost: 1.5, Known: true}
+	c.check(errors.Join(st.StartInvocation(ctx, call), st.EndInvocation(ctx, call)))
+	id := c.create("one")
+	for range 6 { // more than max_objective_runs
+		if n, err := c.srv.Triage(ctx, c.src, store.CouncilDue); n != 0 || !errors.Is(err, store.ErrDailyCap) {
+			t.Fatal(n, err)
+		}
+	}
+	if _, d := c.read(id); len(c.runs("triage")) != 0 || d.State != ticket.Triaging || d.Stuck {
+		t.Fatalf("%d runs, %+v", len(c.runs("triage")), d)
+	}
+}
+
+// Another flow can take the room after the council has started, and give it
+// back. The ticket still waits for the next day, and the others are judged.
+func TestCouncilStoppedByTheCapWaitsForTheNextDay(t *testing.T) {
+	setCap(t, "4")
+	c := pricedCouncil(t)
+	ctx, st := t.Context(), c.srv.Engine.Store
+	id := c.create("one")
+	wait := filepath.Join(c.dir, "wait")
+	c.check(os.WriteFile(wait, nil, 0o600))
+	swept := make(chan error)
+	go func() { _, err := c.srv.Triage(ctx, c.src, store.CouncilDue); swept <- err }()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(c.dir, "called")); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no judge was called")
+		}
+	}
+	c.check(st.CreateRun(ctx, &store.Run{ID: "other", Flow: "other", Event: "{}", Status: store.StatusRunning}))
+	call := store.Invocation{RunID: "other", Seq: 1, Branch: -1, Step: "s", Agent: "x", Harness: "x", Outcome: "ok", Limit: 3.5, Cost: 0.01, Known: true}
+	c.check(errors.Join(st.StartInvocation(ctx, call), os.Remove(wait)))
+	if err := <-swept; !errors.Is(err, store.ErrDailyCap) {
+		t.Fatal(err)
+	}
+	c.check(st.EndInvocation(ctx, call)) // there is room again
+
+	other := c.create("two")
+	for i := range 6 {
+		if n, err := c.srv.Triage(ctx, c.src, store.CouncilDue); (n == 1) != (i == 0) || !errors.Is(err, store.ErrDailyCap) {
+			t.Fatal(i, n, err)
+		}
+	}
+	c.want(other, ticket.Unapproved, "fix")
+	if d := c.want(id, ticket.Triaging, ""); d.Stuck || len(c.runs("triage")) != 2 {
+		t.Fatalf("%d runs, %+v", len(c.runs("triage")), d)
+	}
+	stop := c.srv.capped[id]
+	stop.day = "2026-01-01"
+	c.srv.capped[id] = stop
 	c.triage(1)
 	c.want(id, ticket.Unapproved, "fix")
 }

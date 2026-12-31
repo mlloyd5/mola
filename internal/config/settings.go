@@ -534,13 +534,39 @@ func (f ownerFile) unused(dir string) ([]ownerEntry, error) {
 }
 
 // hungryFlows warns about flows that need the whole cap for one run. Then
-// nothing starts them on a day on which anything else was spent.
+// nothing starts them on a day on which anything else was spent. It also warns
+// about steps whose calls may not fit even then.
 func (p *Project) hungryFlows(cap float64) (out []string) {
+	reserve := func(name string) float64 {
+		a := p.Agents[name]
+		if p.Free(a) {
+			return 0
+		}
+		usd := 1.0
+		if a.Limits.USD != nil {
+			usd = max(usd, *a.Limits.USD)
+		}
+		return min(usd, cap)
+	}
 	for _, name := range slices.Sorted(maps.Keys(p.Flows)) {
 		fl := p.Flows[name]
-		paid := slices.ContainsFunc(p.FlowAgents(fl), func(a string) bool { return !p.Free(p.Agents[a]) })
-		if fl.Trigger.Type != "manual" && paid && fl.Limits.MaxCostUSD >= cap {
-			out = append(out, fmt.Sprintf("flow %s: max_cost_usd %v is all of the daily cap of $%.2f, so mola serve and mola poll start it only while nothing else was spent that day", name, fl.Limits.MaxCostUSD, cap))
+		most := 0.0
+		for _, st := range fl.Steps {
+			usd := p.StepNeed(st, reserve)
+			if usd > cap {
+				out = append(out, fmt.Sprintf("flow %s: step %s reserves $%.2f for its calls, more than the daily cap of $%.2f. Mola refuses the calls that don't fit, which ends the run: use fewer branches or raise the cap", name, st.ID, usd, cap))
+			}
+			most = max(most, usd)
+		}
+		if fl.Trigger.Type == "manual" || most == 0 {
+			continue
+		}
+		why := fmt.Sprintf("max_cost_usd %v is", fl.Limits.MaxCostUSD)
+		if fl.Limits.MaxCostUSD < cap {
+			why = "one step can reserve"
+		}
+		if max(most, fl.Limits.MaxCostUSD) >= cap {
+			out = append(out, fmt.Sprintf("flow %s: %s all of the daily cap of $%.2f, so mola serve and mola poll start it only while nothing else was spent that day", name, why, cap))
 		}
 	}
 	return out

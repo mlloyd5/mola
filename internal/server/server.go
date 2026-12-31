@@ -21,6 +21,11 @@ import (
 type Server struct {
 	Engine *engine.Engine
 	Log    *slog.Logger
+
+	// capped has the tickets whose council the daily cap ended, for the sweeps
+	// of this process, which come one after another. A restart forgets them, as
+	// it may bring a higher cap.
+	capped map[string]capped
 }
 
 // PollOnce polls fl's trigger once and runs every new event, in order.

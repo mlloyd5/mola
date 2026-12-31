@@ -75,8 +75,8 @@ The reservation counts until the real cost is known. If a call never reports one
 **When there is no room:**
 
 - A run that needs another call ends as `limit`. The error says how much was counted and where the cap is set. Members of a [pool](pools.md#runs-without-a-result) get no result from it.
-- `mola serve` and `mola poll` start no more runs of flows that call agents. They need room for the flow's `max_cost_usd`, or for its dearest call if that is more. What is queued stays there, and new events stay with the trigger. After midnight `serve` goes on by itself. Until then the dashboard and `mola route` say why.
-- A [council](councils.md) judges no more tickets. That doesn't count as a failed try.
+- `mola serve` and `mola poll` start no more runs of flows that call agents. They need room for the flow's `max_cost_usd`, or for its dearest step if that is more. A parallel step needs room for all its branches and its judge. What is queued stays there, and new events stay with the trigger. After midnight `serve` goes on by itself. Until then the dashboard and `mola route` say why.
+- A [council](councils.md) judges no more tickets. That doesn't count as a failed try. If the cap stops it in the middle of a ticket, `serve` leaves that ticket until the next day.
 - Flows without agents go on.
 
 To go on the same day, raise the cap and restart `mola serve`. A ticket that a stopped run still holds needs `mola ticket release <id>`.
@@ -84,7 +84,9 @@ To go on the same day, raise the cap and restart `mola serve`. A ticket that a s
 What to know:
 
 - **The cap can be exceeded.** A call that is running isn't stopped, so it can end above its reservation. Set `limits.usd` for your agents: `mola validate` names the ones without. Only Claude Code enforces that limit.
-- **A flow whose `max_cost_usd` is as high as the cap** starts only while nothing else was spent that day. `mola validate` warns about it.
+- **A flow whose `max_cost_usd` is as high as the cap** starts only while nothing else was spent that day. The same goes for a step that reserves that much. `mola validate` warns about both.
+- **A parallel step can need more than the whole cap.** With three branches and a cap of $2, Mola refuses the third call if the other two are still running, and the run ends. `mola validate` names such steps. Use fewer branches or a higher cap.
+- **Flows that run at the same time can still stop each other halfway.** Before a run starts, Mola looks at what is spent and reserved by then. It doesn't add what other runs may still need up to their `max_cost_usd`. Leave room for that in the cap.
 - **The cap is for one project directory.** Each copy has its own `.mola` and its own count. So a run may not use `mola run`, `poll`, `serve` or `triage` in another copy of its project, such as a worktree, if there is a cap. You still can.
 - Mola sees only calls of agents in its flows. It doesn't count `mola doctor -live`, or what your scripts and your own sessions with an agent CLI spend.
 
