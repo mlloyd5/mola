@@ -36,6 +36,7 @@ type Autonomy struct {
 	Close      *string  `yaml:"close"`      // never | accepted
 	Findings   *string  `yaml:"findings"`   // record | fix
 	Violations *string  `yaml:"violations"` // stop | retry
+	Deliver    *string  `yaml:"deliver"`    // never | pr | merge
 }
 
 // Fixes reports whether a review with findings may lead to its step's fix.
@@ -43,6 +44,23 @@ func (a Autonomy) Fixes() bool { return a.Findings != nil && *a.Findings == "fix
 
 // Retries reports whether a step may run again after a forbidden change.
 func (a Autonomy) Retries() bool { return a.Violations != nil && *a.Violations == "retry" }
+
+// Values of autonomy.deliver, besides never.
+const (
+	DeliverPR    = "pr"
+	DeliverMerge = "merge"
+)
+
+// Delivers returns what may happen with accepted work: Never, DeliverPR or
+// DeliverMerge.
+func (a Autonomy) Delivers() string {
+	if a.Deliver == nil {
+		return Never
+	}
+	return *a.Deliver
+}
+
+const deliverKey = "autonomy.deliver"
 
 const capKey = "project_usd_per_day"
 
@@ -65,6 +83,7 @@ var ownerKeys = []ownerKey{
 	wordKey(closeKey, func(s *OwnerSettings) **string { return &s.Autonomy.Close }, Never, CloseAccepted),
 	wordKey("autonomy.findings", func(s *OwnerSettings) **string { return &s.Autonomy.Findings }, "record", "fix"),
 	wordKey("autonomy.violations", func(s *OwnerSettings) **string { return &s.Autonomy.Violations }, "stop", "retry"),
+	wordKey(deliverKey, func(s *OwnerSettings) **string { return &s.Autonomy.Deliver }, Never, DeliverPR, DeliverMerge),
 }
 
 // wordKey is a key whose value is one of words, the strictest first. That one

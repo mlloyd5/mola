@@ -167,7 +167,6 @@ func TestAcceptStep(t *testing.T) {
 		{"review: review}}", "review: review}, else: build}", "else doesn't go with accept"},
 		{"review: review}}", "review: review}, workdir: x}", "write it inside accept"},
 		{"review: review}}", "review: review}, output: json}", "output doesn't go with accept"},
-		{"review: review}}", "review: review}, timeout: 5m}", "timeout of each check"},
 		{"review: review}}", "review: review}, shell: x}", "parallel or accept"},
 		{"review: review}}", "review: review, deliver: x}}", "deliver"},
 		{"review_base: main", "review_base: main, review_input: x", "one of review_input and review_base"},
@@ -185,6 +184,7 @@ func TestAcceptStep(t *testing.T) {
 		}
 	}
 	for _, flow := range []string{
+		strings.Replace(acceptFlow, "review: review}}", "review: review}, timeout: 5m}", 1), // of what delivers the work
 		strings.Replace(acceptFlow, "{agent: r, prompt: hi,", "{agent: p, prompt: hi, workdir: same,", 1),
 		strings.Replace(acceptFlow, "{agent: r, prompt: hi,", "{parallel: {prompt: hi, select: all, branches: [{agent: r}, {agent: r}]},", 1),
 	} {
@@ -227,6 +227,59 @@ func TestAcceptLines(t *testing.T) {
 	o.write(filepath.Join(o.dir, "flows", "f.yaml"), "steps: {s: {shell: 'true'}}\n")
 	if got := o.load().AcceptLines(); got != nil {
 		t.Error(got)
+	}
+}
+
+func TestDeliverSetting(t *testing.T) {
+	for _, c := range []struct{ settings, project, want string }{
+		{"", "", Never},
+		{"autonomy: {close: accepted}", "", Never},
+		{"", "settings: {autonomy: {deliver: merge}}", Never}, // a project can't turn it on
+		{"autonomy: {deliver: pr}", "settings: {autonomy: {deliver: merge}}", DeliverPR},
+		{"autonomy: {deliver: merge}", "settings: {autonomy: {deliver: pr}}", DeliverPR},
+		{"autonomy: {deliver: merge}", "settings: {autonomy: {deliver: never}}", Never},
+		{"autonomy: {deliver: merge}", "", DeliverMerge},
+		{"autonomy: {deliver: merge}\nprojects: {~/repos/shop: {autonomy: {deliver: never}}}", "", Never},
+		{"projects: {~/repos/shop: {autonomy: {deliver: pr}}}", "", DeliverPR},
+	} {
+		o := newOwner(t, c.settings, c.project+"\n")
+		p := o.load()
+		if s, err := p.SettingsNow(); err != nil || s.Autonomy.Delivers() != c.want {
+			t.Errorf("%s, %s: %s, want %s, %v", c.settings, c.project, s.Autonomy.Delivers(), c.want, err)
+		}
+		// Never, while the file has a mistake.
+		o.settings("autonomy: {deliver: often}")
+		if s, err := p.SettingsNow(); err == nil || s.Autonomy.Delivers() != Never {
+			t.Error(s.Autonomy.Delivers(), err)
+		}
+	}
+	if err := newOwner(t, "autonomy: {deliver: often}", "").load().CheckSettings(); err == nil || !strings.Contains(err.Error(), "never or pr or merge") {
+		t.Error(err)
+	}
+}
+
+func TestAcceptLinesSayWhatIsDelivered(t *testing.T) {
+	const pushes = "It merges accepted work into the default branch of origin and then updates the project's checkout. If it can't merge, it opens a pull request or leaves the work to you"
+	inTree := strings.Replace(acceptFlow, "review: review}}", "review: review, workdir: '{{ .Steps.build.WinnerWorkdir }}'}}", 1)
+	for _, c := range []struct{ settings, project, flow, want, delivers string }{
+		{"autonomy: {deliver: merge}", "", inTree, pushes, DeliverMerge},
+		{"autonomy: {deliver: merge}", "tickets: {stages: [build, test]}\n", inTree, pushes + ". That is only after the last stage", DeliverMerge},
+		{"autonomy: {deliver: pr}", "", inTree, "For accepted work it opens a pull request, for you to merge and pull", DeliverPR},
+		{"autonomy: {deliver: merge}", "", acceptFlow, "It pushes nothing, because accept has no workdir", Never},
+		{"autonomy: {deliver: merge}", "", strings.Replace(inTree, "review: review, ", "", 1), "It pushes nothing, because accept has no review", Never},
+	} {
+		o, err := acceptProject(t, c.project, c.flow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.settings(c.settings)
+		p := o.load()
+		if got := p.AcceptLines(); len(got) != 1 || !strings.HasSuffix(got[0], c.want) && !strings.Contains(got[0], c.want+",") {
+			t.Errorf("%v, want %s", got, c.want)
+		}
+		if got := p.Delivers(); got != c.delivers {
+			t.Errorf("%s, want %s", got, c.delivers)
+		}
 	}
 }
 

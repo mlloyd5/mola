@@ -32,7 +32,6 @@ func (p *Project) validateAccept(fl *Flow, st *Step) error {
 		{"else", st.Else != "", "accept is the last step of its path; work that isn't accepted waits for you"},
 		{"workdir", st.Workdir != "", "write it inside accept"},
 		{"output", st.Output != "", "an accept step writes its own JSON"},
-		{"timeout", st.Timeout != 0, "set the timeout of each check"},
 	} {
 		if k.set {
 			return fail("%s doesn't go with accept: %s", k.key, k.why)
@@ -76,6 +75,7 @@ func (f *Flow) acceptStep() *Step {
 func (p *Project) AcceptLines() []string {
 	s, _ := p.SettingsNow()
 	closes := s.Autonomy.Close != nil && *s.Autonomy.Close == CloseAccepted
+	delivers := s.Autonomy.Delivers()
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(p.Flows)) {
 		fl := p.Flows[name]
@@ -87,6 +87,9 @@ func (p *Project) AcceptLines() []string {
 		switch staged := len(p.Tickets.Stages) > 0; {
 		case fl.Trigger.Type != TriggerTicket:
 			what = "it takes no tickets, so its accept step only reports"
+			if delivers != Never {
+				what = "it takes no tickets, so its accept step closes none"
+			}
 		case !closes:
 			what = "Mola checks the work and reports; every ticket waits for you (" + closeKey + ": never)"
 		case staged && st.Accept.Review != "":
@@ -98,9 +101,46 @@ func (p *Project) AcceptLines() []string {
 		default:
 			what = "Mola never closes a ticket, because accept has no review; every ticket waits for you"
 		}
+		if delivers != Never {
+			why := st.Accept.StaysHere()
+			switch {
+			case why != "":
+				what += ". It pushes nothing, because " + why
+			case delivers == DeliverPR:
+				what += ". For accepted work it opens a pull request, for you to merge and pull"
+			default:
+				what += ". It merges accepted work into the default branch of origin and then updates the project's checkout. If it can't merge, it opens a pull request or leaves the work to you"
+			}
+			if why == "" && fl.Trigger.Type == TriggerTicket && len(p.Tickets.Stages) > 0 {
+				what += ". That is only after the last stage"
+			}
+		}
 		out = append(out, "flow "+name+": "+what)
 	}
 	return out
+}
+
+// StaysHere says why no work of an accept step can ever be delivered, or "".
+func (a *Accept) StaysHere() string {
+	switch {
+	case a.Review == "":
+		return "accept has no review"
+	case a.Workdir == "":
+		return "accept has no workdir, and only work from a worktree of the run can leave your computer"
+	}
+	return ""
+}
+
+// Delivers returns what the settings let the flows do with accepted work, or
+// Never if no flow can do that.
+func (p *Project) Delivers() string {
+	s, _ := p.SettingsNow()
+	for _, fl := range p.Flows {
+		if st := fl.acceptStep(); st != nil && st.Accept.StaysHere() == "" {
+			return s.Autonomy.Delivers()
+		}
+	}
+	return Never
 }
 
 // checkReviewBase refuses reviewers in several directories: Mola writes one
