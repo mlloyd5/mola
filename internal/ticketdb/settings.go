@@ -184,9 +184,16 @@ func (s *Store) Accept(ctx context.Context, id string, a Accepted) (stage string
 		return "", dbError(err)
 	}
 	defer tx.Rollback()
+	// Any other error, such as a busy database, is no reason to give up.
+	var there bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?)`, id).Scan(&there); err != nil {
+		return "", dbError(err)
+	} else if !there {
+		return "", left("%v", s.noTicket(id))
+	}
 	t, err := s.get(ctx, tx, id)
 	if err != nil {
-		return "", left("%v", err)
+		return "", err
 	}
 	var did, done string
 	err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT json_extract(data, '$.stage_to') FROM ticket_events e WHERE e.ticket_id = ?1 AND `+byRun+`), ''),
