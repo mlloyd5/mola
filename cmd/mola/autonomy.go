@@ -21,20 +21,6 @@ func approvable(ctx context.Context, p *config.Project, st *store.Store) ([]stri
 	return ids, err
 }
 
-// acceptedTickets counts those whose accepted work the settings let Mola settle
-// as soon as the project's checkout has it.
-func acceptedTickets(ctx context.Context, p *config.Project, st *store.Store) (int, error) {
-	if s, _ := p.SettingsNow(); st == nil || s.Autonomy.Close == nil || *s.Autonomy.Close != config.CloseAccepted {
-		return 0, nil
-	}
-	list, err := st.PendingAcceptances(ctx)
-	ids := map[string]bool{}
-	for _, a := range list {
-		ids[a.Ticket] = true
-	}
-	return len(ids), err
-}
-
 // autonomyLines say what Mola does with the project's tickets without asking.
 // There are none for a project whose settings and flows don't let it do any.
 func autonomyLines(p *config.Project, ids []string, accepted int) []string {
@@ -51,7 +37,7 @@ func autonomyLines(p *config.Project, ids []string, accepted int) []string {
 		out = append(out, line)
 	}
 	if accepted > 0 {
-		out = append(out, fmt.Sprintf("Mola closes %s with accepted work or moves it on, once the project's checkout has the commit, unless the ticket has changed", countTickets(accepted)))
+		out = append(out, fmt.Sprintf("Mola closes %s with accepted work or moves it on, as soon as the project's checkout has the commit", countTickets(accepted)))
 	}
 	return append(out, p.AcceptLines()...)
 }
@@ -78,8 +64,8 @@ func readTickets(ctx context.Context, p *config.Project) (approves []string, acc
 	if approves, err = approvable(ctx, p, st); err != nil {
 		return nil, 0, err
 	}
-	accepted, err = acceptedTickets(ctx, p, st)
-	return approves, accepted, err
+	list, err := server.Accepted(ctx, p, st)
+	return approves, len(list), err
 }
 
 func readAutonomy(ctx context.Context, p *config.Project) ([]string, error) {

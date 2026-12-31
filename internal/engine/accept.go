@@ -123,9 +123,14 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 	if err != nil {
 		return nil, err
 	}
+	// An earlier run may have left commits on a branch that the project's checkout
+	// doesn't have yet. A review can cover those too.
+	old, err := workspace.InHistory(ctx, dir, commit, rs.tips)
+	if err != nil {
+		return nil, err
+	}
 	switch {
-	case start == commit:
-		// A review can still have covered commits: those from before the run.
+	case old:
 		v.refuse("the run committed nothing in %s; if it worked in another directory, name that as workdir in accept", dir)
 		return v, nil
 	case base != "":

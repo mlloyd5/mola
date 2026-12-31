@@ -117,6 +117,39 @@ type Settler struct {
 	mu sync.Mutex // the flows of one serve come here at the same time
 }
 
+// errWould stops Accept just before it changes a ticket.
+var errWould = errors.New("it would change the ticket")
+
+// Accepted lists the tickets with accepted work that the owner's settings let
+// Mola close or move on, once the project's checkout has the commit.
+func Accepted(ctx context.Context, p *config.Project, st *store.Store) ([]string, error) {
+	s := &Settler{Project: p, Store: st}
+	if st == nil || s.allowed() != nil {
+		return nil, nil
+	}
+	pending, err := st.PendingAcceptances(ctx)
+	if err != nil || len(pending) == 0 {
+		return nil, err
+	}
+	db, err := openTickets(p, st)
+	if err != nil || db == nil {
+		return nil, err
+	}
+	defer db.Close()
+	var ids []string
+	for _, a := range pending {
+		_, err := s.accept(ctx, db, a, func() error { return errWould })
+		var left *ticketdb.LeftError
+		switch {
+		case errors.Is(err, errWould):
+			ids = append(ids, a.Ticket)
+		case err != nil && !errors.As(err, &left):
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
 // errNotAllowed is why a ticket stays pending although its work has arrived.
 var errNotAllowed = errors.New("the settings no longer allow it")
 
@@ -160,13 +193,13 @@ func (s *Settler) Settle(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// settle is for work that the project's checkout has.
-func (s *Settler) settle(ctx context.Context, db *ticketdb.Store, a store.Acceptance) error {
+// accept closes the ticket or moves it on, if allowed gives no error.
+func (s *Settler) accept(ctx context.Context, db *ticketdb.Store, a store.Acceptance, allowed func() error) (stage string, err error) {
 	run, err := s.Store.LookupRun(ctx, a.RunID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	stage, err := db.Accept(ctx, a.Ticket, ticketdb.Accepted{Run: a.RunID, Commit: a.Commit, Reviewed: a.Reviewed, Allowed: s.allowed,
+	return db.Accept(ctx, a.Ticket, ticketdb.Accepted{Run: a.RunID, Commit: a.Commit, Reviewed: a.Reviewed, Allowed: allowed,
 		Next: func(t ticket.Ticket) (from, to string, err error) {
 			from, to, did, err := ticket.NextStage(s.Project, t, run.Flow)
 			if err == nil && from == "" && did == "" {
@@ -175,6 +208,11 @@ func (s *Settler) settle(ctx context.Context, db *ticketdb.Store, a store.Accept
 			}
 			return from, to, err
 		}})
+}
+
+// settle is for work that the project's checkout has.
+func (s *Settler) settle(ctx context.Context, db *ticketdb.Store, a store.Acceptance) error {
+	stage, err := s.accept(ctx, db, a, s.allowed)
 	var left *ticketdb.LeftError
 	switch {
 	case errors.Is(err, errNotAllowed):

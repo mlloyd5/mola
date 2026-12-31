@@ -82,7 +82,7 @@ steps:
 
 The work is accepted if all of this holds for one commit, the `HEAD` of the checkout:
 
-1. The checkout has no changes that aren't committed, also none in submodules that Git is told to ignore. The run has committed something: commits from before it don't count.
+1. The checkout has no changes that aren't committed, also none in submodules that Git is told to ignore. The run has committed something. A commit that a branch or worktree of the repository already had when the run started doesn't count, such as one that an earlier run left in a worktree. One that arrives during the run does, whoever made it: by a `git pull` in the flow, or by another run in the same checkout.
 2. `mola.yaml`, the flow and the scripts behind its hooks and checks are as Mola loaded them, and the commits change none of the [control files](agent-limits.md#what-mola-compares) and nothing that an agent of the flow has under `protect`. A script that a check runs from the workdir, as in `sh scripts/check.sh`, counts too, as far as Mola can tell from the command: `mola validate` names what it can't tell. So the work can't change what judges it. If a script is itself the work that the check tests, write `"$MOLA_WORKDIR/greet.sh"`: then it may change.
 3. Each check in `checks` passes, and the [ticket's own check](plans.md#in-a-flow), if it has one.
 4. Every reviewer completed the [review of these commits](reviews.md#review-commits), and no finding is `critical`, `high`, `medium` or invalid. Low findings are listed. The reviewers' `verdict` doesn't count, since they say `needs-attention` for a low finding too. The review covers every commit since the run began, counted from where the project's checkout was then. One of only the last round isn't enough. Commits that the run pulls in count too, so update the checkout before a run, not in it.
@@ -105,7 +105,7 @@ The output is JSON: `accepted`, `commit`, `reasons`, `checks`, `low`, and `left`
 
 With [stages](plans.md#stages), the ticket goes on to the next stage instead, as with `mola advance`, and is closed after the last one. Each stage needs an approval of its own, from you or from `approve`. A stage may do without a review, but no ticket is closed without one. A ticket without a stage label waits for you, unless its flow [shows that the first stage is done](plans.md#stages).
 
-Your settings are read again at the moment of closing. If they say `never` by then, nothing happens, and if you allow it later, the ticket follows then. **So turning `close` on also closes tickets whose work was accepted before**, unless you closed or changed them meanwhile. `mola settings` and `mola validate` say how many wait.
+Your settings are read again at the moment of closing. If they say `never` by then, nothing happens, and if you allow it later, the ticket follows then. **So turning `close` on also closes tickets whose work was accepted before**, unless you closed or changed them meanwhile. `mola settings` and `mola validate` say how many tickets that will be.
 
 Without `close: accepted`, an accept step is still useful: it tells you what it found, and you decide.
 
