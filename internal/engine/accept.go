@@ -89,7 +89,7 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 	if err := e.sameRepository(ctx, dir); err != nil {
 		return nil, err
 	}
-	commit, dirty, err := workspace.Revision(ctx, dir, e.Project.Settings.StateDir)
+	commit, dirty, err := workspace.StrictRevision(ctx, dir, e.Project.Settings.StateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +103,7 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 	if stale := e.Project.Stale(rs.flow); len(stale) > 0 {
 		v.refuse("changed since Mola loaded them: %s", strings.Join(stale, ", "))
 	}
-	base := ""
+	base := "" // of what the search for changed control files covers
 	if name := st.Accept.Review; name != "" {
 		state := rs.ctx.Steps[name]
 		if state == nil || len(state.Reviews) == 0 {
@@ -118,8 +118,27 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 		if base == "" { // no reviewer got to work
 			return v, nil
 		}
-	} else if base, err = e.startOf(ctx, rs, commit); err != nil {
+	}
+	start, err := e.startOf(ctx, rs, commit)
+	if err != nil {
 		return nil, err
+	}
+	switch {
+	case base != "":
+		// A second round may have looked only at what came after the first.
+		all, err := workspace.Contains(ctx, dir, start, base)
+		if err != nil {
+			return nil, err
+		}
+		if !all {
+			v.refuse("the review covers only the commits since %.12s, and the run began at %.12s", base, start)
+			base = start
+		}
+	case start == commit:
+		v.refuse("the run committed nothing in %s; if it worked in another directory, name that as workdir in accept", dir)
+		return v, nil
+	default:
+		base = start
 	}
 	changed, err := e.guarded(ctx, rs, dir, base, commit)
 	if err != nil {
@@ -135,7 +154,7 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 	if err := e.runChecks(ctx, st, rs, dir, v); err != nil {
 		return nil, err
 	}
-	now, dirty, err := workspace.Revision(ctx, dir, e.Project.Settings.StateDir)
+	now, dirty, err := workspace.StrictRevision(ctx, dir, e.Project.Settings.StateDir)
 	if err != nil {
 		return nil, err
 	}
@@ -161,8 +180,8 @@ func (e *Engine) sameRepository(ctx context.Context, dir string) error {
 	return nil
 }
 
-// startOf is where the commits of a run without a review begin: at what the
-// project's checkout was at when the run started.
+// startOf is where the commits of a run begin: at what the project's checkout
+// was at when the run started.
 func (e *Engine) startOf(ctx context.Context, rs *runState, commit string) (string, error) {
 	if rs.projectHead == "" {
 		return "", errors.New("the project had no commit when the run started, so Mola can't tell what the run did")

@@ -67,7 +67,11 @@ With `review_base` instead of `review_input`, Mola writes the file itself:
     prompt: "Assume that this change has a bug, and find it."
 ```
 
-The reviewers get everything that was committed since the work left `review_base`: the difference between their merge base and `HEAD`, in the checkout where the reviewers work. Git's settings and attributes can't hide a part of it. The step fails if there is no difference, or if the checkout has changes that aren't committed, since nobody would see those. All reviewers of the step need the same `workdir`. Mola saves both commits with the reviews, so an [accept step](autonomy.md#the-accept-step) knows what was reviewed.
+The reviewers get everything that was committed since the work left `review_base`: the difference between their merge base and `HEAD`, in the checkout where the reviewers work. Git's settings and attributes can't hide a part of it. The step fails if there is no difference, or if the checkout has changes that aren't committed, since nobody would see those. It also fails if a commit or a change comes after Mola wrote the difference, for example from a `before` hook of the review.
+
+**If a fix makes a second round of review necessary, keep the `review_base` of the first.** A review of only the last commit is clean although a problem from the first round is still there. An accept step refuses it.
+
+All reviewers of the step need the same `workdir`. Mola saves both commits with the reviews, so an [accept step](autonomy.md#the-accept-step) knows what was reviewed.
 
 ## Complete and incomplete
 

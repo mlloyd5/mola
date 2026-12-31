@@ -82,15 +82,15 @@ steps:
 
 The work is accepted if all of this holds for one commit, the `HEAD` of the checkout:
 
-1. The checkout has no changes that aren't committed.
-2. `mola.yaml`, the flow and the scripts behind its hooks and checks are as Mola loaded them, and the commits change none of the [control files](agent-limits.md#what-mola-compares) and nothing that an agent of the flow has under `protect`. The work can't change what judges it.
+1. The checkout has no changes that aren't committed, also none in submodules that Git is told to ignore. The run has committed something.
+2. `mola.yaml`, the flow and the scripts behind its hooks and checks are as Mola loaded them, and the commits change none of the [control files](agent-limits.md#what-mola-compares) and nothing that an agent of the flow has under `protect`. A script that a check runs from the workdir, as in `sh scripts/check.sh`, counts too, as far as Mola can tell from the command: `mola validate` names what it can't tell. So the work can't change what judges it. If a script is itself the work that the check tests, write `"$MOLA_WORKDIR/greet.sh"`: then it may change.
 3. Each check in `checks` passes, and the [ticket's own check](plans.md#in-a-flow), if it has one.
-4. Every reviewer completed the [review of these commits](reviews.md#review-commits), and no finding is `critical`, `high`, `medium` or invalid. Low findings are listed. The reviewers' `verdict` doesn't count, since they say `needs-attention` for a low finding too.
+4. Every reviewer completed the [review of these commits](reviews.md#review-commits), and no finding is `critical`, `high`, `medium` or invalid. Low findings are listed. The reviewers' `verdict` doesn't count, since they say `needs-attention` for a low finding too. The review covers every commit since the run began, counted from where the project's checkout was then. One of only the last round isn't enough. Commits that the run pulls in count too, so update the checkout before a run, not in it.
 5. After that, the checkout is still at this commit and has no new changes.
 
 **Work that isn't accepted is no failure.** The run succeeds, the ticket waits for you as always, and the reasons are in `mola show` and next to the ticket on [Attention](tui.md#1-attention). A check that fails, hangs or can't start is a reason too.
 
-`review` is optional. Without it, Mola compares with the commit that the project's checkout was at when the run began, and [never closes a ticket](#close-tickets).
+`review` is optional. Without it, Mola [never closes a ticket](#close-tickets).
 
 `workdir` is the checkout to look at, as a template. The default is the project directory. It must be a checkout of the project's own repository, such as a [worktree](worktrees.md). If it comes out empty, the step fails.
 
@@ -123,6 +123,7 @@ flow fix: Mola closes a ticket by itself, once its work is accepted and is in th
 ## What it can't do
 
 - **It can't tell that work is good.** It knows that your checks passed and that the reviewers found nothing worse than `low`. The commits may change the tests themselves: put those that matter under [`protect`](agent-limits.md#fields).
+- **A check sees more than the commits.** Files that Git ignores, or was told to assume unchanged, are there when it runs. A check can pass because of one of them. If that matters, let the check make a fresh copy of the commit.
 - **It isn't a security boundary.** It guides agents that mean well. One with a shell runs as you, and can write the settings, the database or your files. See [Security](security.md).
 - It doesn't merge and doesn't push.
 - **`mola.yaml` can only take away.** A project can't allow itself what your settings don't. While `mola.yaml` differs from what a running `serve` has loaded, it approves and closes nothing.

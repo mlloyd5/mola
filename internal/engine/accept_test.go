@@ -263,6 +263,50 @@ func TestReviewBaseIsTheMergeBase(t *testing.T) {
 	}
 }
 
+// A review of the last commit says nothing about the ones before.
+func TestReviewMustCoverTheRun(t *testing.T) {
+	flow := strings.Replace(acceptedFlow, "{{ .Steps.begin.Output }}", "{{ .Event.base }}", 1)
+	e, fl := commits(t, acceptedYAML, flow)
+	ev := work("echo '{}' >.mcp.json; git add .; git commit -qm first; echo 4 >>a.go; git commit -qam second", "", "", "")
+	ev["base"] = "HEAD~1"
+	_, a := accepting(t, e, fl, ev)
+	if reasons := strings.Join(a.Reasons, "\n"); a.Accepted || !strings.Contains(reasons, "the review covers only the commits since") || !strings.Contains(reasons, "control files: .mcp.json") {
+		t.Fatalf("%+v", a)
+	}
+	// One that covers more than the run is fine.
+	ev = work("", "", "", "")
+	ev["base"] = "HEAD~2"
+	if _, a := accepting(t, e, fl, ev); !a.Accepted {
+		t.Fatalf("%+v", a)
+	}
+}
+
+func TestNothingCommittedIsNotAccepted(t *testing.T) {
+	tree := filepath.Join(t.TempDir(), "tree")
+	e, fl := commits(t, acceptedYAML, "start: s\nsteps:\n  s: {shell: '{{ .Event.build }}', next: accept}\n  accept: {accept: {checks: [tests]}}\n")
+	for _, build := range []string{"true", "git worktree add -qb work " + tree + "; cd " + tree + "; echo 4 >>a.go; git commit -qam x"} {
+		if _, a := accepting(t, e, fl, work(build, "", "", "")); a.Accepted || len(a.Checks) != 0 || !strings.Contains(a.Reasons[0], "the run committed nothing in "+e.Project.Dir) {
+			t.Fatalf("%+v", a)
+		}
+	}
+}
+
+// A check can pass because of an edit in a submodule that Git is told to ignore.
+func TestIgnoredSubmoduleChangeIsNotAccepted(t *testing.T) {
+	e, fl := commits(t, acceptedYAML, acceptedFlow)
+	dir := e.Project.Dir
+	gitT(t, dir, "init", "-q", "sub")
+	must(t, os.WriteFile(filepath.Join(dir, "sub", "f"), []byte("x\n"), 0o644))
+	gitT(t, filepath.Join(dir, "sub"), "add", ".")
+	gitT(t, filepath.Join(dir, "sub"), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "sub")
+	gitT(t, dir, "add", "sub")
+	gitT(t, dir, "commit", "-qm", "sub")
+	gitT(t, dir, "config", "diff.ignoreSubmodules", "dirty")
+	if _, a := accepting(t, e, fl, work("", "", "echo fixed >sub/f", "")); a.Accepted || a.Reasons[0] != "the checkout has changes that aren't committed" {
+		t.Fatalf("%+v", a)
+	}
+}
+
 func TestAcceptWorkdir(t *testing.T) {
 	const noReview = "start: s\nsteps:\n  s: {shell: '{{ .Event.build }}', next: accept}\n  accept: {accept: {checks: [tests], workdir: '%s'}}\n"
 	flow := func(dir string) string { return strings.Replace(noReview, "%s", dir, 1) }
