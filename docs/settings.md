@@ -12,7 +12,7 @@ nav_order: 8
 
 ## The file
 
-It is `~/.config/mola/settings.yaml`, next to the list of [`mola projects`](cli.md#mola-projects). `$XDG_CONFIG_HOME` and `$MOLA_PROJECTS` move both. `$MOLA_SETTINGS` names another file. Write its whole path: `~` works there only if your shell replaces it. `mola validate` warns if the file that you named isn't there, or if `settings.yaml` is a link that leads nowhere, since Mola then goes on without a cap.
+It is `~/.config/mola/settings.yaml`, next to the list of [`mola projects`](cli.md#mola-projects). `$XDG_CONFIG_HOME` and `$MOLA_PROJECTS` move both. `$MOLA_SETTINGS` names another file. Write its whole path: `~` works there only if your shell replaces it. If the file that you named isn't there, or `settings.yaml` is a link that leads nowhere, that is a [mistake](#mistakes-in-the-file), not "no settings": you would believe in a cap that isn't there. Without a home directory, as a service can be, Mola can't find the file. Commands that start work then warn that there is no cap from it and go on, so set `HOME` or `MOLA_SETTINGS` for the service.
 
 ```yaml
 # ~/.config/mola/settings.yaml
@@ -37,7 +37,7 @@ project_usd_per_day  $5.00  settings.yaml, ~/repositories/shop
 autonomy.findings    fix    settings.yaml
 autonomy.violations  retry  settings.yaml
 
-Today: $1.25 spent, $1.00 reserved for calls that run or whose cost isn't known, $2.75 left
+Today: $1.25 spent, $1.00 reserved for calls that run, or whose cost is unknown or estimated, $2.75 left
 2 listed projects may spend up to $25.00 a day together
 ```
 
@@ -53,7 +53,7 @@ Today: $1.25 spent, $1.00 reserved for calls that run or whose cost isn't known,
 
 Each key under `projects` is a directory that starts with `/` or `~/`. Its entry can have `project_usd_per_day` and `autonomy`. It holds for everything below the directory too, such as the project's worktrees. `mola validate` warns about an entry if the directory has no `mola.yaml` and no listed project is below it.
 
-`mola.yaml` can have the same two under [`settings`](configuration.md#settings).
+`mola.yaml` can have the same two under [`settings`](configuration.md#settings). It can't point to another settings file: a `mola` that an agent starts reads yours, whatever the agent's `env` says.
 
 ## Which value counts
 
@@ -71,13 +71,14 @@ If the file can't be read at that moment, or `mola.yaml` has changed since Mola 
 
 Mola adds up what the calls of a project cost since midnight, in your time zone. A call counts for the day on which it started. Before each call it checks whether there is room for one more. Every call counts: branches, judges, reviewers, retries, councils, and what you start by hand with `mola run`.
 
-**What a call will cost isn't known before it ends.** So Mola reserves an amount for it. That is the largest of these, but at most the cap:
+**What a call will cost isn't known before it ends.** So Mola reserves an amount for it. That is one of these, but at least $1 and at most the cap:
 
-- $1
 - The agent's own [`limits.usd`](agent-limits.md#fields)
-- The most that a call by this agent has cost so far
+- Without one, the most that a call by this agent cost in the last 30 days
 
-The reservation counts until the real cost is known. If a call never reports one, the reservation stays. The same goes for a CLI that reports tokens and a cost of $0, as OpenCode and Pi do for a model that they have no price for. Such a call always counts as at least $1, also with a free model on your own computer. For Codex and Antigravity, which report only tokens, set a [price](vendors.md#prices). For other CLIs `prices` has no effect. The built-in `echo` reserves nothing.
+The reservation counts until the real cost is known. If a call never reports one, the reservation stays. The same goes for a CLI that reports tokens and a cost of $0, as OpenCode and Pi do for a model that they have no price for. Such a call always counts as at least $1, also with a free model on your own computer. The built-in `echo` reserves nothing.
+
+**A cost that Mola estimates counts as at least $1 too.** Codex and Antigravity report only tokens, and the [prices](vendors.md#prices) for them are in `mola.yaml`. So a project could otherwise set low prices and get around your cap. An estimate above $1 counts in full. For other CLIs `prices` has no effect.
 
 **When there is no room:**
 

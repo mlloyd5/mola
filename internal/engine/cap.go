@@ -37,13 +37,15 @@ func (e *Engine) Room(ctx context.Context, fl *config.Flow) error {
 	if cap == 0 {
 		return nil
 	}
-	calls, need := map[string]float64{}, 0.0
+	calls, need, why := map[string]float64{}, 0.0, ""
 	for _, name := range e.Project.FlowAgents(fl) {
-		usd, err := e.Store.Reserve(ctx, e.reservation(store.Invocation{Agent: name}, e.Project.Agents[name]))
+		call := e.reservation(store.Invocation{Agent: name}, e.Project.Agents[name])
+		usd, err := e.Store.Reserve(ctx, call)
 		if err != nil {
 			return err
 		}
 		calls[name] = usd
+		why += dear(call, usd)
 	}
 	for _, st := range fl.Steps {
 		need = max(need, e.Project.StepNeed(st, func(agent string) float64 { return calls[agent] }))
@@ -56,9 +58,17 @@ func (e *Engine) Room(ctx context.Context, fl *config.Flow) error {
 		return err
 	}
 	if err := spent.Allow(cap, min(cap, max(need, fl.Limits.MaxCostUSD))); err != nil {
-		return fmt.Errorf("%w. So no new run starts now. A running mola serve goes on after midnight; otherwise run this again then. %s", err, e.raise())
+		return fmt.Errorf("%w. So no new run starts now. A running mola serve goes on after midnight; otherwise run this again then. %s%s", err, e.raise(), why)
 	}
 	return nil
+}
+
+// dear says why a call reserves more than the owner may expect.
+func dear(call store.Invocation, usd float64) string {
+	if usd <= max(1, call.Limit) {
+		return ""
+	}
+	return fmt.Sprintf(". Mola reserves $%.2f for each call by %s because one of them cost that much or more in the last %d days", usd, call.Agent, store.ReserveDays)
 }
 
 // raise says how to go on today.
@@ -67,11 +77,12 @@ func (e *Engine) raise() string {
 }
 
 // refused is what a run ends with when its call was refused.
-func (e *Engine) refused(err error, rs *runState) error {
-	if !errors.Is(err, store.ErrDailyCap) {
+func (e *Engine) refused(err error, call store.Invocation, rs *runState) error {
+	var over *store.CapError
+	if !errors.As(err, &over) {
 		return err
 	}
-	err = fmt.Errorf("%w. %s", err, e.raise())
+	err = fmt.Errorf("%w. %s%s", err, e.raise(), dear(call, over.Need))
 	if id, _ := rs.ctx.Event[config.TicketField].(string); id != "" && rs.flow.Trigger.Type != config.TriggerCouncil {
 		err = fmt.Errorf("%w. If the run holds the ticket, mola ticket release %s lets it start again", err, id)
 	}

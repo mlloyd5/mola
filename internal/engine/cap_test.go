@@ -160,6 +160,28 @@ func TestRoom(t *testing.T) {
 	}
 }
 
+// One dear call raises what its agent reserves. Whoever is stopped by that has to
+// learn why, since the cap itself looks far away.
+func TestDearCallExplainsItself(t *testing.T) {
+	withSettings(t, "project_usd_per_day: 20\n")
+	priced(t, "15")
+	e, fl := setupProject(t, claudeAgents, "limits: {max_cost_usd: 100}\nsteps:\n  x: {agent: a, prompt: hi, next: x}\n")
+	const why = "Mola reserves $15.00 for each call by a because one of them cost that much or more in the last 30 days"
+	if r, _ := runFlow(t, e, fl, nil); !r.HitDailyCap() || !strings.Contains(r.Error, why) {
+		t.Fatal(r.Error)
+	}
+	fl.Limits.MaxCostUSD = 1
+	if err := e.Room(t.Context(), fl); err == nil || !strings.Contains(err.Error(), why) {
+		t.Fatal(err)
+	}
+	// With a limit of its own the agent reserves that.
+	usd := 2.0
+	a := e.Project.Agents["a"]
+	a.Limits.USD = &usd
+	e.Project.Agents["a"] = a
+	must(t, e.Room(t.Context(), fl))
+}
+
 // spend records a call by another agent that cost usd today.
 func spend(t *testing.T, e *Engine, usd float64) {
 	t.Helper()
@@ -193,6 +215,31 @@ func TestSettingsFileIsAControlFile(t *testing.T) {
 				t.Fatalf("%+v", call)
 			}
 		})
+	}
+}
+
+// mola.yaml can only be stricter, so an agent's env can't move the settings or
+// hide the run from a mola that the agent starts.
+func TestAgentEnvKeepsRunAndSettings(t *testing.T) {
+	const env = `env: {HOME: /nowhere, XDG_CONFIG_HOME: /nowhere, MOLA_SETTINGS: /nowhere/s.yaml, MOLA_RUN_ID: "", MOLA_PROJECT: /nowhere, OTHER: kept}`
+	for _, settings := range []string{"project_usd_per_day: 5\n", ""} {
+		file := withSettings(t, settings)
+		bin := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"%s|%s|%s|%s|%s\"}' \"$HOME\" \"$OTHER\" \"$MOLA_RUN_ID\" \"$MOLA_PROJECT\" \"$MOLA_SETTINGS\"\n"), 0o700))
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		if settings == "" {
+			t.Setenv("MOLA_SETTINGS", "") // no file in the usual place either
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", "")
+			t.Setenv("MOLA_PROJECTS", "")
+			file = "/nowhere/s.yaml" // no cap that this could get around
+		}
+		e, fl := setupProject(t, "agents: {a: {harness: claude-code, "+env+"}}\n", "steps: {x: {agent: a, prompt: hi}}\n")
+		r, steps := runFlow(t, e, fl, nil)
+		wantSucceeded(t, r)
+		if want := strings.Join([]string{"/nowhere", "kept", r.ID, e.Project.Dir, file}, "|"); steps[0].Output != want {
+			t.Errorf("%q\nwant %q", steps[0].Output, want)
+		}
 	}
 }
 
