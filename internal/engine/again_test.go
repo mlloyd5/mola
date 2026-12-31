@@ -277,3 +277,20 @@ func TestForbiddenNoteIsData(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// In a step that loops to itself, .Last is its last accepted visit. The retry
+// doesn't see the refused one there.
+func TestRetryHidesTheRefusedVisit(t *testing.T) {
+	withSettings(t, retryOn)
+	const flow = "steps:\n  x: {max_visits: 3, next: x, parallel: {agent: a, prompt: 'seen {{ with .Last }}{{ .Output }}{{ range .Branches }}{{ .Error }}{{ end }}{{ end }}', count: 1, worktree: true}}\n"
+	e, fl := limitedProject(t, guard, keepPrompt+`test "$MOLA_ITERATION" != 2 || echo x >>main_test.go`, flow)
+	r, steps := runFlow(t, e, fl, nil)
+	if got := path(steps); got != "x ok, x refused, x ok" {
+		t.Fatal(got, r.Error)
+	}
+	dir := filepath.Join(e.Project.Settings.StateDir, "runs", r.ID)
+	first := read(t, dir, "prompt-2-0")
+	if got := read(t, dir, "prompt-3-0"); !strings.Contains(first, "ok") || !strings.HasPrefix(got, first+"\n\n# An earlier attempt") {
+		t.Errorf("%q, then %q", first, got)
+	}
+}
