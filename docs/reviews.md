@@ -43,7 +43,7 @@ mola finding dismiss 12 -reason "callers check this"
 
 [examples/review](https://github.com/mlloyd5/mola/tree/main/examples/review) runs offline: three reviewers, an agent that tries to prove them right, and a report. Its README has the settings for Claude Code and Codex.
 
-**A finding never acts by itself.** Reviewers are often wrong. Nothing in Mola edits code, approves, starts or closes a ticket because of one. A finding is a record for you, and a flow does something with it only if you write that into the flow.
+**A finding never acts by itself.** Reviewers are often wrong. Nothing in Mola edits code, approves, starts or closes a ticket because of one. A finding is a record for you, and a flow does something with it only if you write that into the flow. A step's [`fix`](settings.md#fix-rounds-after-a-review) needs your settings too.
 
 ## The step
 
@@ -107,7 +107,9 @@ Such a gate should look at `.Invalid` too, as here. A finding with a wrong line 
 
 **A finding's text comes from a model that read untrusted code.** Put it in a prompt as data, and never in a shell command, not even quoted, if you can pass the ID instead.
 
-If you want a fix round, key it on reproduced findings and give the agent the IDs:
+There are two ways to a fix round. The short one is the key `fix` on the review step, which names a prompt step. It works only if your own settings have [`findings: fix`](settings.md#fix-rounds-after-a-review), it runs once, and nobody has checked the findings by then.
+
+The other is a gate of your own, which needs no setting. Key it on reproduced findings and give the agent the IDs:
 
 ```yaml
   open:
@@ -120,7 +122,7 @@ If you want a fix round, key it on reproduced findings and give the agent the ID
     else: report
 ```
 
-The example doesn't, on purpose. After a fix, `mola finding reproduce` with the same command should exit with 0.
+The example above has no fix round, on purpose. After a fix, `mola finding reproduce` with the same command should exit with 0.
 
 ## A reviewer from another vendor
 

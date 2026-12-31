@@ -627,7 +627,7 @@ While a run is in progress, `●` replaces `├` on its current step:
  n run   enter read   space/* mark   o next project   / filter   ↑↓ select   ←→ tabs   q qu…  ? keys
 ```
 
-**Flow row:** name, trigger type (`manual`, `cron`, `github_pr`, `ticket`, `council` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step. `done` and `fail` end the run.
+**Flow row:** name, trigger type (`manual`, `cron`, `github_pr`, `ticket`, `council` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step, and `fix` is the step for [what a review found](settings.md#fix-rounds-after-a-review). `done` and `fail` end the run.
 
 **Detail line:** the description for a flow row; the flow name and agent for a step row. The agent is blank for steps without one and for parallel steps.
 

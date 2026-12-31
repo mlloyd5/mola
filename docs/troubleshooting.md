@@ -170,6 +170,8 @@ Something changed that the agent's `access` or `protect` doesn't allow. The call
 
 Mola can't tell who made the change. If you edited or committed in the same checkout while the agent was working, that counts too. So does another flow. Use a worktree for long calls. [What Mola compares](agent-limits.md#what-mola-compares) has the details.
 
+For parallel steps with `worktree: true`, your settings can allow [one more try](settings.md#another-try-after-a-forbidden-change).
+
 ### A protected file changed, and there was no violation
 
 Look at the patterns under `protect`:

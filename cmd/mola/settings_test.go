@@ -62,7 +62,7 @@ func TestSettingsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, strings.Join(strings.Fields(out), " "), "settings.yaml (there is none)", "project_usd_per_day no cap default", "Today: $0.00 spent")
+	contains(t, strings.Join(strings.Fields(out), " "), "settings.yaml (there is none)", "project_usd_per_day no cap default", "autonomy.findings record default", "autonomy.violations stop default", "Today: $0.00 spent")
 	if strings.Contains(out, "left") || strings.Contains(out, "listed") {
 		t.Error(out)
 	}
@@ -107,7 +107,7 @@ func TestSettingsCommand(t *testing.T) {
 		File     string `json:"settings_file"`
 		Settings []struct {
 			Key, From string
-			Value     *float64
+			Value     any
 		}
 		Today struct {
 			Spent    float64  `json:"spent_usd"`
@@ -124,7 +124,7 @@ func TestSettingsCommand(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(out, err)
 	}
-	if got.File != path || len(got.Settings) == 0 || got.Settings[0].Key != "project_usd_per_day" || *got.Settings[0].Value != 5 || !strings.HasPrefix(got.Settings[0].From, "settings.yaml, ") ||
+	if got.File != path || len(got.Settings) == 0 || got.Settings[0].Key != "project_usd_per_day" || got.Settings[0].Value != 5.0 || got.Settings[1].Value != "record" || !strings.HasPrefix(got.Settings[0].From, "settings.yaml, ") ||
 		got.Today.Spent != 1.25 || got.Today.Reserved != 1 || *got.Today.Left != 2.75 || got.Listed.Capped != 2 || got.Listed.USD != 8 || len(got.Listed.Open) != 0 || len(got.Listed.Broken) != 1 {
 		t.Fatal(out)
 	}
@@ -157,6 +157,55 @@ func TestMistakeInSettings(t *testing.T) {
 		if stderr := captureStderr(t, func() { _, err = mola(t, "", append([]string{"-C", dir}, args...)...) }); err != nil || strings.Contains(stderr, "unknown key") {
 			t.Errorf("%v: %v %q", args, err, stderr)
 		}
+	}
+}
+
+func TestValidateWarnsAboutFixesAndRetries(t *testing.T) {
+	dir := ticketProject(t, "agents: {a: {harness: echo}, f: {harness: claude-code, access: full}}\n")
+	if err := os.Mkdir(filepath.Join(dir, "flows"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const flow = `limits: {max_steps: 3}
+steps:
+  look: {agent: a, prompt: x, output: review, review_input: d, fix: mend}
+  mend: {agent: a, prompt: x, next: look}
+  try: {parallel: {agent: f, prompt: x, count: 2, worktree: true}}
+`
+	if err := os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), []byte(flow), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validate := func() string {
+		t.Helper()
+		var err error
+		stderr := captureStderr(t, func() { _, err = mola(t, "", "-C", dir, "validate") })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stderr
+	}
+	const retry = "f: step try: autonomy.violations: retry has no effect for agent f"
+	path := ownSettings(t, "autonomy: {violations: retry}\n")
+	contains(t, validate(), retry)
+	if err := os.WriteFile(path, []byte("autonomy: {violations: stop}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := validate(); strings.Contains(got, "autonomy") || strings.Contains(got, "max_steps") {
+		t.Error(got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "flows", "f.yaml"), []byte(strings.Replace(flow, "max_steps: 3", "max_steps: 2", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, validate(), "f: step look: max_steps 2 leaves no room for the fix")
+}
+
+func TestFlowsScreenShowsTheFix(t *testing.T) {
+	c := newConsole(t)
+	c.write("api/flows/review.yaml", "steps:\n  look: {agent: a, prompt: x, output: review, review_input: d, fix: mend}\n  mend: {agent: a, prompt: x, next: look}\n")
+	p, err := config.Load(filepath.Join(c.root, "api"))
+	c.check(err)
+	c.m.eng.Project, c.m.tab, c.m.height = p, tabFlows, 40
+	if got := c.refresh(); !strings.Contains(got, "→ done  /  fix mend") {
+		t.Fatal(got)
 	}
 }
 

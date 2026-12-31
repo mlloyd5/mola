@@ -112,6 +112,8 @@ call: builder · violation · 2 turns · session s-1  [405ms]
 
 A parallel branch becomes a failed candidate. The cost and the answer are saved as usual. **Nothing is reverted**: look at the change, then keep or undo it yourself.
 
+If every branch of a parallel step ends like this, and only in its own worktree, the step can run once more with new worktrees. That is off unless [your settings](settings.md#another-try-after-a-forbidden-change) have `violations: retry`.
+
 If it wasn't the agent, see [Changes by something else](#changes-by-something-else).
 
 ## What Mola compares

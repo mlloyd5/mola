@@ -114,7 +114,7 @@ When a parallel step has a winner, Mola removes the losing worktrees that are cl
 | of a loser with nothing uncommitted | removed. Its commits stay on its Git branch |
 | of a loser with a changed, new or ignored file | kept |
 | of a branch that failed | kept |
-| of any branch, if there is no winner | kept |
+| of any branch, if there is no winner | kept, also if the step [runs again](settings.md#another-try-after-a-forbidden-change) |
 | that is locked, or has a submodule checked out | kept, because Git refuses to remove it |
 | whose state Mola couldn't read | kept |
 

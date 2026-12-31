@@ -52,13 +52,16 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 			row.about = append([]string{name, "", f.Description, ""}, preview(e.Project, name)...)
 			for _, st := range f.Steps {
 				var edges []string
-				for _, edge := range [][2]string{{"", st.Next}, {"then ", st.Then}, {"else ", st.Else}, {"regress ", st.Regress}, {"plateau ", st.Plateau}, {"fix ", st.Fix}} {
+				for _, edge := range [][2]string{{"", st.Next}, {"then ", st.Then}, {"else ", st.Else}, {"regress ", st.Regress}, {"plateau ", st.Plateau}} {
 					if edge[1] != "" {
 						edges = append(edges, edge[0]+edge[1])
 					}
 				}
 				if len(edges) == 0 {
 					edges = []string{"done"}
+				}
+				if st.Fix != "" { // if the settings allow it
+					edges = append(edges, "fix "+st.Fix)
 				}
 				marker := "  ├"
 				for _, a := range active {
