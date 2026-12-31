@@ -202,7 +202,7 @@ func (c *Change) countApproved(ctx context.Context, s *ticketdb.Store) error {
 	for _, t := range c.Plan.Tasks {
 		at := t.route(c.Plan.Name)
 		fl := c.p.Flows[ticket.Decide(c.p, at, true).Flow]
-		if !c.p.Approves(at.Type, at.Labels) || fl == nil || fl.Limits.MaxObjectiveRuns == 0 {
+		if !c.p.Approves(at.Type, at.Labels, true) || fl == nil || fl.Limits.MaxObjectiveRuns == 0 {
 			continue
 		}
 		if m, ok := c.had.Tasks[t.Key]; ok {

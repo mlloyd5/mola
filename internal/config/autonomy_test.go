@@ -51,18 +51,18 @@ func TestApproves(t *testing.T) {
 		{"bug", nil, false},
 		{"task", []string{"auto-ok", "small"}, false},
 	} {
-		if got := p.Approves(c.typ, c.labels); got != c.want {
+		if got := p.Approves(c.typ, c.labels, true); got != c.want {
 			t.Errorf("%s %v: %t", c.typ, c.labels, got)
 		}
 	}
 	// It reads the file again, and a mistake in it turns everything off.
 	o.settings("project_usd_per_day: 20\nautonomy: {approve: {type: chore}}")
-	if p.Approves("bug", []string{"auto-ok", "small"}) {
+	if p.Approves("bug", []string{"auto-ok", "small"}, true) {
 		t.Error("approves what the settings no longer do")
 	}
 	p = o.load()
 	o.settings("oops: 1")
-	if p.Approves("chore", nil) {
+	if p.Approves("chore", nil, true) {
 		t.Error("approves with a broken settings.yaml")
 	}
 	if (&Approve{}).Match("bug", nil) || (*Approve)(nil).Match("bug", nil) {

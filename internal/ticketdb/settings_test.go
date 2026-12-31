@@ -281,6 +281,21 @@ func TestApprovalIsWithdrawn(t *testing.T) {
 	if err := claim(b, run2); err != nil {
 		t.Fatal(err)
 	}
+	// They can also take back only what they said about tickets of runs.
+	const alsoRuns = "project_usd_per_day: 5\nautonomy: {approve: {type: bug, filed_by_runs: true}}\n"
+	o.p = reload(t, o, alsoRuns)
+	c := mustCreate(t, o.Store, run1, New{Title: "c", Type: "bug"}).ID
+	o.must(o.Approve(ctx, Settings, c, "fix", none))
+	if state(a).State != ticket.Routed || state(c).State != ticket.Routed {
+		t.Fatal(state(a), state(c))
+	}
+	o.settings(strings.Replace(alsoRuns, "true", "false", 1))
+	if state(a).State != ticket.Routed || state(c).State != ticket.Unapproved {
+		t.Fatal(state(a), state(c))
+	}
+	if err := claim(c, Actor{Run: "r9"}); err == nil || !strings.Contains(err.Error(), "your settings no longer approve it") {
+		t.Fatal(err)
+	}
 	// The operator's word replaces that of the settings, once.
 	o.must(o.Approve(ctx, Operator, a, "fix", none))
 	tk, err := o.Get(ctx, a)

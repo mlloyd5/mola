@@ -132,6 +132,24 @@ func TestQueuedApprovalIsWithdrawn(t *testing.T) {
 	if d := ticket.Decide(b.srv.Engine.Project, get(t, s, id).Common(), true); d.State != ticket.Unapproved {
 		t.Fatal(d)
 	}
+
+	// So is one for a ticket that a run filed, once theirs don't count.
+	const alsoRuns = "project_usd_per_day: 5\nautonomy: {approve: {type: bug, filed_by_runs: true}}\n"
+	own(t, alsoRuns)
+	b, s = newNative(t)
+	r, err := b.srv.Engine.Run(t.Context(), b.srv.Engine.Project.Flows["plan"], event.Event{ID: "x"})
+	b.check(err)
+	_, err = s.Create(t.Context(), ticketdb.Actor{Run: r.ID}, ticketdb.New{Title: "found", Type: "bug"})
+	b.check(err)
+	b.age()
+	b.check(b.srv.approve(t.Context(), b.srv.Engine.Project.Flows["fix"]))
+	if b.queue("fix") != 1 {
+		t.Fatal("not queued")
+	}
+	own(t, strings.Replace(alsoRuns, "true", "false", 1))
+	if b.run("fix") != 0 {
+		t.Fatal("ran a run's ticket, and the settings no longer allow those")
+	}
 }
 
 // Work that a run filed for a ticket of the owner is one step away from them,

@@ -39,6 +39,8 @@ type Ticket struct {
 	// BySettings means that the owner's settings gave that approval, not the
 	// operator. It counts only while they still approve the ticket.
 	BySettings bool
+	// Own means that the operator filed it.
+	Own bool
 	// Council is what the council made of this text. The zero value is a
 	// ticket it hasn't judged (see Judge).
 	Council Verdict
@@ -262,7 +264,7 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 // withdrawn reports whether t has an approval that only the settings gave and
 // no longer do.
 func (t Ticket) withdrawn(p *config.Project) bool {
-	return t.BySettings && !p.Approves(t.Type, t.Labels)
+	return t.BySettings && !p.Approves(t.Type, t.Labels, t.Own)
 }
 
 // Approved reports whether t has an approval that counts for flow.

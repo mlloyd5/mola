@@ -122,10 +122,11 @@ func (s OwnerSettings) needsCap() error {
 }
 
 // Approves reports whether the owner's settings approve a ticket with this type
-// and these labels at this moment.
-func (p *Project) Approves(typ string, labels []string) bool {
+// and these labels at this moment. own says that the operator filed it.
+func (p *Project) Approves(typ string, labels []string, own bool) bool {
 	s, _ := p.SettingsNow()
-	return s.Autonomy.Approve.Match(typ, labels)
+	rule := s.Autonomy.Approve
+	return rule.Match(typ, labels) && (own || rule.FiledByRuns)
 }
 
 // approveWarnings names what keeps an approve rule from doing anything.

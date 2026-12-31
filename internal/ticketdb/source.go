@@ -75,7 +75,7 @@ func (t Ticket) Common() ticket.Ticket {
 	updated, _ := time.Parse(time.RFC3339Nano, t.UpdatedAt)
 	return ticket.Ticket{Updated: updated, ID: t.ID, Title: t.Title, Description: t.Description, Acceptance: t.Acceptance,
 		Type: t.Type, Priority: t.Priority, Labels: t.Labels, Status: t.Status, Assignee: t.Assignee,
-		Revision: strconv.FormatInt(t.Revision, 10), ApprovedFlow: t.ApprovedFlow, BySettings: t.ApprovedBy == Settings.String(), Epic: epic}
+		Revision: strconv.FormatInt(t.Revision, 10), ApprovedFlow: t.ApprovedFlow, BySettings: t.ApprovedBy == Settings.String(), Own: t.CreatedBy == Operator.String(), Epic: epic}
 }
 
 func common(ts []Ticket) []ticket.Ticket {
