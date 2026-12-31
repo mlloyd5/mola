@@ -54,9 +54,6 @@ func ownSettings(t *testing.T, text string) string {
 func newDelivering(t *testing.T, deliver, flow string) *delivering {
 	t.Helper()
 	ownSettings(t, "autonomy: {deliver: "+deliver+"}\n")
-	// The setup of whoever runs the tests would show through.
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	yaml := acceptedYAML
 	if strings.Contains(flow, "type: ticket") {
 		yaml += "routes: [{match: {}, flow: f}]\n"
