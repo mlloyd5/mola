@@ -22,6 +22,7 @@ var migrations = []string{
 	findingMigration,
 	pollMigration,
 	candidateFilterMigration,
+	capMigration,
 }
 
 // migrate applies the steps db lacks, all or none. Another process may be
