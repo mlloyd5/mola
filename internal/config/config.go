@@ -199,8 +199,8 @@ const (
 	KindScore  = "score"
 )
 
-// Step is one node of a flow. Exactly one of agent (+prompt), shell, gate or
-// score selects its kind.
+// Step is one node of a flow. Exactly one of agent (+prompt), shell, gate,
+// score, parallel or accept selects its kind.
 type Step struct {
 	ID   string `yaml:"-"`
 	Kind string `yaml:"-"`
@@ -220,6 +220,9 @@ type Step struct {
 	// parallel: fan a prompt out to several branches (see parallel.go)
 	Parallel *Parallel `yaml:"parallel"`
 
+	// accept: verify the committed work (see accept.go)
+	Accept *Accept `yaml:"accept"`
+
 	// score
 	Goal     string `yaml:"goal"`     // e.g. ">= 0.9"; met → then
 	Minimize bool   `yaml:"minimize"` // lower scores are better
@@ -234,6 +237,7 @@ type Step struct {
 
 	Output      string   `yaml:"output"`       // text (default) | json | review (see review.go)
 	ReviewInput string   `yaml:"review_input"` // template: the file to review, relative to project dir
+	ReviewBase  string   `yaml:"review_base"`  // or template: a commit or branch; Mola writes the diff since then
 	Timeout     Duration `yaml:"timeout"`
 	MaxVisits   int      `yaml:"max_visits"`
 
@@ -623,6 +627,10 @@ func (p *Project) validateFlow(fl *Flow) error {
 			kinds++
 			st.Kind = KindParallel
 		}
+		if st.Accept != nil {
+			kinds++
+			st.Kind = KindAccept
+		}
 		if fl.TaskClass == "" {
 			names := []string{st.Agent}
 			if pa := st.Parallel; pa != nil {
@@ -638,7 +646,7 @@ func (p *Project) validateFlow(fl *Flow) error {
 			}
 		}
 		if kinds != 1 {
-			return fmt.Errorf("step %s: needs exactly one of agent+prompt, shell, gate, score or parallel", st.ID)
+			return fmt.Errorf("step %s: needs exactly one of agent+prompt, shell, gate, score, parallel or accept", st.ID)
 		}
 		if len(st.Repos) > 0 && st.Kind != KindPrompt {
 			return fmt.Errorf("step %s: repos only apply to prompt steps (parallel steps set parallel.repos)", st.ID)
@@ -685,6 +693,8 @@ func (p *Project) validateFlow(fl *Flow) error {
 			if err == nil {
 				err = edge(st, "else", st.Else, false)
 			}
+		case KindAccept:
+			err = p.validateAccept(fl, st)
 		case KindGate:
 			if err = edge(st, "then", st.Then, true); err == nil {
 				err = edge(st, "else", st.Else, true)
