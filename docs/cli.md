@@ -605,7 +605,7 @@ For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory he
 
 ## Inside a run
 
-Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `stop`, `promote`, `rollback`, `cleanup --apply`, `reconcile`, `inbox ack`, `inbox retry`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`. `run`, `poll`, `serve` and `triage` work, since a step may start other runs. With a [daily cap](settings.md#the-daily-cap) they refuse another copy of the run's own project, such as a worktree, because a copy counts for itself.
+Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `stop`, `promote`, `rollback`, `cleanup --apply`, `reconcile`, `inbox ack`, `inbox retry`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`. `run`, `poll`, `serve` and `triage` work, since a step may start other runs. With a [daily cap](settings.md#the-daily-cap) they refuse another project directory of the same Git repository, such as the project's copy in a worktree or a second project beside it, because each directory counts for itself.
 
 A run may read every ticket. It may file new ones, without approval, claim the one it was started for, add notes, and release its own. It can't approve, edit or close tickets. It doesn't see other runs of flows with `holdout: true`.
 

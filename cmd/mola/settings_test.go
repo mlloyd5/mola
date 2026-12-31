@@ -237,12 +237,21 @@ func TestRunStaysInItsProject(t *testing.T) {
 	works(tree) // there is no cap to get around
 	path := ownSettings(t, "project_usd_per_day: 5\n")
 	for _, args := range [][]string{{"run", "good"}, {"poll", "good"}, {"serve"}, {"triage"}} {
-		if _, err := mola(t, "", append([]string{"-C", tree}, args...)...); err == nil || !strings.Contains(err.Error(), "another copy of its project") {
+		if _, err := mola(t, "", append([]string{"-C", tree}, args...)...); err == nil || !strings.Contains(err.Error(), "another project directory of the same Git repository") {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
 	works(dir)
 	works(elsewhere)
+	// Another project of the same repository isn't a copy, so the words must fit
+	// it too.
+	second := filepath.Join(dir, "second")
+	if err := os.CopyFS(second, os.DirFS(tree)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mola(t, "", "-C", second, "run", "good"); err == nil || strings.Contains(err.Error(), "copy") || !strings.Contains(err.Error(), "start this outside the run") {
+		t.Error(err)
+	}
 	if _, err := mola(t, "", "-C", tree, "runs"); err != nil {
 		t.Error(err)
 	}
@@ -254,9 +263,21 @@ func TestRunStaysInItsProject(t *testing.T) {
 	if err := os.WriteFile(path, []byte("projects: {"+dir+": {project_usd_per_day: 5}}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mola(t, "", "-C", tree, "run", "good"); err == nil || !strings.Contains(err.Error(), "another copy") {
+	if _, err := mola(t, "", "-C", tree, "run", "good"); err == nil || !strings.Contains(err.Error(), "another project directory") {
 		t.Error(err)
 	}
+	// That holds even while its mola.yaml is broken. Without a cap, a broken one
+	// is no reason to refuse work elsewhere.
+	if err := os.WriteFile(filepath.Join(dir, "mola.yaml"), []byte("nonsense: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mola(t, "", "-C", tree, "run", "good"); err == nil || !strings.Contains(err.Error(), "there is a daily cap") {
+		t.Error(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	works(tree)
 }
 
 func TestValidateWarnsAboutSettings(t *testing.T) {

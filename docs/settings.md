@@ -12,7 +12,7 @@ nav_order: 8
 
 ## The file
 
-It is `~/.config/mola/settings.yaml`, next to the list of [`mola projects`](cli.md#mola-projects). `$XDG_CONFIG_HOME` and `$MOLA_PROJECTS` move both. `$MOLA_SETTINGS` names another file.
+It is `~/.config/mola/settings.yaml`, next to the list of [`mola projects`](cli.md#mola-projects). `$XDG_CONFIG_HOME` and `$MOLA_PROJECTS` move both. `$MOLA_SETTINGS` names another file. Write its whole path: `~` works there only if your shell replaces it. `mola validate` warns if the file that you named isn't there, or if `settings.yaml` is a link that leads nowhere, since Mola then goes on without a cap.
 
 ```yaml
 # ~/.config/mola/settings.yaml
@@ -87,7 +87,7 @@ What to know:
 - **A flow whose `max_cost_usd` is as high as the cap** starts only while nothing else was spent that day. The same goes for a step that reserves that much. `mola validate` warns about both.
 - **A parallel step can need more than the whole cap.** With three branches and a cap of $2, Mola refuses the third call if the other two are still running, and the run ends. `mola validate` names such steps. Use fewer branches or a higher cap.
 - **Flows that run at the same time can still stop each other halfway.** Before a run starts, Mola looks at what is spent and reserved by then. It doesn't add what other runs may still need up to their `max_cost_usd`. Leave room for that in the cap.
-- **The cap is for one project directory.** Each copy has its own `.mola` and its own count. So a run may not use `mola run`, `poll`, `serve` or `triage` in another copy of its project, such as a worktree, if there is a cap. You still can.
+- **The cap is for one project directory.** Each directory has its own `.mola` and its own count. So if there is a cap, a run may not use `mola run`, `poll`, `serve` or `triage` in another project directory of the same Git repository. That can be the project's copy in a worktree, or another project if the repository has several. Start such work outside the run: you still can.
 - Mola sees only calls of agents in its flows. It doesn't count `mola doctor -live`, or what your scripts and your own sessions with an agent CLI spend.
 
 ## Mistakes in the file

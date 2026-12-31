@@ -43,9 +43,9 @@ func checkSettings(p *config.Project, scan *secret.Scanner, cmd string, args []s
 	return nil
 }
 
-// ownCopy refuses to start work from inside a run in another copy of the run's
-// project, such as a worktree. A copy has its own database, so its calls would
-// have a daily cap of their own.
+// ownCopy refuses to start work from inside a run in another project directory
+// of the same Git repository, such as the project's copy in a worktree. That has
+// its own database, so its calls would have a daily cap of their own.
 func ownCopy(ctx context.Context, p *config.Project, cmd string) error {
 	outer := os.Getenv("MOLA_PROJECT")
 	if os.Getenv("MOLA_RUN_ID") == "" || outer == "" || !slices.Contains([]string{"run", "poll", "serve", "triage"}, cmd) || sameDir(p.Dir, outer) {
@@ -58,15 +58,20 @@ func ownCopy(ctx context.Context, p *config.Project, cmd string) error {
 	if there, err := workspace.CommonDir(ctx, outer); err != nil || here != there {
 		return nil
 	}
-	if s, _ := p.SettingsNow(); s.USDPerDay == nil {
-		o, err := config.Load(outer)
-		if err == nil {
-			if s, _ = o.SettingsNow(); s.USDPerDay == nil {
-				return nil
-			}
+	s, _ := p.SettingsNow()
+	cap := s.USDPerDay
+	if cap == nil {
+		if o, err := config.Load(outer); err == nil {
+			s, _ = o.SettingsNow()
+			cap = s.USDPerDay
+		} else {
+			cap = config.OwnerCap(outer) // somebody may be editing its mola.yaml
 		}
 	}
-	return fmt.Errorf("a run can't start work in another copy of its project (%s): there is a daily cap, and the copy would have its own. Use the project itself: mola -C \"$MOLA_PROJECT\" %s", p.Dir, cmd)
+	if cap == nil {
+		return nil
+	}
+	return fmt.Errorf("a run can't start work in another project directory of the same Git repository (%s): there is a daily cap, and each directory counts for itself. If you mean the run's own project, use mola -C \"$MOLA_PROJECT\" %s. Otherwise start this outside the run", p.Dir, cmd)
 }
 
 // settingsShown is what mola settings prints.
