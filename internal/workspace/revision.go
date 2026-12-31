@@ -18,6 +18,16 @@ import (
 // both are empty. Mola's own state directory doesn't count, nor what Git is
 // told to ignore in submodules.
 func Revision(ctx context.Context, dir, state string) (head string, dirty bool, err error) {
+	return revision(ctx, dir, state, true)
+}
+
+// StrictRevision is Revision that counts what Git is told to ignore in
+// submodules as well.
+func StrictRevision(ctx context.Context, dir, state string) (head string, dirty bool, err error) {
+	return revision(ctx, dir, state, false)
+}
+
+func revision(ctx context.Context, dir, state string, asSet bool) (head string, dirty bool, err error) {
 	repo, err := findCheckout(ctx, dir)
 	if err != nil || repo == nil {
 		return "", false, err
@@ -31,7 +41,7 @@ func Revision(ctx context.Context, dir, state string) (head string, dirty bool, 
 		}
 	}
 	specs := append([]string{":(top)", otherCheckouts}, exclude(repo, realPath(state))...)
-	dirty, err = repo.dirty(ctx, look{untracked: "normal", asSet: true, specs: specs})
+	dirty, err = repo.dirty(ctx, look{untracked: "normal", asSet: asSet, specs: specs})
 	return head, dirty, err
 }
 
