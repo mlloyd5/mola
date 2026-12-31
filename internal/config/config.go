@@ -45,6 +45,7 @@ type Project struct {
 	written written
 	loaded  map[string]string // files as Load read them, for Changed
 	scripts []string          // that hooks and checks run, relative to Dir
+	owner   *ownerState       // see settings.go; nil if not from Load
 }
 
 // Settings are project-wide knobs from mola.yaml.
@@ -62,6 +63,10 @@ type Settings struct {
 	StateDir     string   `yaml:"state_dir"`     // default .mola
 	PollInterval Duration `yaml:"poll_interval"` // default poll cadence for triggers without `every`
 	Limits       Limits   `yaml:"limits"`        // defaults applied to every flow
+
+	// What mola.yaml asks for. It counts only where it is stricter than the
+	// owner's settings.yaml: SettingsNow says what holds.
+	Asks OwnerSettings `yaml:",inline"`
 }
 
 // Agent binds a harness, a model and harness flags under one name. An agent
@@ -326,6 +331,9 @@ func Load(dir string) (*Project, error) {
 	p.loaded[file] = ""
 	if b, err := os.ReadFile(file); err == nil {
 		p.loaded[file] = digest(b)
+		if err := checkOwnerKeys(b); err != nil {
+			return nil, err
+		}
 		if err := strictUnmarshal(b, &pf); err != nil {
 			return nil, fmt.Errorf("mola.yaml: %w", err)
 		}
@@ -415,6 +423,7 @@ func Load(dir string) (*Project, error) {
 		return nil, err
 	}
 	p.recordScripts()
+	p.loadOwner()
 	return p, nil
 }
 

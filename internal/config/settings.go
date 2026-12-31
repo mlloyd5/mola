@@ -1,0 +1,529 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+
+	"gopkg.in/yaml.v3"
+)
+
+// OwnerSettings say what Mola may spend and do by itself. The owner writes them
+// in settings.yaml, for every project or for one; mola.yaml can only make them
+// stricter. A nil field isn't set there.
+//
+// A new key is a field here or in Autonomy and a line in ownerKeys. What counts
+// at the moment of a decision is what SettingsNow returns.
+type OwnerSettings struct {
+	USDPerDay *float64 `yaml:"project_usd_per_day"`
+	Autonomy  Autonomy `yaml:"autonomy"`
+}
+
+// Autonomy is what Mola may decide in the owner's place. It has no keys yet.
+type Autonomy struct{}
+
+// ownerKeys are the keys of OwnerSettings. Every key of Autonomy needs a
+// default, the value that allows nothing.
+var ownerKeys = []ownerKey{
+	newOwnerKey("project_usd_per_day", "a number of dollars more than 0, such as 20",
+		func(s *OwnerSettings) **float64 { return &s.USDPerDay }, nil,
+		func(usd float64) bool { return usd > 0 && !math.IsInf(usd, 0) }, // NaN isn't more than 0
+		func(a, b float64) float64 { return min(a, b) },
+		func(usd *float64) string {
+			if usd == nil {
+				return "no cap"
+			}
+			return fmt.Sprintf("$%.2f", *usd)
+		}),
+}
+
+// ownerKey is one key, whatever the type of its value.
+type ownerKey struct {
+	name     string // as in the file, with the section: autonomy.x
+	want     string // what a value has to be
+	read     func(n *yaml.Node, to *OwnerSettings) bool
+	fill     func(to *OwnerSettings, from OwnerSettings) bool // if to has no value and from has one
+	stricter func(a, b OwnerSettings, to *OwnerSettings)
+	value    func(s OwnerSettings) any // a nil pointer if not set
+	text     func(s OwnerSettings) string
+	defaults func(to *OwnerSettings)
+}
+
+func newOwnerKey[T any](name, want string, field func(*OwnerSettings) **T, def *T, ok func(T) bool, stricter func(a, b T) T, text func(*T) string) ownerKey {
+	get := func(s OwnerSettings) *T { return *field(&s) }
+	return ownerKey{name: name, want: want,
+		read: func(n *yaml.Node, to *OwnerSettings) bool {
+			var v *T
+			if decodeStrict(n, &v) != nil || v == nil || !ok(*v) {
+				return false
+			}
+			*field(to) = v
+			return true
+		},
+		fill: func(to *OwnerSettings, from OwnerSettings) bool {
+			if get(*to) != nil || get(from) == nil {
+				return false
+			}
+			*field(to) = get(from)
+			return true
+		},
+		stricter: func(a, b OwnerSettings, to *OwnerSettings) {
+			switch x, y := get(a), get(b); {
+			case x == nil:
+				*field(to) = y
+			case y == nil:
+				*field(to) = x
+			default:
+				v := stricter(*x, *y)
+				*field(to) = &v
+			}
+		},
+		value:    func(s OwnerSettings) any { return get(s) },
+		text:     func(s OwnerSettings) string { return text(get(s)) },
+		defaults: func(to *OwnerSettings) { *field(to) = def },
+	}
+}
+
+// Stricter combines two settings key by key into what both allow. A key that
+// one of them doesn't set is up to the other.
+func Stricter(a, b OwnerSettings) OwnerSettings {
+	var s OwnerSettings
+	for _, k := range ownerKeys {
+		k.stricter(a, b, &s)
+	}
+	return s
+}
+
+// allOff is what counts if nobody sets anything.
+func allOff() OwnerSettings {
+	var s OwnerSettings
+	for _, k := range ownerKeys {
+		k.defaults(&s)
+	}
+	return s
+}
+
+// SettingsPath is the owner's settings file: $MOLA_SETTINGS, or settings.yaml
+// next to the default project list.
+func SettingsPath() (string, error) {
+	if p := os.Getenv("MOLA_SETTINGS"); p != "" {
+		return filepath.Abs(p)
+	}
+	path, err := ProjectsPath()
+	return filepath.Join(filepath.Dir(path), "settings.yaml"), err
+}
+
+// ownerFile is settings.yaml as written.
+type ownerFile struct {
+	OwnerSettings
+	projects []ownerEntry
+}
+
+// ownerEntry holds for a directory and everything below it.
+type ownerEntry struct {
+	OwnerSettings
+	name string // as written
+	line int
+	dir  string
+	info os.FileInfo // nil if there is no such directory
+}
+
+// readOwnerFile reads settings.yaml. A missing file sets nothing.
+func readOwnerFile(path string) (ownerFile, error) {
+	var f ownerFile
+	if path == "" {
+		return f, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	var doc, more yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return f, nil
+		}
+		return f, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+		return f, fmt.Errorf("%s:%d: only one YAML document is allowed", path, max(more.Line, 1))
+	}
+	projects, err := f.read(path, doc.Content[0], "projects")
+	if err != nil || projects == nil {
+		return f, err
+	}
+	err = eachKey(path, "projects", projects, func(k, v *yaml.Node) error {
+		e := ownerEntry{name: k.Value, line: k.Line}
+		if e.dir, err = expandDir(e.name); err != nil {
+			return fmt.Errorf("%s:%d: projects: %q: %w", path, e.line, e.name, err)
+		}
+		if info, err := os.Stat(e.dir); err == nil {
+			e.info = info
+		}
+		for _, other := range f.projects {
+			if other.dir == e.dir || e.info != nil && other.info != nil && os.SameFile(e.info, other.info) {
+				return fmt.Errorf("%s:%d: projects: %s is the directory of line %d again; use one entry", path, e.line, e.name, other.line)
+			}
+		}
+		if _, err := e.read(path, v, ""); err != nil {
+			return err
+		}
+		f.projects = append(f.projects, e)
+		return nil
+	})
+	return f, err
+}
+
+func expandDir(dir string) (string, error) {
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, dir[1:])
+	}
+	if !filepath.IsAbs(dir) {
+		return "", errors.New("want a directory that starts with / or ~/")
+	}
+	return filepath.Clean(dir), nil
+}
+
+// read takes the settings from a mapping of path. It returns the value of the
+// key that only this place has, if it is there.
+func (s *OwnerSettings) read(path string, n *yaml.Node, extra string) (*yaml.Node, error) {
+	var found *yaml.Node
+	return found, eachKey(path, "", n, func(k, v *yaml.Node) error {
+		switch {
+		case extra != "" && k.Value == extra:
+			found = v
+			return nil
+		case k.Value == "autonomy":
+			return eachKey(path, "autonomy", v, func(k, v *yaml.Node) error {
+				return s.readKey(path, "autonomy."+k.Value, k, v)
+			})
+		}
+		return s.readKey(path, k.Value, k, v)
+	})
+}
+
+func (s *OwnerSettings) readKey(path, name string, key, value *yaml.Node) error {
+	i := slices.IndexFunc(ownerKeys, func(k ownerKey) bool { return k.name == name })
+	if i < 0 || strings.Contains(key.Value, ".") {
+		return fmt.Errorf("%s:%d: unknown key %s", path, key.Line, name)
+	}
+	if value.Kind == yaml.AliasNode {
+		value = value.Alias
+	}
+	if !ownerKeys[i].read(value, s) {
+		return fmt.Errorf("%s:%d: %s: want %s", path, key.Line, name, ownerKeys[i].want)
+	}
+	return nil
+}
+
+// eachKey calls do for the keys of a mapping, which may be empty.
+func eachKey(path, name string, n *yaml.Node, do func(key, value *yaml.Node) error) error {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+		return nil
+	}
+	if n.Kind != yaml.MappingNode {
+		if name != "" {
+			name += ": "
+		}
+		return fmt.Errorf("%s:%d: %swant keys and values", path, n.Line, name)
+	}
+	lines := map[string]int{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k := n.Content[i]
+		if line, dup := lines[k.Value]; dup {
+			return fmt.Errorf("%s:%d: %s is already on line %d", path, k.Line, k.Value, line)
+		}
+		lines[k.Value] = k.Line
+		if err := do(k, n.Content[i+1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkOwnerKeys reports a mistake in the settings that mola.yaml shares with
+// settings.yaml, in the same words.
+func checkOwnerKeys(b []byte) error {
+	var doc yaml.Node
+	if yaml.Unmarshal(b, &doc) != nil || len(doc.Content) == 0 {
+		return nil // strictUnmarshal says what is wrong
+	}
+	settings := mapped(doc.Content[0], "settings")
+	if settings == nil {
+		return nil
+	}
+	shared := yaml.Node{Kind: yaml.MappingNode}
+	for i := 0; i+1 < len(settings.Content); i += 2 {
+		if k := settings.Content[i]; k.Value == "autonomy" || slices.ContainsFunc(ownerKeys, func(o ownerKey) bool { return o.name == k.Value }) {
+			shared.Content = append(shared.Content, k, settings.Content[i+1])
+		}
+	}
+	_, err := new(OwnerSettings).read("mola.yaml", &shared, "")
+	return err
+}
+
+// mapped returns the mapping under a key of the mapping n, or nil.
+func mapped(n *yaml.Node, key string) *yaml.Node {
+	for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
+		if v := n.Content[i+1]; n.Content[i].Value == key {
+			if v.Kind == yaml.AliasNode {
+				v = v.Alias
+			}
+			if v.Kind == yaml.MappingNode {
+				return v
+			}
+		}
+	}
+	return nil
+}
+
+// about returns the entries for dir, the most specific first.
+func (f ownerFile) about(dir string) []ownerEntry {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	var out []ownerEntry
+	for {
+		if info, err := os.Stat(dir); err == nil {
+			for _, e := range f.projects {
+				if e.info != nil && os.SameFile(info, e.info) {
+					out = append(out, e)
+				}
+			}
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return out
+		}
+		dir = up
+	}
+}
+
+// ownerState is what a loaded Project knows of the owner's settings. Copies of
+// the Project share it.
+type ownerState struct {
+	path   string // of settings.yaml; empty without a home directory
+	loaded OwnerSettings
+
+	mu  sync.Mutex
+	cap *float64 // the last one that was known
+}
+
+// Where a value comes from.
+const (
+	fromDefault  = "default"
+	fromSettings = "settings.yaml"
+	fromProject  = "mola.yaml"
+)
+
+// resolve reads settings.yaml and returns what holds for p, with the origin of
+// each key, and what holds without mola.yaml.
+func (p *Project) resolve() (s, owner OwnerSettings, from []string, err error) {
+	f, err := readOwnerFile(p.SettingsFile())
+	if err != nil {
+		return allOff(), allOff(), nil, err
+	}
+	entries := f.about(p.Dir)
+	for _, k := range ownerKeys {
+		origin := fromDefault
+		for _, e := range entries {
+			if k.fill(&owner, e.OwnerSettings) {
+				origin = fromSettings + ", " + e.name
+			}
+		}
+		if k.fill(&owner, f.OwnerSettings) {
+			origin = fromSettings
+		}
+		k.fill(&owner, allOff())
+		from = append(from, origin)
+	}
+	s = Stricter(owner, p.Settings.Asks)
+	for i, k := range ownerKeys {
+		if !reflect.DeepEqual(k.value(s), k.value(owner)) {
+			from[i] = fromProject
+		}
+	}
+	return s, owner, from, nil
+}
+
+// loadOwner resolves the owner's settings. A mistake in settings.yaml doesn't
+// make the project unusable: everything is off then, and CheckSettings reports
+// it to the commands that need to know.
+func (p *Project) loadOwner() {
+	path, err := SettingsPath()
+	if err != nil {
+		path = "" // no home directory, so no file
+	}
+	p.owner = &ownerState{path: path}
+	p.owner.loaded, _, _, _ = p.resolve()
+	p.owner.cap = p.owner.loaded.USDPerDay
+}
+
+// SettingsFile is the absolute path of settings.yaml, whether or not it exists.
+// It is empty if there is no place to look.
+func (p *Project) SettingsFile() string {
+	if p.owner == nil {
+		return "" // not from Load
+	}
+	return p.owner.path
+}
+
+// CheckSettings reads settings.yaml and returns what is wrong with it.
+func (p *Project) CheckSettings() error {
+	_, err := readOwnerFile(p.SettingsFile())
+	return err
+}
+
+// SettingsNow returns the settings to go by for a decision that Mola makes at
+// this moment. Something stricter counts as soon as it is in settings.yaml,
+// something looser only once Mola starts again: a change by an agent, or half
+// an edit, must not allow anything.
+//
+// The settings are always usable. The error only says why all of autonomy is
+// off: settings.yaml can't be used, or mola.yaml isn't what was loaded any more.
+// The daily cap then stays.
+func (p *Project) SettingsNow() (OwnerSettings, error) {
+	o := p.owner
+	if o == nil {
+		return allOff(), nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	now, _, _, err := p.resolve()
+	if err == nil {
+		now = Stricter(o.loaded, now)
+		o.cap = now.USDPerDay
+		file := filepath.Join(p.Dir, "mola.yaml")
+		if p.loaded[file] == fingerprint(file) {
+			return now, nil
+		}
+		err = errors.New("mola.yaml changed since mola started; restart it")
+	}
+	off := allOff()
+	off.USDPerDay = o.cap
+	return off, err
+}
+
+// SettingValue is one effective setting, for showing.
+type SettingValue struct {
+	Key   string `json:"key"`
+	Value any    `json:"value"` // null if nothing is set
+	Text  string `json:"-"`
+	From  string `json:"from"`
+}
+
+// SettingValues lists what holds for this project, and which file says so.
+func (p *Project) SettingValues() ([]SettingValue, error) {
+	s, _, from, err := p.resolve()
+	if err != nil {
+		return nil, err
+	}
+	var out []SettingValue
+	for i, k := range ownerKeys {
+		out = append(out, SettingValue{k.name, k.value(s), k.text(s), from[i]})
+	}
+	return out, nil
+}
+
+// SettingWarnings names settings that don't do what they seem to.
+func (p *Project) SettingWarnings() ([]string, error) {
+	s, owner, _, err := p.resolve()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	if p.SettingsFile() == "" {
+		out = append(out, "there is no home directory, so Mola reads no settings.yaml: set HOME or MOLA_SETTINGS")
+	}
+	for _, k := range ownerKeys {
+		if asks := k.value(p.Settings.Asks); reflect.ValueOf(asks).IsNil() || reflect.DeepEqual(asks, k.value(owner)) {
+			continue
+		}
+		if reflect.DeepEqual(k.value(s), k.value(owner)) {
+			out = append(out, fmt.Sprintf("mola.yaml: settings.%s: %s has no effect: your own settings are stricter (%s)", k.name, k.text(p.Settings.Asks), k.text(owner)))
+		}
+	}
+	f, err := readOwnerFile(p.SettingsFile())
+	if err != nil {
+		return nil, err
+	}
+	unused, err := f.unused(p.Dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range unused {
+		out = append(out, fmt.Sprintf("%s:%d: projects: %s has no mola.yaml and no project of `mola projects` is below it; is the path right?", p.SettingsFile(), e.line, e.name))
+	}
+	if s.USDPerDay != nil {
+		out = append(out, p.unlimitedAgents()...)
+	}
+	return out, nil
+}
+
+// unused returns the entries that seem to be about no project. It looks only at
+// the directory itself, at dir and at the listed projects.
+func (f ownerFile) unused(dir string) ([]ownerEntry, error) {
+	var out []ownerEntry
+	for _, e := range f.projects {
+		if _, err := os.Stat(filepath.Join(e.dir, "mola.yaml")); err != nil {
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	refs, err := Projects()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range append(refs, ProjectRef{Dir: dir}) {
+		if _, err := os.Stat(filepath.Join(r.Dir, "mola.yaml")); err != nil {
+			continue
+		}
+		for _, used := range f.about(r.Dir) {
+			out = slices.DeleteFunc(out, func(e ownerEntry) bool { return e.dir == used.dir })
+		}
+	}
+	return out, nil
+}
+
+// unlimitedAgents warns about agents whose calls can cost any amount. With a
+// daily cap Mola then has to guess what a call will cost.
+func (p *Project) unlimitedAgents() []string {
+	var names []string
+	for _, u := range p.Uses() {
+		if a := p.Agents[u.Agent]; a.Limits.USD == nil && !p.Free(a) && !slices.Contains(names, u.Agent) {
+			names = append(names, u.Agent)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	slices.Sort(names)
+	return []string{fmt.Sprintf("agents without limits.usd: %s. The daily cap reserves $1 for each of their calls, or what their dearest one cost, and a call can end above it", strings.Join(names, ", "))}
+}
+
+// Free reports whether the agent calls no model: it uses the built-in echo.
+func (p *Project) Free(a Agent) bool {
+	_, own := p.Harnesses[a.Harness]
+	return a.Harness == "echo" && !own
+}
