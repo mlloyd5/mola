@@ -581,9 +581,10 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
-	if err = e.Store.StartInvocation(ctx, e.reservation(call, agent)); err != nil {
+	call = e.reservation(call, agent)
+	if err = e.Store.StartInvocation(ctx, call); err != nil {
 		if errors.Is(err, store.ErrBudget) || errors.Is(err, store.ErrDailyCap) {
-			err = e.refused(err, rs)
+			err = e.refused(err, call, rs)
 			rs.denied.Store(&err)
 		}
 		return harness.Result{}, agentName, err

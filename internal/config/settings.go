@@ -469,6 +469,9 @@ func (p *Project) SettingValues() ([]SettingValue, error) {
 	return out, nil
 }
 
+// NoSettingsFile says that the owner's settings can't be found.
+const NoSettingsFile = "there is no home directory, so Mola reads no settings.yaml and knows no daily cap from it: set HOME or MOLA_SETTINGS"
+
 // SettingWarnings names settings that don't do what they seem to.
 func (p *Project) SettingWarnings() ([]string, error) {
 	s, owner, _, err := p.resolve()
@@ -477,7 +480,7 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	}
 	var out []string
 	if p.SettingsFile() == "" {
-		out = append(out, "there is no home directory, so Mola reads no settings.yaml: set HOME or MOLA_SETTINGS")
+		out = append(out, NoSettingsFile)
 	}
 	for _, k := range ownerKeys {
 		if asks := k.value(p.Settings.Asks); reflect.ValueOf(asks).IsNil() || reflect.DeepEqual(asks, k.value(owner)) {
@@ -610,7 +613,7 @@ func (p *Project) unlimitedAgents() (out []string) {
 			cant = append(cant, u.Agent)
 		}
 	}
-	const guess = "The daily cap reserves $1 for each of their calls, or what their dearest one cost, and a call can end above it"
+	const guess = "The daily cap reserves $1 for each of their calls, or what their dearest one of the last 30 days cost, and a call can end above it"
 	if len(could) > 0 {
 		slices.Sort(could)
 		out = append(out, fmt.Sprintf("agents without limits.usd: %s. %s", strings.Join(could, ", "), guess))

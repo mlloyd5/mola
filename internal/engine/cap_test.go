@@ -160,6 +160,28 @@ func TestRoom(t *testing.T) {
 	}
 }
 
+// One dear call raises what its agent reserves. Whoever is stopped by that has to
+// learn why, since the cap itself looks far away.
+func TestDearCallExplainsItself(t *testing.T) {
+	withSettings(t, "project_usd_per_day: 20\n")
+	priced(t, "15")
+	e, fl := setupProject(t, claudeAgents, "limits: {max_cost_usd: 100}\nsteps:\n  x: {agent: a, prompt: hi, next: x}\n")
+	const why = "Mola reserves $15.00 for each call by a because one of them cost that much or more in the last 30 days"
+	if r, _ := runFlow(t, e, fl, nil); !r.HitDailyCap() || !strings.Contains(r.Error, why) {
+		t.Fatal(r.Error)
+	}
+	fl.Limits.MaxCostUSD = 1
+	if err := e.Room(t.Context(), fl); err == nil || !strings.Contains(err.Error(), why) {
+		t.Fatal(err)
+	}
+	// With a limit of its own the agent reserves that.
+	usd := 2.0
+	a := e.Project.Agents["a"]
+	a.Limits.USD = &usd
+	e.Project.Agents["a"] = a
+	must(t, e.Room(t.Context(), fl))
+}
+
 // spend records a call by another agent that cost usd today.
 func spend(t *testing.T, e *Engine, usd float64) {
 	t.Helper()

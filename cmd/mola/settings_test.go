@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticketdb"
 )
@@ -160,6 +161,31 @@ func TestMistakeInSettings(t *testing.T) {
 		var err error
 		if stderr := captureStderr(t, func() { _, err = mola(t, "", append([]string{"-C", dir}, args...)...) }); err != nil || strings.Contains(stderr, "unknown key") {
 			t.Errorf("%v: %v %q", args, err, stderr)
+		}
+	}
+}
+
+// A service can lack a home directory. Then nobody else would notice that the
+// cap is gone.
+func TestWithoutHomeStartingWorkWarns(t *testing.T) {
+	dir := flowProject(t)
+	t.Setenv("MOLA_SETTINGS", "")
+	t.Setenv("MOLA_PROJECTS", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	p, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan := secret.New(nil, nil)
+	for cmd, want := range map[string]bool{"run": true, "poll": true, "serve": true, "triage": true, "validate": false, "runs": false} {
+		out := captureStderr(t, func() {
+			if err := checkSettings(p, scan, cmd, nil); err != nil {
+				t.Error(cmd, err)
+			}
+		})
+		if strings.Contains(out, "knows no daily cap") != want {
+			t.Errorf("%s: %q", cmd, out)
 		}
 	}
 }

@@ -33,7 +33,13 @@ func needsSettings(cmd string, args []string) bool {
 // needs it if there is a mistake.
 func checkSettings(p *config.Project, scan *secret.Scanner, cmd string, args []string) error {
 	err := p.CheckSettings()
-	if err == nil || asksHelp(args) {
+	if asksHelp(args) {
+		return nil
+	}
+	if p.SettingsFile() == "" && cmd != "validate" && needsSettings(cmd, args) { // validate says it itself
+		fmt.Fprintln(os.Stderr, "warning: "+config.NoSettingsFile)
+	}
+	if err == nil {
 		return nil
 	}
 	if needsSettings(cmd, args) {
