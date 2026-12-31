@@ -264,7 +264,11 @@ func newAccepted(t *testing.T, settings, project string, reviewed bool, labels .
 	a.run = r.ID
 	_, err = s.Claim(ctx, ticketdb.Actor{Run: r.ID}, tk.ID, strconv.FormatInt(tk.Revision, 10))
 	b.check(err)
-	b.check(st.AddAcceptance(ctx, store.Acceptance{RunID: r.ID, Ticket: tk.ID, Commit: a.commit, ProjectHead: a.was, Reviewed: reviewed}))
+	db, err := sql.Open("sqlite", filepath.Join(b.dir, "db"))
+	b.check(err)
+	defer db.Close()
+	_, err = db.Exec("INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,at) VALUES(?,?,?,?,?,'')", r.ID, tk.ID, a.commit, a.was, reviewed)
+	b.check(err)
 	return a
 }
 

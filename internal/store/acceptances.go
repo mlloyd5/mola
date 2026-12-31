@@ -37,8 +37,8 @@ type Acceptance struct {
 	SettledAt   string `json:"settled_at,omitempty"`
 }
 
-func (s *Store) AddAcceptance(ctx context.Context, a Acceptance) error {
-	_, err := s.db.ExecContext(ctx, "INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,at) VALUES(?,?,?,?,?,?)",
+func addAcceptance(ctx context.Context, tx *sql.Tx, a Acceptance) error {
+	_, err := tx.ExecContext(ctx, "INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,at) VALUES(?,?,?,?,?,?)",
 		a.RunID, a.Ticket, a.Commit, a.ProjectHead, a.Reviewed, now())
 	return err
 }

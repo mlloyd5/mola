@@ -271,11 +271,17 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	fin := time.Now()
 	run.FinishedAt = &fin
 	// Record the outcome even if the parent context was cancelled.
-	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted); err != nil {
+	var accepted *store.Acceptance
+	if status == store.StatusSucceeded {
+		accepted = e.acceptance(ctx, rs)
+	}
+	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted, accepted); err != nil {
 		return run, rs.ctx, err
 	}
 	if status == store.StatusSucceeded {
-		e.accept(ctx, rs)
+		if accepted != nil {
+			e.settle(ctx, accepted)
+		}
 		if ctx.Err() == nil {
 			e.autoPromote(ctx, fl, rs)
 		}

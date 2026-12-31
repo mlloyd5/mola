@@ -3,6 +3,7 @@ package store
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestAcceptances(t *testing.T) {
@@ -12,13 +13,27 @@ func TestAcceptances(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	finish := func(run string, a Acceptance) error {
+		now := time.Now()
+		r := &Run{ID: run, Flow: "f", EventID: run, Status: StatusRunning, StartedAt: now}
+		if err := s.StartRun(ctx, r, ""); err != nil {
+			t.Fatal(err)
+		}
+		r.Status, r.FinishedAt = StatusSucceeded, &now
+		return s.Finalize(ctx, r, nil, false, &a)
+	}
 	for _, run := range []string{"r1", "r2"} {
-		if err := s.AddAcceptance(ctx, Acceptance{RunID: run, Ticket: "t-" + run, Commit: "abc", ProjectHead: "def", Reviewed: true}); err != nil {
+		if err := finish(run, Acceptance{RunID: run, Ticket: "t-" + run, Commit: "abc", ProjectHead: "def", Reviewed: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if s.AddAcceptance(ctx, Acceptance{RunID: "r1"}) == nil {
+	// The run ends together with it or not at all, or nobody would know that
+	// its ticket still has to follow.
+	if finish("r3", Acceptance{RunID: "r1"}) == nil {
 		t.Error("a run was accepted twice")
+	}
+	if r, err := s.LookupRun(ctx, "r3"); err != nil || r.Status != StatusRunning {
+		t.Error(r, err)
 	}
 	if err := s.SettleAcceptance(ctx, "r1", AcceptanceLeft, "it changed"); err != nil {
 		t.Fatal(err)

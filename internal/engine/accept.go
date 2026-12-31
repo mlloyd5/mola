@@ -297,23 +297,29 @@ func (e *Engine) ticketOf(rs *runState) string {
 	return id
 }
 
-// accept records the accepted work of a run that has succeeded, and lets its
-// ticket follow. The run is over, so nothing here can fail it.
-func (e *Engine) accept(ctx context.Context, rs *runState) {
+// acceptance is the accepted work of a run for a ticket, or nil. It is saved
+// together with the end of the run, or a crash between the two would leave the
+// ticket waiting for good.
+func (e *Engine) acceptance(ctx context.Context, rs *runState) *store.Acceptance {
 	id := e.ticketOf(rs)
 	if rs.accepted == nil || id == "" {
+		return nil
+	}
+	head, err := workspace.Head(context.WithoutCancel(ctx), e.Project.Dir)
+	if err != nil { // it is only for the record
+		e.Log.Warn("find the project's commit", "run", rs.ctx.RunID, "err", err)
+	}
+	return &store.Acceptance{RunID: rs.ctx.RunID, Ticket: id, Commit: rs.accepted.commit, ProjectHead: head, Reviewed: rs.accepted.review != nil}
+}
+
+// settle lets the ticket of accepted work follow. The run is over, so nothing
+// here can fail it, and what fails is tried again before the next poll.
+func (e *Engine) settle(ctx context.Context, a *store.Acceptance) {
+	if e.Settler == nil {
 		return
 	}
-	live := context.WithoutCancel(ctx)
-	head, err := workspace.Head(live, e.Project.Dir)
-	if err == nil {
-		err = e.Store.AddAcceptance(live, store.Acceptance{RunID: rs.ctx.RunID, Ticket: id, Commit: rs.accepted.commit, ProjectHead: head, Reviewed: rs.accepted.review != nil})
-	}
-	if err == nil && e.Settler != nil {
-		err = e.Settler.Settle(live)
-	}
-	if err != nil {
-		e.Log.Warn("the work was accepted, but its ticket is left to you", "run", rs.ctx.RunID, "ticket", id, "err", err)
+	if err := e.Settler.Settle(context.WithoutCancel(ctx)); err != nil {
+		e.Log.Warn("the work was accepted, but its ticket has not followed yet", "run", a.RunID, "ticket", a.Ticket, "err", err)
 	}
 }
 

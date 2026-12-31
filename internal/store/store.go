@@ -271,11 +271,11 @@ func (s *Store) StartRun(ctx context.Context, r *Run, token string) error {
 }
 
 func (s *Store) FinishRun(ctx context.Context, r *Run) error {
-	return s.Finalize(ctx, r, nil, false)
+	return s.Finalize(ctx, r, nil, false, nil)
 }
 
 // Finalize commits status, settlement and delivery outcome together.
-func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64, interrupted bool) error {
+func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64, interrupted bool, accepted *Acceptance) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -309,6 +309,11 @@ func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64,
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE inbox SET state=?,deadline=0,token='' WHERE run_id=? AND state='running'", outcome, r.ID); err != nil {
 		return err
+	}
+	if accepted != nil {
+		if err := addAcceptance(ctx, tx, *accepted); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
