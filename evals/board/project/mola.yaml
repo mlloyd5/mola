@@ -8,7 +8,7 @@ agents:
     access: edit
     isolate: true
     commands: ["./legacy *", "./try *"]
-    limits: {turns: 100, usd: 0.15}
+    limits: {turns: 100, usd: 0.03}
     timeout: 20m
   claims:
     <<: *worker

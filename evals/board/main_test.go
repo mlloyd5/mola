@@ -114,7 +114,7 @@ func TestSpendingStopsBeforeTheLimit(t *testing.T) {
 	for _, c := range []struct {
 		spent float64
 		want  bool
-	}{{0, true}, {5.5, true}, {5.56, false}, {7, false}} {
+	}{{0, true}, {5.8, true}, {5.9, false}, {7, false}} {
 		// A run that wasn't usable cost money too.
 		if _, ok := affordable([]Result{{CostUSD: c.spent / 2}, {CostUSD: c.spent / 2, Invalid: "x"}}, 6); ok != c.want {
 			t.Error(c.spent, ok)
@@ -137,5 +137,15 @@ func TestEachRepeatHasEveryCombination(t *testing.T) {
 	}
 	if len(plan) != 2*half || len(seen) != len(plan) {
 		t.Error(len(plan), len(seen))
+	}
+}
+
+func TestRunawayPieceIsStopped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "roman.py"), []byte("while True: pass\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, score, err := Score(t.Context(), dir, []tasks.Case{{Command: "roman", In: "1\n", Want: "I\n"}}); err != nil || score != 0 {
+		t.Error(score, err)
 	}
 }

@@ -21,7 +21,7 @@ A piece is run on 24 hidden inputs, and the score is the share of all 216 that c
 
 ## Run it
 
-**This calls real models and costs money.** Each call may use up to $0.15, and three calls make a run. `-max-usd` is required: no run starts that could end above it. A call can end slightly above its own limit. Sign in with `claude auth login` first. An API key in the environment isn't passed on.
+**This calls real models and costs money.** Each call may use about $0.03, and three calls make a run. That is a little less than the work needs, so a version that wastes less gets more done. `-max-usd` is required: no run starts that could end above it, counting $0.05 for each call. A call can end slightly above its own limit. Sign in with `claude auth login` first. An API key in the environment isn't passed on.
 
 ```bash
 cd evals/board

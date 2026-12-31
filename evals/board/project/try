@@ -5,6 +5,8 @@ if [ $# -ne 2 ]; then
 	echo "usage: ./try COMMAND FILE" >&2
 	exit 2
 fi
+# A program that never ends is stopped after 5 seconds of work.
+ulimit -t 5
 want=$(./legacy "$1" "$2"; echo .)
 got=$(python3 "out/$1.py" <"$2" 2>&1; echo .)
 if [ "$want" = "$got" ]; then

@@ -19,14 +19,14 @@ var tools = Task{
 		{Name: "roman", About: "Each line's number in Roman numerals.", Rules: []string{"zero", "negative", "bad"},
 			Run: perLine(func(l string, off Off) string {
 				n, err := strconv.Atoi(l)
-				if err != nil && !off["bad"] {
+				if (err != nil || abs(n) > 9999) && !off["bad"] {
 					return "?" + strconv.Itoa(len(l)) // its length
 				}
 				if n == 0 && !off["zero"] {
 					return "nulla"
 				}
 				s := ""
-				for m, i := abs(n), 0; m > 0; {
+				for m, i := min(abs(n), 9999), 0; m > 0; {
 					v := []int{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}[i]
 					if m < v {
 						i++
@@ -276,6 +276,7 @@ var tools = Task{
 					return ""
 				}
 				width, _ := strconv.Atoi(all[0])
+				width = max(width, 2) // a letter and a hyphen, or it never ends
 				var out []string
 				cur := ""
 				flush := func() {

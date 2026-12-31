@@ -28,7 +28,7 @@ import (
 
 const (
 	workers  = 3
-	callUSD  = 0.15 // limits.usd in project/mola.yaml
+	callUSD  = 0.05 // limits.usd in project/mola.yaml, and what a last reply can add
 	perPiece = 24   // hidden tests
 	testSeed = 20261231
 	seed     = 1 // of the samples
@@ -408,7 +408,7 @@ func Score(ctx context.Context, dir string, cases []tasks.Case) (map[string]floa
 			defer func() { <-slots }()
 			one, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(one, "python3", "-I", file)
+			cmd := exec.CommandContext(one, "sh", "-c", `ulimit -t 5; exec python3 -I "$0"`, file)
 			cmd.Dir, cmd.Env = empty, []string{"PATH=" + os.Getenv("PATH"), "PYTHONIOENCODING=utf-8", "PYTHONDONTWRITEBYTECODE=1"}
 			cmd.Stdin, cmd.WaitDelay = strings.NewReader(c.In), time.Second
 			out, err := cmd.Output()
