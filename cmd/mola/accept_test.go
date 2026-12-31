@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,6 +120,41 @@ func TestAcceptExample(t *testing.T) {
 	contains(t, c.refresh(), bad, "finding, not accepted", "finished; not accepted: high", why[len("high "):])
 	if tk := show(t, dir, mine); tk.Status != ticketdb.StatusOpen || tk.Revision != "1" {
 		t.Fatalf("%+v", tk)
+	}
+}
+
+// Without autonomy settings, validate is about the files alone.
+func TestValidateLeavesTheDatabaseAlone(t *testing.T) {
+	for _, settings := range []bool{false, true} {
+		dir := acceptExample(t, settings)
+		state := filepath.Join(dir, ".mola")
+		if err := errors.Join(os.MkdirAll(state, 0o755), os.WriteFile(filepath.Join(state, "mola.db"), []byte("this is no database, only text"), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := mola(t, "", "-C", dir, "validate"); (err != nil) != settings {
+			t.Errorf("settings %t: %v %s", settings, err, out)
+		}
+	}
+}
+
+// Turning close on settles what was accepted before, so the owner has to see it.
+func TestSettingsCountAcceptedWork(t *testing.T) {
+	dir := acceptExample(t, false)
+	ok(t, dir, "", "new", "Greet people by their whole name", "-type", "bug", "-label", "approved")
+	if out, err := mola(t, "", "-C", dir, "poll", "fix"); err != nil {
+		t.Fatal(err, out)
+	}
+	const line = "Mola closes 1 ticket with accepted work or moves it on"
+	if out, _ := mola(t, "", "-C", dir, "settings"); strings.Contains(out, line) {
+		t.Error(out)
+	}
+	ownSettings(t, "autonomy: {close: accepted}\n")
+	for _, cmd := range []string{"settings", "validate"} {
+		out, err := mola(t, "", "-C", dir, cmd)
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		contains(t, out, line)
 	}
 }
 

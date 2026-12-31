@@ -21,9 +21,23 @@ func approvable(ctx context.Context, p *config.Project, st *store.Store) ([]stri
 	return ids, err
 }
 
+// acceptedTickets counts those whose accepted work the settings let Mola settle
+// as soon as the project's checkout has it.
+func acceptedTickets(ctx context.Context, p *config.Project, st *store.Store) (int, error) {
+	if s, _ := p.SettingsNow(); st == nil || s.Autonomy.Close == nil || *s.Autonomy.Close != config.CloseAccepted {
+		return 0, nil
+	}
+	list, err := st.PendingAcceptances(ctx)
+	ids := map[string]bool{}
+	for _, a := range list {
+		ids[a.Ticket] = true
+	}
+	return len(ids), err
+}
+
 // autonomyLines say what Mola does with the project's tickets without asking.
 // There are none for a project whose settings and flows don't let it do any.
-func autonomyLines(p *config.Project, ids []string) []string {
+func autonomyLines(p *config.Project, ids []string, accepted int) []string {
 	var out []string
 	if s, _ := p.SettingsNow(); s.Autonomy.Approve.Any() {
 		const most = 10
@@ -36,27 +50,44 @@ func autonomyLines(p *config.Project, ids []string) []string {
 		}
 		out = append(out, line)
 	}
+	if accepted > 0 {
+		out = append(out, fmt.Sprintf("Mola closes %s with accepted work or moves it on, once the project's checkout has the commit, unless the ticket has changed", countTickets(accepted)))
+	}
 	return append(out, p.AcceptLines()...)
 }
 
 // readApprovable is approvable for a command that reads nothing else.
 func readApprovable(ctx context.Context, p *config.Project) ([]string, error) {
+	ids, _, err := readTickets(ctx, p)
+	return ids, err
+}
+
+// readTickets opens mola.db only if the settings let Mola do something.
+func readTickets(ctx context.Context, p *config.Project) (approves []string, accepted int, err error) {
+	s, _ := p.SettingsNow()
+	if !s.Autonomy.Approve.Any() && (s.Autonomy.Close == nil || *s.Autonomy.Close != config.CloseAccepted) {
+		return []string{}, 0, nil
+	}
 	st, err := openExisting(p)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if st != nil {
 		defer st.Close()
 	}
-	return approvable(ctx, p, st)
+	if approves, err = approvable(ctx, p, st); err != nil {
+		return nil, 0, err
+	}
+	accepted, err = acceptedTickets(ctx, p, st)
+	return approves, accepted, err
 }
 
 func readAutonomy(ctx context.Context, p *config.Project) ([]string, error) {
-	ids, err := readApprovable(ctx, p)
+	ids, accepted, err := readTickets(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	return autonomyLines(p, ids), nil
+	return autonomyLines(p, ids, accepted), nil
 }
 
 // accepted is what an accept step said, and what became of it since.

@@ -291,6 +291,20 @@ func TestNothingCommittedIsNotAccepted(t *testing.T) {
 	}
 }
 
+// The commits that the review covers can be from before the run.
+func TestReviewOfOlderCommitsIsNotAccepted(t *testing.T) {
+	flow := strings.Replace(acceptedFlow, "{{ .Steps.begin.Output }}", "{{ .Event.base }}", 1)
+	e, fl := commits(t, acceptedYAML, flow)
+	must(t, os.WriteFile(filepath.Join(e.Project.Dir, "owner.go"), []byte("1\n"), 0o644))
+	gitT(t, e.Project.Dir, "add", ".")
+	gitT(t, e.Project.Dir, "commit", "-qm", "by the owner")
+	ev := work("true", "", "", "")
+	ev["base"] = "HEAD~1"
+	if _, a := accepting(t, e, fl, ev); a.Accepted || !strings.Contains(strings.Join(a.Reasons, "\n"), "the run committed nothing in "+e.Project.Dir) {
+		t.Fatalf("%+v", a)
+	}
+}
+
 // A check can pass because of an edit in a submodule that Git is told to ignore.
 func TestIgnoredSubmoduleChangeIsNotAccepted(t *testing.T) {
 	e, fl := commits(t, acceptedYAML, acceptedFlow)

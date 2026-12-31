@@ -141,7 +141,11 @@ func readSettings(ctx context.Context, p *config.Project) (settingsShown, error)
 	if s.Approves, err = approvable(ctx, p, st); err != nil {
 		return s, err
 	}
-	s.Alone = append([]string{}, autonomyLines(p, s.Approves)...)
+	accepted, err := acceptedTickets(ctx, p, st)
+	if err != nil {
+		return s, err
+	}
+	s.Alone = append([]string{}, autonomyLines(p, s.Approves, accepted)...)
 	now, _ := p.SettingsNow()
 	if now.USDPerDay != nil {
 		left := max(0, *now.USDPerDay-s.Today.Counted())
