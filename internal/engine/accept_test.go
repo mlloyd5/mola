@@ -305,6 +305,37 @@ func TestReviewOfOlderCommitsIsNotAccepted(t *testing.T) {
 	}
 }
 
+// An earlier run's commits wait in a worktree until the owner merges them. A run
+// that finds them there and adds none has done nothing for its own ticket.
+func TestCommitsOfAnEarlierRunAreNotAccepted(t *testing.T) {
+	tree := filepath.Join(t.TempDir(), "tree")
+	flow := strings.NewReplacer("'{{ .Steps.begin.Output }}'", "main", "output: review\n", "output: review\n    workdir: '"+tree+"'\n",
+		"{checks: [tests],", "{workdir: '"+tree+"', checks: [tests],").Replace(acceptedFlow)
+	e, fl := commits(t, acceptedYAML, flow)
+	in := "cd " + tree + "; "
+	for i, c := range []struct {
+		build string
+		want  bool
+	}{
+		{"git worktree add -qb work " + tree + "; " + in + "echo 4 >>a.go; git commit -qam first", true},
+		{"true", false},
+		{in + "git checkout -q --detach", false},
+		{in + "git checkout -q -b other", false},
+		{in + "git branch -qf work main; echo 5 >>a.go; git commit -qam second", true},
+	} {
+		_, a := accepting(t, e, fl, work(c.build, "", "", ""))
+		if a.Accepted != c.want || !c.want && !strings.Contains(a.Reasons[0], "the run committed nothing in "+tree) {
+			t.Fatalf("%d: %+v", i, a)
+		}
+	}
+	// A commit that only a detached worktree has is as old.
+	gitT(t, tree, "checkout", "-q", "--detach")
+	gitT(t, tree, "branch", "-qD", "other")
+	if _, a := accepting(t, e, fl, work("true", "", "", "")); a.Accepted {
+		t.Fatalf("%+v", a)
+	}
+}
+
 // A check can pass because of an edit in a submodule that Git is told to ignore.
 func TestIgnoredSubmoduleChangeIsNotAccepted(t *testing.T) {
 	e, fl := commits(t, acceptedYAML, acceptedFlow)

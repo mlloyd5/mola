@@ -132,6 +132,7 @@ type runState struct {
 	review    *review        // while a step with output: review runs
 
 	projectHead string   // the project's commit at the start, for a flow with an accept step
+	tips        []string // what every branch and worktree was at then
 	accepted    *verdict // what the accept step found good, see accept.go
 }
 
@@ -202,8 +203,12 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	}
 
 	if slices.ContainsFunc(fl.Steps, func(st *config.Step) bool { return st.Kind == config.KindAccept }) {
-		if rs.projectHead, err = workspace.Head(ctx, e.Project.Dir); err != nil {
-			log.Warn("find the project's commit", "err", err) // the accept step fails if it needs it
+		if rs.projectHead, err = workspace.Head(ctx, e.Project.Dir); err == nil && rs.projectHead != "" {
+			rs.tips, err = workspace.Tips(ctx, e.Project.Dir)
+		}
+		if err != nil {
+			rs.projectHead = "" // the accept step fails if it needs it
+			log.Warn("find the project's commits", "err", err)
 		}
 	}
 
