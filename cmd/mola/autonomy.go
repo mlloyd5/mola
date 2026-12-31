@@ -9,6 +9,7 @@ import (
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 // approvable lists the tickets that the owner's settings approve now.
@@ -37,6 +38,36 @@ func autonomyLines(p *config.Project, ids []string) []string {
 		out = append(out, line)
 	}
 	return append(out, p.AcceptLines()...)
+}
+
+// deliverWarnings say why Mola could deliver no accepted work now, although the
+// settings allow it. They ask only the repository on this computer.
+func deliverWarnings(ctx context.Context, p *config.Project) []string {
+	how := p.Delivers()
+	if how == config.Never {
+		return nil
+	}
+	const key = "autonomy.deliver: "
+	var out []string
+	if how == config.DeliverMerge {
+		if err := workspace.CanMergeTree(ctx); err != nil {
+			out = append(out, key+err.Error())
+		}
+	}
+	origin, err := workspace.Origin(ctx, p.Dir)
+	switch {
+	case err != nil:
+		return append(out, key+"Mola can't push: "+err.Error())
+	case origin.Push == "":
+		return append(out, key+"the project has no remote origin, so nothing can be pushed")
+	}
+	switch branch, n, subjects, err := workspace.Unpushed(ctx, p.Dir); {
+	case err != nil:
+		out = append(out, key+"Mola can't compare the project with origin: "+err.Error())
+	case n > 0:
+		out = append(out, key+"nothing can be pushed now: "+workspace.UnpushedText(branch, n, subjects))
+	}
+	return out
 }
 
 // readApprovable is approvable for a command that reads nothing else.
@@ -99,10 +130,26 @@ func (a *accepted) why() string {
 		return "not accepted: " + strings.Join(a.Reasons, "; ")
 	case a.after != nil && a.after.State == store.AcceptanceLeft:
 		return "accepted, but Mola leaves the ticket to you: " + a.after.Reason
+	case a.after != nil && a.after.State == store.AcceptanceDone && a.after.Ticket == "":
+		return "accepted, and merged into the project's checkout too"
 	case a.after != nil && a.after.State == store.AcceptanceDone:
 		return "accepted, and Mola closed the ticket or moved it on"
+	case a.after != nil && a.after.Merged != "" && a.after.Reason != "":
+		return "accepted and " + waits(*a.after)
+	}
+	if a.Delivery != nil && a.Delivery.Reason != "" {
+		return "accepted. " + a.Left + " " + a.Delivery.String()
 	}
 	return "accepted. " + a.Left
+}
+
+// waits is for a merge on origin that the project's checkout doesn't have yet.
+func waits(a store.Acceptance) string {
+	out := "merged, waiting for your checkout"
+	if a.Reason != "" {
+		out += ": " + a.Reason
+	}
+	return out
 }
 
 func (a *accepted) lines() []string {
@@ -116,7 +163,10 @@ func (a *accepted) lines() []string {
 	if n := len(a.Low); n > 0 {
 		out = append(out, count(n, "low finding")+", see the review")
 	}
-	if a.Accepted && a.after != nil && a.after.State != store.AcceptancePending {
+	if a.Delivery != nil {
+		out = append(out, "delivery: "+a.Delivery.String())
+	}
+	if a.Accepted && a.after != nil && (a.after.State != store.AcceptancePending || a.after.Reason != "") {
 		return append(out, a.why())
 	}
 	return append(out, "left to you: "+a.Left)

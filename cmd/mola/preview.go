@@ -129,6 +129,9 @@ func stepText(p *config.Project, st *config.Step) []string {
 		if st.Accept.Review != "" {
 			text += ", and the review of step " + st.Accept.Review
 		}
+		if s, _ := p.SettingsNow(); s.Autonomy.Delivers() != config.Never && st.Accept.StaysHere() == "" {
+			text += "; then your settings let it deliver the work (" + s.Autonomy.Delivers() + ")"
+		}
 		return []string{text}
 	}
 	return command("score", st.Score)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/printable"
+	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
@@ -40,8 +41,15 @@ func cmdStatus(ctx context.Context, p *config.Project, st *store.Store, temp boo
 		}
 		rows, err := st.Active(ctx)
 		polls := map[string]store.PollError{}
+		var behind []store.Acceptance
 		if err == nil && !*asJSON {
 			polls, err = st.PollErrors(ctx)
+			if err == nil {
+				behind, err = st.PendingAcceptances(ctx)
+			}
+			if err == nil {
+				behind, err = server.Behind(ctx, p.Dir, behind)
+			}
 		}
 		if ctx.Err() != nil {
 			return nil
@@ -56,6 +64,11 @@ func cmdStatus(ctx context.Context, p *config.Project, st *store.Store, temp boo
 			err = json.NewEncoder(os.Stdout).Encode(rows)
 		} else {
 			err = printActivity(os.Stdout, rows, polls, time.Now())
+			for _, a := range behind {
+				if err == nil {
+					_, err = fmt.Println(displayName(fmt.Sprintf("run %s: %s", a.RunID, waits(a))))
+				}
+			}
 		}
 		if err != nil || !*watch {
 			return err

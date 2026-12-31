@@ -67,7 +67,7 @@ func TestSettingsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, strings.Join(strings.Fields(out), " "), "settings.yaml (there is none)", "project_usd_per_day no cap default", "autonomy.findings record default", "autonomy.violations stop default", "Today: $0.00 spent")
+	contains(t, strings.Join(strings.Fields(out), " "), "settings.yaml (there is none)", "project_usd_per_day no cap default", "autonomy.findings record default", "autonomy.violations stop default", "autonomy.deliver never default", "Today: $0.00 spent")
 	if strings.Contains(out, "left") || strings.Contains(out, "listed") {
 		t.Error(out)
 	}
