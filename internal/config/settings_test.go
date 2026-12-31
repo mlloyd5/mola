@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -307,6 +308,14 @@ func TestStricter(t *testing.T) {
 	}
 	if s := Stricter(OwnerSettings{}, OwnerSettings{}); s.USDPerDay != nil {
 		t.Error(*s.USDPerDay)
+	}
+}
+
+func TestEnvWarnings(t *testing.T) {
+	p := newOwner(t, "", "agents: {a: {harness: echo, env: {MOLA_RUN_ID: x, MOLA_MEMORY: 'off', HOME: /x, MOLA_SETTINGS: s}}, b: {harness: echo}}\n").load()
+	want := []string{"agent a: env: MOLA_RUN_ID has no effect, because Mola sets it itself", "agent a: env: MOLA_SETTINGS has no effect, because Mola sets it itself"}
+	if got := p.EnvWarnings(); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
 	}
 }
 

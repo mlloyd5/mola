@@ -279,7 +279,7 @@ func run(args []string) (result error) {
 		if err != nil {
 			return err
 		}
-		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings(), settings) {
+		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings(), proj.EnvWarnings(), settings) {
 			fmt.Fprintln(os.Stderr, "warning: "+displayName(w))
 		}
 		if *verbose {

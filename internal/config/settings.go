@@ -472,6 +472,18 @@ func (p *Project) SettingValues() ([]SettingValue, error) {
 // NoSettingsFile says that the owner's settings can't be found.
 const NoSettingsFile = "there is no home directory, so Mola reads no settings.yaml and knows no daily cap from it: set HOME or MOLA_SETTINGS"
 
+// EnvWarnings lists what an agent's env can't change.
+func (p *Project) EnvWarnings() (out []string) {
+	for _, name := range slices.Sorted(maps.Keys(p.Agents)) {
+		for _, key := range []string{"MOLA_PROJECT", "MOLA_RUN_ID", "MOLA_SETTINGS"} {
+			if _, ok := p.Agents[name].Env[key]; ok {
+				out = append(out, fmt.Sprintf("agent %s: env: %s has no effect, because Mola sets it itself", name, key))
+			}
+		}
+	}
+	return out
+}
+
 // SettingWarnings names settings that don't do what they seem to.
 func (p *Project) SettingWarnings() ([]string, error) {
 	s, owner, _, err := p.resolve()
