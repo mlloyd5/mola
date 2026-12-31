@@ -79,7 +79,7 @@ The first three cover the current project and every project in `mola projects`. 
 | `interrupted`, `stale` | A worker stopped reporting. Make sure that it is gone and see what it did, then use a key that the last line offers: `r` runs it again, `a` or `m` ends it without. See [the inbox](triggers.md#the-inbox) |
 | `quarantined` | `a` acknowledges an event that Mola can't use |
 | `failed` | `Enter` or `t` shows what went wrong. `x` hides the row. For a ticket, the keys are those of `review` |
-| `review` | Read the result with `Enter`. `c` accepts it and closes the ticket, `a` sends it to the next [stage](plans.md#stages), `r` lets it run again |
+| `review` | Read the result with `Enter`. If the flow ends with an [accept step](autonomy.md#the-accept-step), the row says whether it accepted the work, and why not. `c` accepts it and closes the ticket, `a` sends it to the next [stage](plans.md#stages), `r` lets it run again |
 | `winner` | `d` shows the patch, `p` [promotes](experiments.md) it |
 | `unrouted`, `council` | A ticket has no flow. Change the ticket or the rules, or see [Routing by council](councils.md#outages) |
 | `approval` | `Enter` goes to the tickets that wait for approval |

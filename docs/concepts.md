@@ -36,7 +36,7 @@ This page explains the words that the rest of the site uses, in the order you me
 
 **Flow.** A file in `flows/` that says what to do, as steps. The file's name is the flow's name: `flows/review.yaml` is the flow `review`. A flow can also have a trigger and limits.
 
-**Step.** One node of a flow. A step asks an agent (a prompt step), runs a command (`shell`), decides yes or no (`gate`), rates something with a number (`score`), or makes several attempts at once (`parallel`). An **edge** such as `next`, `then` or `else` says which step follows. An edge may go back to an earlier step, so a flow can loop. Each time a run executes a step is a **visit**. See [Flows and steps](flows.md).
+**Step.** One node of a flow. A step asks an agent (a prompt step), runs a command (`shell`), decides yes or no (`gate`), rates something with a number (`score`), makes several attempts at once (`parallel`), or says whether committed work can be accepted (`accept`). An **edge** such as `next`, `then` or `else` says which step follows. An edge may go back to an earlier step, so a flow can loop. Each time a run executes a step is a **visit**. See [Flows and steps](flows.md).
 
 **Run.** One execution of a flow. It has an ID such as `20261225-091829-6b4af0`: the date and time in UTC, and a random part. Mola records each step of a run with its output and cost. Read it later with `mola show <run-id>`.
 
@@ -66,13 +66,13 @@ You need none of this for `mola run`. It is for work that you write down first a
 
 **Route.** A rule in `mola.yaml` that picks a ticket's flow by type, label or priority. The first rule that matches wins. `mola route` shows where each open ticket would go.
 
-**Approval.** Your permission for a ticket to run in the flow it goes to now. It is a label, `approved` unless you choose another. No ticket runs without it. If a change sends the ticket to another flow, you have to approve it again. See [Tickets and routing](tickets.md).
+**Approval.** Your permission for a ticket to run in the flow it goes to now. It is a label, `approved` unless you choose another. No ticket runs without it. [Your settings](autonomy.md) can give it in your place. If a change sends the ticket to another flow, you have to approve it again. See [Tickets and routing](tickets.md).
 
 **Plan.** A file in `plans/` whose **tasks** become tickets when you apply it. A task can wait for others. The plan's own ticket is an **epic**: it groups the others and never runs. If work passes through several flows, such as building and then reviewing, each of these is a **stage**. See [Plans](plans.md).
 
 **Council.** A flow in which several agents judge a ticket, for example its effort, so that routes can use the verdict. It chooses a flow. It doesn't approve anything. See [Routing by council](councils.md).
 
-A finished run doesn't close its ticket. The ticket waits until you accept the work, with `mola advance` or `mola ticket close`, or let it run again.
+A finished run doesn't close its ticket. The ticket waits until you accept the work, with `mola advance` or `mola ticket close`, or let it run again. If you allow it, Mola closes the ticket of work that an [accept step](autonomy.md#the-accept-step) has accepted.
 
 ## Several attempts
 
@@ -122,7 +122,7 @@ Put `.mola/` in `.gitignore`. It can hold prompts, answers and code. **If you de
 ## What Mola never does by itself
 
 - **Merge or push.** Agents' changes stay in your checkout, or in a worktree with its own Git branch.
-- **Approve a ticket, or close one.** Runs can create tickets, but those wait for you like any other.
+- **Approve a ticket, or close one**, unless [your settings](autonomy.md) tell it to. Runs can create tickets, but those wait for you like any other.
 - **Act on a finding.** What a reviewer reports is saved. Whether something is done about it is up to your flow and you.
 - **Undo an agent's change.** If an agent breaks its limits, the call fails and names the files. They stay as the agent left them, for you to look at.
 

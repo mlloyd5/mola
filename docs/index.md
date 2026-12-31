@@ -65,7 +65,7 @@ steps:
 ## What it doesn't do
 
 - **It isn't a sandbox.** Agents and commands run as you, with your files and your network. Read [Security](security.md) before you leave it alone.
-- **It doesn't merge, push, approve or close anything by itself.** See [what Mola never does](concepts.md#what-mola-never-does-by-itself).
+- **It doesn't merge or push by itself**, and approves or closes a ticket only if [your settings](autonomy.md) say so. See [what Mola never does](concepts.md#what-mola-never-does-by-itself).
 - **It runs on one machine.** Tickets and history belong to one checkout and aren't shared with others.
 - It has no Windows version, and its adapters for Codex and Antigravity [have never run with the real CLIs](vendors.md).
 

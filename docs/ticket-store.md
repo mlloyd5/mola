@@ -177,7 +177,7 @@ CREATE TABLE IF NOT EXISTS ticket_events(
   ticket_id TEXT NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
   revision  INTEGER NOT NULL,        -- the ticket's revision after the change
   at        TEXT NOT NULL,
-  actor     TEXT NOT NULL,           -- 'operator', 'mola:<run-id>', or a name
+  actor     TEXT NOT NULL,           -- 'operator', 'mola:<run-id>', 'settings', or a name
   kind      TEXT NOT NULL CHECK(kind IN
             ('create','edit','label','unlabel','link','unlink','claim',
              'release','close','reopen','defer','note')),
@@ -262,8 +262,9 @@ All writes go through one function in a new package `internal/ticketdb`:
 func (s *Store) change(ctx context.Context, id string, g ticket.Guard, by Actor,
 	kind string, text []string, fn func(tx *sql.Tx, t *Ticket) (data map[string]any, err error)) (Ticket, error)
 
-// Actor is who writes. Run is MOLA_RUN_ID, or "" for the operator.
-type Actor struct{ Run string }
+// Actor is who writes. Run is MOLA_RUN_ID, or "" for the operator. Settings is
+// a third one: Mola, for the owner's settings.
+type Actor struct{ Run string; settings bool }
 ```
 
 In order: scan `text` (every new title, description, acceptance, note and
@@ -372,6 +373,19 @@ ticket from the run, moves its `stage:` label and removes the approval, and
 records `stage_from`, `stage_to` and `approval_removed`. With `-approve`, a
 `label` event with the new flow follows in the same transaction. No event
 kind or table was added for either.
+
+### What the settings may write
+
+With [`autonomy`](autonomy.md) in the owner's settings, Mola writes as the
+actor `settings`. It is neither a run nor the operator, and may only add the
+approval label, close, advance and release. An approval by it counts only
+while the ticket still matches the settings, which `ticket.Decide` and `claim`
+both check; the operator's approval replaces it. `mola.db` keeps what an accept
+step accepted in the table `acceptances`, as `pending`, `done` or `left` with a
+reason. The closing transaction checks again that the ticket is held by that
+run and that nobody has edited, labelled or linked it since the claim, and
+records the run and the commit in the event. So a second try after a crash
+finds that it is done.
 
 ### What a run may write
 
