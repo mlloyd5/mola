@@ -103,7 +103,7 @@ The output is JSON: `accepted`, `commit`, `reasons`, `checks`, `low`, and `left`
 - **The project's checkout has the accepted commit.** Closing a ticket starts those that [wait for it](tickets.md#links-and-waiting), and they start from this checkout. If the work is on another Git branch, merge it: `mola serve` looks again before each time it asks for tickets, so your `git merge` or `git pull` is all it takes.
 - **Nobody has changed the ticket since the run claimed it.** After an edit, a label or a link, or if you released it, Mola leaves it to you. Notes don't count.
 
-With [stages](plans.md#stages), the ticket goes on to the next stage instead, as with `mola advance`, and is closed after the last one. Each stage needs an approval of its own, from you or from `approve`. A stage may do without a review, but no ticket is closed without one.
+With [stages](plans.md#stages), the ticket goes on to the next stage instead, as with `mola advance`, and is closed after the last one. Each stage needs an approval of its own, from you or from `approve`. A stage may do without a review, but no ticket is closed without one. A ticket without a stage label waits for you, unless its flow [shows that the first stage is done](plans.md#stages).
 
 Your settings are read again at the moment of closing. If they say `never` by then, nothing happens, and if you allow it again later, the ticket follows then.
 

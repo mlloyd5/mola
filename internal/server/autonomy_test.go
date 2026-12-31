@@ -357,6 +357,16 @@ func TestSettlerAdvances(t *testing.T) {
 	a.git("merge", "-q", "--ff-only", "work")
 	a.check(a.settler.Settle(t.Context()))
 	a.want(ticketdb.StatusInProgress, store.AcceptanceLeft, "nobody reviewed the work")
+
+	// A flow that both stages use has done nobody knows which. In the first
+	// one, it would do the same work again.
+	a = newAccepted(t, "autonomy: {close: accepted}\n", stages, true)
+	a.git("merge", "-q", "--ff-only", "work")
+	a.check(a.settler.Settle(t.Context()))
+	a.want(ticketdb.StatusInProgress, store.AcceptanceLeft, "it has no stage label")
+	if got := get(t, a.s, a.id); !slices.Equal(got.Labels, []string{"approved"}) {
+		t.Fatal(got.Labels)
+	}
 }
 
 // One that can't be settled doesn't keep the others.

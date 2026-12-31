@@ -168,7 +168,11 @@ func (s *Settler) settle(ctx context.Context, db *ticketdb.Store, a store.Accept
 	}
 	stage, err := db.Accept(ctx, a.Ticket, ticketdb.Accepted{Run: a.RunID, Commit: a.Commit, Reviewed: a.Reviewed, Allowed: s.allowed,
 		Next: func(t ticket.Ticket) (from, to string, err error) {
-			from, to, _, err = ticket.NextStage(s.Project, t, run.Flow)
+			from, to, did, err := ticket.NextStage(s.Project, t, run.Flow)
+			if err == nil && from == "" && did == "" {
+				// In the first stage, the same flow could do all of it again.
+				err = fmt.Errorf("it has no stage label, so Mola can't tell which stage is done: close it if all of it is, or move it on with mola advance %s", t.ID)
+			}
 			return from, to, err
 		}})
 	var left *ticketdb.LeftError
