@@ -181,7 +181,8 @@ func reader(f func(recs []record, off Off, p func(string, ...any))) func(string,
 	}
 }
 
-func ledgerInput(r *rand.Rand, rules map[string]bool, refunds bool) string {
+func ledgerInput(r *rand.Rand, rules map[string]bool, command string) string {
+	refunds := command == "refunds"
 	names := []string{"Baker", "Cole", "Drew", "Usher", "Young"}
 	var out []string
 	id := 100
@@ -196,8 +197,14 @@ func ledgerInput(r *rand.Rand, rules map[string]bool, refunds bool) string {
 		return ""
 	}
 	amount := func() string { return fmt.Sprintf("%d.%02d", 1+r.IntN(900), r.IntN(100)) + sign() }
-	year := func() int { return 98 }
-	edge := func() int { return pick(r, 95, 98, 99) } // for records that don't count
+	// Records that count have the same years as those that don't, or it looks as
+	// if the year made the difference. A new year is a special case of running.
+	year := func() int { return pick(r, 98, 98, 98, 95, 99) }
+	edge := func() int { return pick(r, 95, 98, 99) }
+	if command == "running" {
+		year = func() int { return 98 }
+		edge = year
+	}
 	plain := func() string { return rec(year(), amount(), pick(r, names...), pick(r, "food", "rent", "fuel")) }
 	for range 6 {
 		out = append(out, plain())
@@ -226,7 +233,7 @@ func ledgerInput(r *rand.Rand, rules map[string]bool, refunds bool) string {
 		},
 		"rate": func() string { return rec(year(), "E"+amount(), pick(r, names...), "food") },
 		"monthend": func() string {
-			l := rec(pick(r, 96, 99), amount(), pick(r, names...), "fuel")
+			l := rec(pick(r, 94, 99), amount(), pick(r, names...), "fuel")
 			return l[:8] + "00" + l[10:]
 		},
 		"fold":     func() string { return rec(year(), amount(), strings.ToUpper(pick(r, names...)), "fuel") },
@@ -251,7 +258,7 @@ func ledgerInput(r *rand.Rand, rules map[string]bool, refunds bool) string {
 
 func ledgerCommand(name, about, rules string, f func([]record, Off, func(string, ...any))) Command {
 	return Command{Name: name, About: about, Run: reader(f), Rules: strings.Fields(rules), Input: func(r *rand.Rand, rules map[string]bool) string {
-		return ledgerInput(r, rules, name == "refunds")
+		return ledgerInput(r, rules, name)
 	}}
 }
 

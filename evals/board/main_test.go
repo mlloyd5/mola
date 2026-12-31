@@ -19,7 +19,10 @@ echo "$*" >>"$MOLA_PROJECT/.mola/args"
 mkdir -p out
 case $MOLA_AGENT in
 split) names=$(printf '%s\n' "$prompt" | sed -n '/Yours are:/{n;s/[,.]//g;p;}') ;;
-*) names="roman duration pack versions column expand check wrap table" ;;
+*) # Like some real workers, one asks for all of them first.
+	mola board claim "$MOLA_RUN_ID" roman >/dev/null 2>&1 && mola board claim "$MOLA_RUN_ID" wrap >/dev/null 2>&1 && exit 9
+	mola board release "$MOLA_RUN_ID" roman >/dev/null 2>&1
+	names="roman duration pack versions column expand check wrap table" ;;
 esac
 for n in $names; do
 	if [ "$MOLA_AGENT" != split ]; then

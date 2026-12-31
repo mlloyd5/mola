@@ -1,7 +1,10 @@
 description: Workers claim the next free piece, but can't talk
 memory: off
-limits: {max_steps: 1, max_cost_usd: 0.60}
+limits: {max_steps: 2, max_cost_usd: 0.60}
 steps:
+  pieces:
+    shell: '"$MOLA_BIN" board add "$MOLA_RUN_ID" {{ .Vars.names }}'
+    next: work
   work:
     parallel:
       agent: claims
@@ -29,7 +32,10 @@ steps:
         There are three workers, and the pieces are the nine commands. Take one
         after the other:
           mola board claim {{ .RunID }} NAME       take a piece. If it fails, another
-                                                   worker has it or it is done: try the next
+                                                   worker has it or it is done, and you
+                                                   see which ones are free
           mola board done {{ .RunID }} NAME done   when you have finished it
           mola board claims {{ .RunID }}           who has what
+        You can have one piece at a time. When yours is as good as you can cheaply
+        make it, finish it, even if it is only partly right, and take the next.
         Work only on pieces that are yours. Stop when none is left.

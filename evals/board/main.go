@@ -266,7 +266,7 @@ func addVars(file string, t tasks.Task) error {
 		names = append(names, c.Name)
 	}
 	b, err := json.Marshal(map[string]string{"task": about.String(),
-		"first": strings.Join(names[:3], ", "), "second": strings.Join(names[3:6], ", "), "third": strings.Join(names[6:], ", ")})
+		"first": strings.Join(names[:3], ", "), "second": strings.Join(names[3:6], ", "), "third": strings.Join(names[6:], ", "), "names": strings.Join(names, " ")})
 	if err != nil {
 		return err
 	}

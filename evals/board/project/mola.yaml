@@ -12,7 +12,7 @@ agents:
     timeout: 20m
   claims:
     <<: *worker
-    commands: ["./legacy *", "./try *", "mola board claim *", "mola board done *", "mola board claims *"]
+    commands: ["./legacy *", "./try *", "mola board claim *", "mola board done *", "mola board claims *", "mola board release *"]
   board:
     <<: *worker
     commands: ["./legacy *", "./try *", "mola board *"]
