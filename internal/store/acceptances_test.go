@@ -23,7 +23,7 @@ func TestAcceptances(t *testing.T) {
 		return s.Finalize(ctx, r, nil, false, &a)
 	}
 	for _, run := range []string{"r1", "r2"} {
-		if err := finish(run, Acceptance{RunID: run, Ticket: "t-" + run, Commit: "abc", ProjectHead: "def", Reviewed: true}); err != nil {
+		if err := finish(run, Acceptance{RunID: run, Ticket: "t-" + run, Commit: "abc", ProjectHead: "def", Reviewed: true, Merged: "123", Base: "main"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -41,8 +41,15 @@ func TestAcceptances(t *testing.T) {
 	if err := s.SettleAcceptance(ctx, "r1", AcceptanceDone, ""); err != nil { // too late
 		t.Fatal(err)
 	}
+	// Why the project's checkout has to wait is only about a pending one.
+	for _, run := range []string{"r1", "r2"} {
+		if err := s.HoldAcceptance(ctx, run, "a run is going on"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	pending, err := s.PendingAcceptances(ctx)
-	if err != nil || len(pending) != 1 || pending[0].RunID != "r2" || pending[0].Commit != "abc" || !pending[0].Reviewed || pending[0].State != AcceptancePending {
+	if err != nil || len(pending) != 1 || pending[0].RunID != "r2" || pending[0].Commit != "abc" || !pending[0].Reviewed || pending[0].State != AcceptancePending ||
+		pending[0].Merged != "123" || pending[0].Base != "main" || pending[0].Reason != "a run is going on" {
 		t.Fatal(pending, err)
 	}
 	if a, err := s.Acceptance(ctx, "r1"); err != nil || a.State != AcceptanceLeft || a.Reason != "it changed" || a.SettledAt == "" {
