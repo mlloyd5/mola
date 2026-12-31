@@ -143,15 +143,24 @@ func (s *Store) HeldBack(ctx context.Context, id string) (bool, error) {
 	return false, nil
 }
 
-// TakeBack releases a ticket that run holds if it was the settings that
-// approved it, with a note that says why. It reports whether it did.
-func (s *Store) TakeBack(ctx context.Context, id, run, note string) (bool, error) {
+// TakeBack lets a ticket that the settings approved start again after run, which
+// got it as event, was ended: with a note that says why, it releases the ticket
+// if the run holds it. If the run ended before its claim, the note is enough,
+// since every change makes a new event. It reports whether it did either.
+func (s *Store) TakeBack(ctx context.Context, id, run, event, note string) (bool, error) {
 	t, err := s.Get(ctx, id)
-	if err != nil || !holds(Actor{Run: run}, &t) || t.ApprovedBy != Settings.String() {
+	if err != nil || t.ApprovedBy != Settings.String() {
 		return false, err
 	}
-	g := ticket.Guard{Revision: fmt.Sprint(t.Revision)}
-	_, err = s.change(ctx, id, g, Settings, "release", []string{note}, release(Settings, id, note))
+	kind, change := "release", release(Settings, id, note)
+	switch {
+	case holds(Actor{Run: run}, &t):
+	case t.Status == StatusOpen && s.Source().EventID(t.Common()) == event:
+		kind, change = "note", func(*sql.Tx, *Ticket) (map[string]any, error) { return map[string]any{"note": note}, nil }
+	default:
+		return false, nil
+	}
+	_, err = s.change(ctx, id, ticket.Guard{Revision: fmt.Sprint(t.Revision)}, Settings, kind, []string{note}, change)
 	return err == nil, err
 }
 

@@ -185,9 +185,10 @@ func TestFilerKnowsTheTicketOfARun(t *testing.T) {
 	}
 }
 
+const cappedFlow = "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 2}\nsteps:\n  s: {agent: a, prompt: hi, next: t}\n  t: {agent: a, prompt: hi}\n"
+
 // A run that the cap ends gives a ticket back only if the settings gave it.
 func TestCapReleasesWhatTheSettingsApproved(t *testing.T) {
-	const cappedFlow = "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 2}\nsteps:\n  s: {agent: a, prompt: hi, next: t}\n  t: {agent: a, prompt: hi}\n"
 	for _, bySettings := range []bool{true, false} {
 		own(t, "project_usd_per_day: 1.5\nautonomy: {approve: {type: bug}}\n")
 		b, s := newNativeFiles(t, map[string]string{
@@ -217,6 +218,36 @@ func TestCapReleasesWhatTheSettingsApproved(t *testing.T) {
 		if err != nil || bySettings != (len(failures) == 0) {
 			t.Fatal(failures, err)
 		}
+	}
+}
+
+// The ticket starts again also if the run hadn't claimed it yet, once there is
+// money again.
+func TestCapBeforeTheClaim(t *testing.T) {
+	const settings = "project_usd_per_day: 1.5\nautonomy: {approve: {type: bug}}\n"
+	own(t, settings)
+	b, s := newNativeFiles(t, map[string]string{
+		"mola.yaml":      "agents: {a: {harness: h}}\nharnesses: {h: {command: [cat]}}\nroutes: [{match: {type: bug}, flow: fix}]\n",
+		"flows/fix.yaml": cappedFlow,
+	}, func(src ticket.Source) ticket.Source { return src })
+	id := b.filed(s, "bug").ID
+	b.age()
+	runs, err := b.srv.PollOnce(t.Context(), b.srv.Engine.Project.Flows["fix"], b.poll["fix"])
+	if len(runs) != 1 || !runs[0].HitDailyCap() || err != nil && !errors.Is(err, store.ErrDailyCap) {
+		t.Fatal(runs, err)
+	}
+	events, err := s.Events(t.Context(), id)
+	b.check(err)
+	if e := events[len(events)-1]; e.Kind != "note" || e.Actor != "settings" || !strings.Contains(string(e.Data), runs[0].ID) {
+		t.Fatal(events)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(b.dir, "db"))
+	b.check(err)
+	defer db.Close()
+	_, err = db.Exec("DELETE FROM invocations") // the next day
+	b.check(err)
+	if b.run("fix") != 1 {
+		t.Fatal("it doesn't start again")
 	}
 }
 

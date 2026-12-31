@@ -88,7 +88,7 @@ func (s *Server) approve(ctx context.Context, fl *config.Flow) error {
 	return err
 }
 
-// takeBack releases the ticket of a run that the daily cap ended, if it was the
+// takeBack returns the ticket of a run that the daily cap ended, if it was the
 // settings that approved it: nobody is there to do so, and it can start again
 // when there is money again.
 func (s *Server) takeBack(ctx context.Context, fl *config.Flow, r *store.Run, id string) error {
@@ -100,7 +100,7 @@ func (s *Server) takeBack(ctx context.Context, fl *config.Flow, r *store.Run, id
 		return err
 	}
 	defer db.Close()
-	released, err := db.TakeBack(ctx, id, r.ID, fmt.Sprintf("The daily cap ended run %s. Your settings approved this ticket, so it starts again once there is room under the cap", r.ID))
+	released, err := db.TakeBack(ctx, id, r.ID, r.EventID, fmt.Sprintf("The daily cap ended run %s. Your settings approved this ticket, so it starts again once there is room under the cap", r.ID))
 	if err != nil || !released {
 		return err
 	}

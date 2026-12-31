@@ -491,17 +491,17 @@ func TestTakeBack(t *testing.T) {
 	ctx, none := t.Context(), ticket.Guard{}
 	o := newOwned(t, bugs, "")
 	mine := o.held()
-	if done, err := o.TakeBack(ctx, mine.ID, "r1", "cap"); done || err != nil {
+	if done, err := o.TakeBack(ctx, mine.ID, "r1", "", "cap"); done || err != nil {
 		t.Fatal("released what the operator approved", err)
 	}
 	tk := mustCreate(t, o.Store, Operator, New{Title: "b", Type: "bug"})
 	tk, err := o.Approve(ctx, Settings, tk.ID, "fix", none)
 	o.must(tk, err)
 	o.must(o.Claim(ctx, run2, tk.ID, rev(tk)))
-	if done, err := o.TakeBack(ctx, tk.ID, "r1", "cap"); done || err != nil {
+	if done, err := o.TakeBack(ctx, tk.ID, "r1", "", "cap"); done || err != nil {
 		t.Fatal("released the ticket of another run", err)
 	}
-	if done, err := o.TakeBack(ctx, tk.ID, "r2", "The cap ended it"); !done || err != nil {
+	if done, err := o.TakeBack(ctx, tk.ID, "r2", "", "The cap ended it"); !done || err != nil {
 		t.Fatal(done, err)
 	}
 	got, err := o.Get(ctx, tk.ID)
