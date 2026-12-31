@@ -50,7 +50,7 @@ Your settings approve 1 ticket now, and mola serve starts them: shop-ui9r
 | Key | Default | Meaning |
 |---|---|---|
 | `project_usd_per_day` | no cap | The most dollars that the agent calls of one project may cost in a day. More than 0 |
-| `autonomy.approve` | `never` | Which tickets Mola [approves](autonomy.md#approve-tickets), see below. Needs a daily cap |
+| `autonomy.approve` | `never` | Which tickets Mola [approves](autonomy.md#approve-tickets), see below. Needs a daily cap in `settings.yaml` too |
 | `autonomy.close` | `never` | `accepted` lets Mola [close tickets](autonomy.md#close-tickets) whose work an accept step has accepted, or send them to their next stage |
 | `autonomy.findings` | `record` | `fix` lets a review step with a [`fix`](#fix-rounds-after-a-review) go there once. With `record`, findings are only saved |
 | `autonomy.violations` | `stop` | `retry` lets a parallel step [run once more](#another-try-after-a-forbidden-change) if all its branches made a forbidden change, only in their own worktrees. With `stop`, the step fails |

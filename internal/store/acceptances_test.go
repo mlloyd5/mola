@@ -35,10 +35,10 @@ func TestAcceptances(t *testing.T) {
 	if r, err := s.LookupRun(ctx, "r3"); err != nil || r.Status != StatusRunning {
 		t.Error(r, err)
 	}
-	if err := s.SettleAcceptance(ctx, "r1", AcceptanceLeft, "it changed"); err != nil {
+	if did, err := s.SettleAcceptance(ctx, "r1", AcceptanceLeft, "it changed"); err != nil || !did {
 		t.Fatal(err)
 	}
-	if err := s.SettleAcceptance(ctx, "r1", AcceptanceDone, ""); err != nil { // too late
+	if did, err := s.SettleAcceptance(ctx, "r1", AcceptanceDone, ""); err != nil || did { // too late
 		t.Fatal(err)
 	}
 	pending, err := s.PendingAcceptances(ctx)

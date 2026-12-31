@@ -124,6 +124,10 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 		return nil, err
 	}
 	switch {
+	case start == commit:
+		// A review can still have covered commits: those from before the run.
+		v.refuse("the run committed nothing in %s; if it worked in another directory, name that as workdir in accept", dir)
+		return v, nil
 	case base != "":
 		// A second round may have looked only at what came after the first.
 		all, err := workspace.Contains(ctx, dir, start, base)
@@ -134,9 +138,6 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 			v.refuse("the review covers only the commits since %.12s, and the run began at %.12s", base, start)
 			base = start
 		}
-	case start == commit:
-		v.refuse("the run committed nothing in %s; if it worked in another directory, name that as workdir in accept", dir)
-		return v, nil
 	default:
 		base = start
 	}

@@ -180,15 +180,21 @@ func (s *Settler) settle(ctx context.Context, db *ticketdb.Store, a store.Accept
 	case errors.Is(err, errNotAllowed):
 		return nil
 	case errors.As(err, &left):
-		s.Log.Info("accepted work is left to you", "ticket", a.Ticket, "run", a.RunID, "why", left.Why)
-		return s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceLeft, left.Why)
+		did, err := s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceLeft, left.Why)
+		if did {
+			s.Log.Info("accepted work is left to you", "ticket", a.Ticket, "run", a.RunID, "why", left.Why)
+		}
+		return err
 	case err != nil:
 		return err
 	}
-	s.Log.Info("accepted by your settings", "ticket", a.Ticket, "run", a.RunID, "stage", stage)
 	// The run succeeded, but an earlier one for the ticket may not have.
 	if err := s.Store.Settle(ctx, a.Ticket, a.RunID); err != nil {
 		return err
 	}
-	return s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceDone, "")
+	did, err := s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceDone, "")
+	if did { // or another process says it
+		s.Log.Info("accepted by your settings", "ticket", a.Ticket, "run", a.RunID, "stage", stage)
+	}
+	return err
 }

@@ -406,7 +406,8 @@ func (p *Project) resolve() (s, owner OwnerSettings, from []string, err error) {
 			from[i] = fromProject
 		}
 	}
-	if err := s.needsCap(); err != nil {
+	// A cap in mola.yaml isn't enough: the project would decide what it may cost.
+	if err := owner.needsCap(); err != nil && s.Autonomy.Approve.Any() {
 		return Stricter(allOff(), p.Settings.Asks), allOff(), nil, fmt.Errorf("%s: %w", p.SettingsFile(), err)
 	}
 	return s, owner, from, nil
