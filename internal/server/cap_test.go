@@ -28,7 +28,7 @@ func (c *counter) Poll(_ context.Context, cursor string) ([]event.Event, string,
 	return []event.Event{{ID: "after-" + cursor}}, strconv.Itoa(c.polls), nil
 }
 
-// cap writes the settings.yaml of this test.
+// setCap writes the settings.yaml of this test.
 func setCap(t *testing.T, usd string) {
 	t.Helper()
 	path := os.Getenv("MOLA_SETTINGS")
@@ -185,9 +185,16 @@ func TestCouncilWithoutRoomIsNotAnAttempt(t *testing.T) {
 			t.Fatal(n, err)
 		}
 	}
-	c.want(first, ticket.Unapproved, "fix")
-	if tk, _ := c.read(second); tk.Council.Tries != 0 || tk.Council.Note != "" || len(c.runs("triage")) != 1 {
-		t.Fatalf("%+v, %d runs", tk.Council, len(c.runs("triage")))
+	judged := 0
+	for _, id := range []string{first, second} { // which comes first is open
+		if tk, d := c.read(id); d.State == ticket.Unapproved {
+			judged++
+		} else if d.State != ticket.Triaging || tk.Council.Tries != 0 || tk.Council.Note != "" {
+			t.Fatalf("%+v %+v", tk.Council, d)
+		}
+	}
+	if n := len(c.runs("triage")); judged != 1 || n != 1 {
+		t.Fatal(judged, "judged in", n, "runs")
 	}
 }
 

@@ -343,7 +343,7 @@ const (
 func (p *Project) resolve() (s, owner OwnerSettings, from []string, err error) {
 	f, err := readOwnerFile(p.SettingsFile())
 	if err != nil {
-		return allOff(), allOff(), nil, err
+		return Stricter(allOff(), p.Settings.Asks), allOff(), nil, err // mola.yaml's cap still holds
 	}
 	entries := f.about(p.Dir)
 	for _, k := range ownerKeys {

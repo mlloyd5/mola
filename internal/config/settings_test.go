@@ -228,6 +228,14 @@ func TestTighteningWorksAtOnce(t *testing.T) {
 	o.want(p, 5, false)
 }
 
+func TestMistakeKeepsTheProjectsOwnCap(t *testing.T) {
+	o := newOwner(t, "x: 1", "settings: {project_usd_per_day: 9}\n")
+	p := o.load()
+	o.want(p, 9, true)
+	o.settings("project_usd_per_day: 4")
+	o.want(p, 4, false)
+}
+
 func TestChangedProjectTurnsAutonomyOff(t *testing.T) {
 	o := newOwner(t, "project_usd_per_day: 20", "settings: {project_usd_per_day: 9}\n")
 	p := o.load()
