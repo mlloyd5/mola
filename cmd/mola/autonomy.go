@@ -143,13 +143,52 @@ func (a *accepted) why() string {
 	return "accepted. " + a.Left
 }
 
-// waits is for a merge on origin that the project's checkout doesn't have yet.
+// waits is for a merge on origin that the project's checkout doesn't have yet. The
+// reason is from the last poll, which can be long ago.
 func waits(a store.Acceptance) string {
-	out := "merged, waiting for your checkout"
-	if a.Reason != "" {
-		out += ": " + a.Reason
+	const out = "merged, waiting for your checkout: "
+	switch {
+	case a.Reason == server.Unseen:
+		return fmt.Sprintf("perhaps merged into %s on origin as %.12s: %s", a.Base, a.Merged, a.Reason)
+	case a.Reason == "":
+		return out + "mola serve updates it, or run git pull --ff-only"
+	case strings.Contains(a.Reason, "git pull"):
+		return out + a.Reason
 	}
-	return out
+	return out + a.Reason + "; then mola serve updates it, or run git pull --ff-only"
+}
+
+// perhaps says that a run which didn't end well may have merged its work before
+// that, or "". Its ticket must not be done again then.
+func (o operator) perhaps(r routeRow) string {
+	a := r.after
+	if a == nil || a.State != store.AcceptancePending || a.Merged == "" {
+		return ""
+	}
+	then := o.accept(r)
+	if o.closes() {
+		then = "Mola takes care of the ticket"
+	}
+	return fmt.Sprintf("it may have merged its work into %s on origin as %.12s: run git pull, and if that is there, %s. Only if it isn't, ", a.Base, a.Merged, then)
+}
+
+// closes reports whether the settings let Mola close the tickets of accepted work.
+func (o operator) closes() bool {
+	s, _ := o.p.SettingsNow()
+	return s.Autonomy.Close != nil && *s.Autonomy.Close == config.CloseAccepted
+}
+
+// next is what the owner has to do about finished work. Closing its ticket too
+// early would start the next one without it.
+func (o operator) next(r routeRow) string {
+	switch a := r.after; {
+	case a == nil || a.State != store.AcceptancePending:
+	case o.closes():
+		return r.accepted
+	case a.Merged != "" && a.Reason != "":
+		return r.accepted + "; after that " + o.accept(r)
+	}
+	return "check it with mola show " + r.run.ID + ", then " + o.accept(r)
 }
 
 func (a *accepted) lines() []string {

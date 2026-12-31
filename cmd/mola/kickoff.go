@@ -154,7 +154,7 @@ func (o operator) held(r routeRow, blocked string) string {
 	id := r.Ticket
 	if r.giveUp != "" && r.t.Assignee != "" {
 		// Queued again, the delivery would be dropped: its ticket is taken.
-		return fmt.Sprintf("run %s was interrupted; once it has stopped, %s ends it, and then %s", r.run.ID, r.giveUp, o.takeBack(r))
+		return fmt.Sprintf("run %s was interrupted; once it has stopped, %s ends it, and then %s%s", r.run.ID, r.giveUp, o.perhaps(r), o.takeBack(r))
 	}
 	if d := r.Delivery; d != nil {
 		state := d.State
@@ -177,7 +177,7 @@ func (o operator) held(r routeRow, blocked string) string {
 	case workRunning:
 		return "run " + r.run.ID + " is working on it; mola status -watch follows it"
 	case workReview:
-		return fmt.Sprintf("%s; check it with mola show %s, then %s", r.finished(), r.run.ID, o.accept(r))
+		return displayName(r.finished() + "; " + o.next(r))
 	case workFailed:
 		how := fmt.Sprintf("mola ticket note %s \"what to do better\" lets it start again", id)
 		switch {
@@ -186,7 +186,7 @@ func (o operator) held(r routeRow, blocked string) string {
 		case r.t.Status == ticketdb.StatusInProgress:
 			how = fmt.Sprintf("mola ticket release %s lets it start again", id)
 		}
-		return fmt.Sprintf("run %s: %s, see mola show %s; %s", r.run.Status, errorText(r.run), r.run.ID, how)
+		return fmt.Sprintf("run %s: %s, see mola show %s; %s%s", r.run.Status, errorText(r.run), r.run.ID, o.perhaps(r), how)
 	case workInProgress:
 		return "assigned to " + displayName(r.t.Assignee) + "; mola ticket release " + id + " takes it back"
 	case workQueued:

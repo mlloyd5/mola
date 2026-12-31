@@ -706,6 +706,11 @@ func cmdShow(ctx context.Context, st *store.Store, id string, w io.Writer) error
 	if err != nil {
 		return err
 	}
+	if a, err := st.Acceptance(ctx, r.ID); err != nil {
+		return err
+	} else if a != nil && a.Merged != "" && r.Status != store.StatusSucceeded {
+		fmt.Fprintf(w, "note     it may have merged its work into %s on origin as %.12s: look there before the ticket is done again\n", displayName(a.Base), a.Merged)
+	}
 	showSteps(st, steps, bySeq, w)
 	return nil
 }
