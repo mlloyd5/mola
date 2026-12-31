@@ -49,7 +49,6 @@ var oneDelivery = make(chan struct{}, 1)
 type atStart struct {
 	origin *workspace.Remote // nil if Mola could not read it
 	branch string            // that the project's checkout was on, or ""
-	tips   []string          // of all Git branches: what they have, the run didn't make
 }
 
 func (e *Engine) lookAtStart(ctx context.Context) (s atStart, err error) {
@@ -57,10 +56,7 @@ func (e *Engine) lookAtStart(ctx context.Context) (s atStart, err error) {
 	if err != nil {
 		return s, err
 	}
-	if s.branch, err = workspace.Branch(ctx, e.Project.Dir); err != nil {
-		return s, err
-	}
-	if s.tips, err = workspace.Tips(ctx, e.Project.Dir); err == nil {
+	if s.branch, err = workspace.Branch(ctx, e.Project.Dir); err == nil {
 		s.origin = &origin
 	}
 	return s, err
@@ -269,7 +265,7 @@ func (d *delivery) fetch(ctx context.Context) (err error) {
 			return errors.New(workspace.UnpushedText(d.rs.start.branch, d.Base, n, subjects))
 		}
 	}
-	n, subjects, err := workspace.Foreign(ctx, dir, d.tip, d.v.commit, d.rs.start.tips)
+	n, subjects, err := workspace.Foreign(ctx, dir, d.tip, d.v.commit, d.rs.tips)
 	if err != nil {
 		return err
 	}

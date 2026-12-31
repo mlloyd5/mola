@@ -117,11 +117,16 @@ func (s *Store) HoldAcceptance(ctx context.Context, run, reason string) error {
 	return err
 }
 
-// SettleAcceptance ends a pending one as state.
-func (s *Store) SettleAcceptance(ctx context.Context, run, state, reason string) error {
-	_, err := s.db.ExecContext(ctx, "UPDATE acceptances SET state=?,reason=?,settled_at=? WHERE run_id=? AND state='pending'",
+// SettleAcceptance ends a pending one as state. did is false if another process
+// was faster.
+func (s *Store) SettleAcceptance(ctx context.Context, run, state, reason string) (did bool, err error) {
+	res, err := s.db.ExecContext(ctx, "UPDATE acceptances SET state=?,reason=?,settled_at=? WHERE run_id=? AND state='pending'",
 		state, s.reviewText(reason, maxBody), now(), run)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // AcceptStep returns the last accept step of a run and its output. step is ""

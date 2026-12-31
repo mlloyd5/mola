@@ -140,7 +140,16 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 	if err != nil {
 		return nil, err
 	}
+	// An earlier run may have left commits on a branch that the project's checkout
+	// doesn't have yet. A review can cover those too.
+	old, err := workspace.InHistory(ctx, dir, commit, rs.tips)
+	if err != nil {
+		return nil, err
+	}
 	switch {
+	case old:
+		v.refuse("the run committed nothing in %s; if it worked in another directory, name that as workdir in accept", dir)
+		return v, nil
 	case base != "":
 		// A second round may have looked only at what came after the first.
 		all, err := workspace.Contains(ctx, dir, start, base)
@@ -151,9 +160,6 @@ func (e *Engine) verify(ctx context.Context, st *config.Step, rs *runState, dir 
 			v.refuse("the review covers only the commits since %.12s, and the run began at %.12s", base, start)
 			base = start
 		}
-	case start == commit:
-		v.refuse("the run committed nothing in %s; if it worked in another directory, name that as workdir in accept", dir)
-		return v, nil
 	default:
 		base = start
 	}

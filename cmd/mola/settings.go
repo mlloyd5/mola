@@ -13,6 +13,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/secret"
+	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/workspace"
 )
@@ -141,7 +142,11 @@ func readSettings(ctx context.Context, p *config.Project) (settingsShown, error)
 	if s.Approves, err = approvable(ctx, p, st); err != nil {
 		return s, err
 	}
-	s.Alone = append([]string{}, slices.Concat(autonomyLines(p, s.Approves), deliverWarnings(ctx, p))...)
+	accepted, err := server.Accepted(ctx, p, st)
+	if err != nil {
+		return s, err
+	}
+	s.Alone = append([]string{}, slices.Concat(autonomyLines(p, s.Approves, len(accepted)), deliverWarnings(ctx, p))...)
 	now, _ := p.SettingsNow()
 	if now.USDPerDay != nil {
 		left := max(0, *now.USDPerDay-s.Today.Counted())

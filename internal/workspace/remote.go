@@ -356,12 +356,6 @@ func MadeUp(ctx context.Context, dir, base, commit string, own []string) (bool, 
 	return false, err
 }
 
-// Tips returns the commits of all Git branches, and of what is stashed.
-func Tips(ctx context.Context, dir string) ([]string, error) {
-	out, err := git(ctx, dir, "for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes", "refs/stash")
-	return strings.Fields(out), err
-}
-
 // Foreign is Subjects for those of the commits that were in tips already.
 func Foreign(ctx context.Context, dir, base, commit string, tips []string) (n int, subjects []string, err error) {
 	all, err := git(ctx, dir, "rev-list", base+".."+commit)

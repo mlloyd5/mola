@@ -168,8 +168,8 @@ func (s *Store) TakeBack(ctx context.Context, id, run, event, note string) (bool
 type Accepted struct {
 	Run, Commit string
 	Reviewed    bool // otherwise the ticket can only move to its next stage
-	// Allowed is asked last, just before the ticket changes. Its error stops
-	// that and is returned as it is.
+	// Allowed is asked last, when nothing else is in the way. Its error stops the
+	// change and is returned as it is.
 	Allowed func() error
 	// Next is the stage after the ticket's, as ticket.NextStage gives it.
 	Next func(ticket.Ticket) (from, to string, err error)
@@ -282,9 +282,6 @@ func (s *Store) Accept(ctx context.Context, id string, a Accepted) (stage string
 	case err != nil:
 		return "", left("%v", err)
 	}
-	if err := a.Allowed(); err != nil {
-		return "", err
-	}
 	if err := s.scan(note, a.Run, stage); err != nil {
 		return "", left("%v", err)
 	}
@@ -301,6 +298,9 @@ func (s *Store) Accept(ctx context.Context, id string, a Accepted) (stage string
 		return "", left("%v", err)
 	}
 	if err != nil {
+		return "", err
+	}
+	if err := a.Allowed(); err != nil {
 		return "", err
 	}
 	return stage, tx.Commit()

@@ -51,7 +51,7 @@ Your settings approve 1 ticket now, and mola serve starts them: shop-ui9r
 | Key | Default | Meaning |
 |---|---|---|
 | `project_usd_per_day` | no cap | The most dollars that the agent calls of one project may cost in a day. More than 0 |
-| `autonomy.approve` | `never` | Which tickets Mola [approves](autonomy.md#approve-tickets), see below. Needs a daily cap |
+| `autonomy.approve` | `never` | Which tickets Mola [approves](autonomy.md#approve-tickets), see below. Needs a daily cap in `settings.yaml` too |
 | `autonomy.close` | `never` | `accepted` lets Mola [close tickets](autonomy.md#close-tickets) whose work an accept step has accepted, or send them to their next stage |
 | `autonomy.findings` | `record` | `fix` lets a review step with a [`fix`](#fix-rounds-after-a-review) go there once. With `record`, findings are only saved |
 | `autonomy.violations` | `stop` | `retry` lets a parallel step [run once more](#another-try-after-a-forbidden-change) if all its branches made a forbidden change, only in their own worktrees. With `stop`, the step fails |
@@ -68,7 +68,7 @@ Your settings approve 1 ticket now, and mola serve starts them: shop-ui9r
 
 Each key under `projects` is a directory that starts with `/` or `~/`. Its entry can have the same keys, but no `projects`. It holds for everything below the directory too, such as the project's worktrees. `mola validate` warns about an entry if the directory has no `mola.yaml` and no listed project is below it.
 
-`mola.yaml` can have them under [`settings`](configuration.md#settings). It can't point to another settings file: a `mola` that an agent starts reads yours, whatever the agent's `env` says.
+`mola.yaml` can have them under [`settings`](configuration.md#settings). An agent's `env` can't point to another settings file: a `mola` that the agent starts reads yours, or none if you have none. The project's own commands can, see [What it isn't](#what-it-isnt).
 
 ## Which value counts
 
@@ -111,6 +111,8 @@ What to know:
 - **A parallel step can need more than the whole cap.** With three branches and a cap of $2, Mola refuses the third call if the other two are still running, and the run ends. `mola validate` names such steps. Use fewer branches or a higher cap.
 - **Flows that run at the same time can still stop each other halfway.** Before a run starts, Mola looks at what is spent and reserved by then. It doesn't add what other runs may still need up to their `max_cost_usd`. Leave room for that in the cap.
 - **The cap is for one project directory.** Each directory has its own `.mola` and its own count. So if there is a cap, a run may not use `mola run`, `poll`, `serve` or `triage` in another project directory of the same Git repository. That can be the project's copy in a worktree, or another project if the repository has several. Start such work outside the run: you still can.
+- **A `TZ` in an agent's `env` moves midnight** for a `mola` that this agent starts. Its day can begin many hours before or after yours. It then doesn't count what was spent before, so the day can end above the cap. With a cap, leave `TZ` out.
+- **Create this file while no agent is at work.** If you had none, a `mola` that a running agent starts doesn't see the new one until the agent's call ends. Changes to a file that was there already count at once.
 - Mola sees only calls of agents in its flows. It doesn't count `mola doctor -live`, or what your scripts and your own sessions with an agent CLI spend.
 
 ## Fix rounds after a review
@@ -170,24 +172,24 @@ So there is one round at most for a review. Its second visit goes to `next`, wha
 
 With `record`, or without the setting, `fix` is ignored. The setting is only about this key. A fix round that you wrote yourself, with a gate, works as before.
 
-`fix` must be a prompt step, and there must be a way back from it to the review. If several reviews have a `fix` step of their own, each has its own round, which can lead through the other reviews again. `mola validate` warns if `max_visits` or `max_steps` leaves no room for the rounds of all of them, with the retries of [hooks](hooks.md#retries) on the `fix` step. It looks at the shortest way through the flow, so leave more room if yours can take longer. It also warns if the run always comes through the `fix` step before the review: then it has always run already. It doesn't check that in a flow with more than 10 such steps.
+`fix` must be a prompt step, and there must be a way back from it to the review. A gate on that way can still pass the review by, and then nobody reviews the fix: let it go straight back if you can. An [accept step](autonomy.md#the-accept-step) with that review refuses such work. If several reviews have a `fix` step of their own, each has its own round, which can lead through the other reviews again. `mola validate` warns if `max_visits` or `max_steps` leaves no room for the rounds of all of them, with the retries of [hooks](hooks.md#retries) on the `fix` step. It looks at the shortest way through the flow, so leave more room if yours can take longer. If more than 10 steps are `fix` steps or have such retries and run only after one, it can't work that out, and says so. It also warns if the run always comes through the `fix` step before the review: then it has always run already.
 
 ## Another try after a forbidden change
 
 Usually a call that ends as [`violation`](agent-limits.md#when-something-changed) fails its step. With `violations: retry`, a parallel step with `worktree: true` runs once more if all of this is true:
 
-- Every branch failed because of a forbidden change. If one branch is fine, the step goes on with it, as always. If one failed for another reason, the step fails.
+- Every branch failed because of a forbidden change. If one branch is fine, the step goes on with it, as always. If one failed without such a change, the step fails. A branch that made one and also failed otherwise counts here.
 - Every forbidden change is a file in the worktree that Mola made for that branch. A change in the project's own checkout, also a commit or another branch there, fails the step. So does one in Git config or Git hooks, which worktrees share, or in your `settings.yaml`.
-- The worktree comes from the project's own checkout, and it is the branch's only one. The next one would start from the same place, and Mola doesn't compare any other checkout. So a step with an attached repo that has `write: true` doesn't run again, nor does a branch whose `workdir` is in another repository or in the worktree of an earlier step. `mola validate` warns about the first two, if the `workdir` isn't a template.
+- The worktree comes from the project's own checkout, and it is the branch's only one. The next one would start from the same place, and Mola doesn't compare any other checkout. So a step with an attached repo that has `write: true` and is a Git repository of its own doesn't run again, nor does a branch whose `workdir` is in another repository or in the worktree of an earlier step. `mola validate` warns about the first two, if the `workdir` isn't a template.
 - Mola could compare everything, and nothing timed out.
 - The agents have [`access: edit`](agent-limits.md#access). For others Mola doesn't compare the project's checkout, so it can't tell that nothing changed there. `mola validate` names such agents.
 - `max_visits`, `max_steps` and `max_cost_usd` of the flow leave room.
 
-The first visit has status `refused` in `mola show`. The second one gets new worktrees, such as `attempts-v2-0`, and the prompt has a section at the end that lists the files that must not change. **The first worktrees stay as they are**, so you can still look at what happened there. Nothing is reverted or deleted.
+The first visit has status `refused` in `mola show`. The second one gets new worktrees, such as `attempts-v2-0`, and the prompt has a section at the end that lists the files that must not change. **The first worktrees stay as they are**, so you can still look at what happened there. Nothing is reverted or deleted. What the agent did elsewhere stays too, and the second try can do it again: an agent that files a ticket each time leaves two.
 
 **Mola doesn't notice everything.** If the agent also made, moved or deleted a branch or tag that isn't checked out in the project, the step still runs again, and nothing tells you. The same goes for the rest of [what isn't compared](agent-limits.md#what-isnt-compared).
 
-This happens once per step in a run. It costs as much as the first try. [Review steps](reviews.md) and steps outside worktrees never run again because of this.
+This happens once per step in a run. It costs as much as the first try. If the second one reaches the daily cap or `max_cost_usd`, the run ends as `limit`, and `mola show` names the forbidden change only at the first visit. [Review steps](reviews.md) and steps outside worktrees never run again because of this.
 
 ## Mistakes in the file
 
@@ -203,4 +205,4 @@ A `mola serve` that is already running goes on with the last cap that it could r
 
 ## What it isn't
 
-This guides agents that mean well. It isn't a security boundary: an agent with a shell runs as you and can write this file, or the database that has the costs. The file is one of the [control files](agent-limits.md#what-mola-compares), so a call by an agent with `access` ends as `violation` if the file changed meanwhile, also if it was you who changed it. For a limit that holds in any case, set one with your provider. See [Security](security.md).
+This guides agents that mean well. It isn't a security boundary: an agent with a shell runs as you and can write this file, or the database that has the costs. The same holds for every command in the project's files: a step's `shell`, a harness, a hook, a check or a score command. Such a command can start a `mola` with other settings, or call an agent's CLI itself. So read the flows of a project that you didn't write before you run it. The file is one of the [control files](agent-limits.md#what-mola-compares), so a call by an agent with `access` ends as `violation` if the file changed meanwhile, also if it was you who changed it. For a limit that holds in any case, set one with your provider. See [Security](security.md).

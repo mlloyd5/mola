@@ -39,7 +39,7 @@ autonomy:
 
 ## Approve tickets
 
-`autonomy.approve` describes tickets: any of the types in `type`, and all of the labels in `labels`. You need at least one of the two. It needs a [daily cap](settings.md#the-daily-cap) as well, since nobody looks at these tickets before they cost money.
+`autonomy.approve` describes tickets: any of the types in `type`, and all of the labels in `labels`. You need at least one of the two. It needs a [daily cap](settings.md#the-daily-cap) in your settings as well, since nobody looks at these tickets before they cost money. One in `mola.yaml` isn't enough, because a project can't decide what it may cost you.
 
 Before `mola serve` or `mola poll` looks for work of a ticket flow, Mola approves each ticket for which all of this is true:
 
@@ -84,7 +84,7 @@ steps:
 
 The work is accepted if all of this holds for one commit, the `HEAD` of the checkout:
 
-1. The checkout has no changes that aren't committed, also none in submodules that Git is told to ignore. The run has committed something.
+1. The checkout has no changes that aren't committed, also none in submodules that Git is told to ignore. The run has committed something. A commit that a branch or worktree of the repository already had when the run started doesn't count, such as one that an earlier run left in a worktree. One that arrives during the run does, whoever made it: by a `git pull` in the flow, or by another run in the same checkout. An amended or empty commit is new too, although the review still sees everything since the run began.
 2. `mola.yaml`, the flow and the scripts behind its hooks and checks are as Mola loaded them, and the commits change none of the [control files](agent-limits.md#what-mola-compares) and nothing that an agent of the flow has under `protect`. A script that a check runs from the workdir, as in `sh scripts/check.sh`, counts too, as far as Mola can tell from the command: `mola validate` names what it can't tell. So the work can't change what judges it. If a script is itself the work that the check tests, write `"$MOLA_WORKDIR/greet.sh"`: then it may change.
 3. Each check in `checks` passes, and the [ticket's own check](plans.md#in-a-flow), if it has one.
 4. Every reviewer completed the [review of these commits](reviews.md#review-commits), and no finding is `critical`, `high`, `medium` or invalid. Low findings are listed. The reviewers' `verdict` doesn't count, since they say `needs-attention` for a low finding too. The review covers every commit since the run began, counted from where the project's checkout was then. One of only the last round isn't enough. Commits that the run pulls in count too, so update the checkout before a run, not in it.
@@ -109,7 +109,7 @@ The output is JSON: `accepted`, `commit`, `reasons`, `checks`, `low`, and `left`
 
 With [stages](plans.md#stages), the ticket goes on to the next stage instead, as with `mola advance`, and is closed after the last one. Each stage needs an approval of its own, from you or from `approve`. A stage may do without a review, but no ticket is closed without one. A ticket without a stage label waits for you, unless its flow [shows that the first stage is done](plans.md#stages).
 
-Your settings are read again at the moment of closing. If they say `never` by then, nothing happens, and if you allow it again later, the ticket follows then.
+Your settings are read again at the moment of closing. If they say `never` by then, nothing happens, and if you allow it later, the ticket follows then. **So turning `close` on also closes tickets whose work was accepted before**, unless you closed or changed them meanwhile. `mola settings` and `mola validate` say how many tickets that will be.
 
 Without `close: accepted`, an accept step is still useful: it tells you what it found, and you decide.
 
@@ -256,6 +256,7 @@ With `deliver: pr` or `merge`, the line of each flow also says what happens to a
 - **A check sees more than the commits.** Files that Git ignores, or was told to assume unchanged, are there when it runs. A check can pass because of one of them. If that matters, let the check make a fresh copy of the commit.
 - **It isn't a security boundary.** It guides agents that mean well. One with a shell runs as you, and can write the settings, the database or your files. See [Security](security.md).
 - **It can't take a merge back.** With `deliver: merge`, bad work that your checks and reviewers let through is on your default branch before you have seen it, and whatever a push there sets off has begun. Undo it with `git revert -m 1 <merge>`.
+- **An older Mola doesn't know these settings.** It takes their approvals for yours, also those that no longer hold, and has no daily cap. Before you go back to one, take the approval label off tickets whose history says that `settings` approved them.
 - **`mola.yaml` can only take away.** A project can't allow itself what your settings don't. While `mola.yaml` differs from what a running `serve` has loaded, it approves and closes nothing.
 
 <!-- {% endraw %} -->

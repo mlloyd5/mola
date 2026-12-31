@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,30 @@ import (
 
 	"github.com/mlloyd5/mola/internal/secret"
 )
+
+// A remote's ref can be left over from commits that are long gone.
+func TestInHistory(t *testing.T) {
+	ctx, repo := t.Context(), repository(t)
+	head, err := Head(ctx, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := strings.Repeat("1", len(head))
+	refs := filepath.Join(repo, ".git", "refs", "remotes", "origin")
+	if err := errors.Join(os.MkdirAll(refs, 0o755), os.WriteFile(filepath.Join(refs, "old"), []byte(gone+"\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	tips, err := Tips(ctx, repo)
+	if err != nil || !slices.Contains(tips, head) || !slices.Contains(tips, gone) {
+		t.Fatal(tips, err)
+	}
+	if old, err := InHistory(ctx, repo, head, tips); err != nil || !old {
+		t.Error(old, err)
+	}
+	if old, err := InHistory(ctx, repo, head, []string{gone}); err != nil || old {
+		t.Error(old, err)
+	}
+}
 
 func TestUnpushed(t *testing.T) {
 	ctx, repo := t.Context(), repository(t)

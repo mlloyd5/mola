@@ -386,6 +386,7 @@ func (f ownerFile) about(dir string) []ownerEntry {
 // the Project share it.
 type ownerState struct {
 	path string // of settings.yaml; empty without a home directory
+	had  bool   // Load found the file, or the owner named one
 
 	mu     sync.Mutex
 	strict OwnerSettings // the strictest that held at any time since Load
@@ -425,7 +426,8 @@ func (p *Project) resolve() (s, owner OwnerSettings, from []string, err error) {
 			from[i] = fromProject
 		}
 	}
-	if err := s.needsCap(); err != nil {
+	// A cap in mola.yaml isn't enough: the project would decide what it may cost.
+	if err := owner.needsCap(); err != nil && s.Autonomy.Approve.Any() {
 		return Stricter(allOff(), p.Settings.Asks), allOff(), nil, fmt.Errorf("%s: %w", p.SettingsFile(), err)
 	}
 	return s, owner, from, nil
@@ -439,7 +441,8 @@ func (p *Project) loadOwner() {
 	if err != nil {
 		path = "" // no home directory, so no file
 	}
-	p.owner = &ownerState{path: path}
+	_, missing := os.Lstat(path)
+	p.owner = &ownerState{path: path, had: missing == nil || os.Getenv("MOLA_SETTINGS") != ""}
 	p.owner.strict, _, _, _ = p.resolve()
 }
 
@@ -458,6 +461,19 @@ func (p *Project) SettingsFile() string {
 		return "" // not from Load
 	}
 	return p.owner.path
+}
+
+// SettingsForAgents is what $MOLA_SETTINGS has to be for a mola that an agent
+// starts: the same file, or an empty one if the owner has none. The agent mustn't
+// find another, since the project could have one there that allows what the owner
+// never did. A file that has gone since Load isn't replaced by an empty one: this
+// Mola still holds its cap, and the other one refuses to start work.
+func (p *Project) SettingsForAgents() string {
+	file := p.SettingsFile()
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) && (file == "" || !p.owner.had) {
+		return os.DevNull
+	}
+	return file
 }
 
 // CheckSettings reads settings.yaml and returns what is wrong with it, or with
@@ -520,6 +536,18 @@ func (p *Project) SettingValues() ([]SettingValue, error) {
 
 // NoSettingsFile says that the owner's settings can't be found.
 const NoSettingsFile = "there is no home directory, so Mola reads no settings.yaml and knows no daily cap from it: set HOME or MOLA_SETTINGS"
+
+// EnvWarnings lists what an agent's env can't change.
+func (p *Project) EnvWarnings() (out []string) {
+	for _, name := range slices.Sorted(maps.Keys(p.Agents)) {
+		for _, key := range []string{"MOLA_PROJECT", "MOLA_RUN_ID", "MOLA_SETTINGS"} {
+			if _, ok := p.Agents[name].Env[key]; ok {
+				out = append(out, fmt.Sprintf("agent %s: env: %s has no effect, because Mola sets it itself", name, key))
+			}
+		}
+	}
+	return out
+}
 
 // SettingWarnings names settings that don't do what they seem to.
 func (p *Project) SettingWarnings() ([]string, error) {

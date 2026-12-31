@@ -386,9 +386,19 @@ func TestSettlerAsksTheSettingsAgain(t *testing.T) {
 
 func TestSettlerLeavesATicketThatChanged(t *testing.T) {
 	a := newAccepted(t, "autonomy: {close: accepted}\n", "", true)
+	would := func(want ...string) {
+		t.Helper()
+		got, err := Accepted(t.Context(), a.srv.Engine.Project, a.srv.Engine.Store)
+		if a.check(err); !slices.Equal(got, want) {
+			t.Fatal(got, want)
+		}
+		a.want(ticketdb.StatusInProgress, store.AcceptancePending, "") // it only looks
+	}
+	would(a.id)
 	title := "something else"
 	_, err := a.s.Edit(t.Context(), op, a.id, ticket.Guard{}, ticketdb.Edit{Title: &title})
 	a.check(err)
+	would()
 	a.check(a.settler.Settle(t.Context()))
 	a.want(ticketdb.StatusInProgress, store.AcceptancePending, "") // not before its commit is there
 	a.git("merge", "-q", "--ff-only", "work")

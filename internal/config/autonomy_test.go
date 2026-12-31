@@ -25,7 +25,7 @@ func TestApproveSettings(t *testing.T) {
 		{"mola.yaml narrows it", cap + "autonomy: {approve: {type: [bug, chore], filed_by_runs: true}}", "settings: {autonomy: {approve: {type: [bug, task], labels: small}}}", "type bug, label small"},
 		{"mola.yaml names a type", cap + "autonomy: {approve: {labels: auto-ok}}", "settings: {autonomy: {approve: {type: bug, filed_by_runs: true}}}", "type bug, label auto-ok"},
 		{"nothing in common", cap + "autonomy: {approve: {type: bug}}", "settings: {autonomy: {approve: {type: chore}}}", "never"},
-		{"the cap from mola.yaml", "autonomy: {approve: {type: bug}}", "settings: {project_usd_per_day: 3}", "type bug"},
+		{"off in mola.yaml needs no cap", "autonomy: {approve: {type: bug}}", "settings: {autonomy: {approve: never}}", "never"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newOwner(t, c.settings, c.project+"\n").load()
@@ -67,6 +67,17 @@ func TestApproves(t *testing.T) {
 	}
 	if (&Approve{}).Match("bug", nil) || (*Approve)(nil).Match("bug", nil) {
 		t.Error("never matches")
+	}
+}
+
+// The project would decide what its own tickets may cost.
+func TestCapInMolaYAMLIsNotEnough(t *testing.T) {
+	p := newOwner(t, "autonomy: {approve: {type: bug}}", "settings: {project_usd_per_day: 1000000}\n").load()
+	if err := p.CheckSettings(); err == nil || !strings.Contains(err.Error(), "autonomy.approve needs a daily cap") {
+		t.Error(err)
+	}
+	if p.Approves("bug", nil, true) {
+		t.Error("approves with the project's own cap")
 	}
 }
 

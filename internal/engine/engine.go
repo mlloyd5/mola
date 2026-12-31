@@ -132,6 +132,7 @@ type runState struct {
 	review    *review        // while a step with output: review runs
 
 	projectHead string   // the project's commit at the start, for a flow with an accept step
+	tips        []string // what every branch and worktree was at then
 	accepted    *verdict // what the accept step found good, see accept.go
 
 	start atStart // if the settings let the run deliver work
@@ -209,12 +210,16 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	}
 
 	if slices.ContainsFunc(fl.Steps, func(st *config.Step) bool { return st.Kind == config.KindAccept }) {
-		if rs.projectHead, err = workspace.Head(ctx, e.Project.Dir); err != nil {
-			log.Warn("find the project's commit", "err", err) // the accept step fails if it needs it
+		if rs.projectHead, err = workspace.Head(ctx, e.Project.Dir); err == nil && rs.projectHead != "" {
+			rs.tips, err = workspace.Tips(ctx, e.Project.Dir)
+		}
+		if err != nil {
+			rs.projectHead = "" // the accept step fails if it needs it
+			log.Warn("find the project's commits", "err", err)
 		}
 		if e.allowed().Delivers() != config.Never {
 			if rs.start, err = e.lookAtStart(ctx); err != nil {
-				log.Warn("look at origin and the Git branches", "err", err) // the accept step delivers nothing then
+				log.Warn("look at origin", "err", err) // the accept step delivers nothing then
 			}
 		}
 	}
@@ -842,15 +847,9 @@ const maxEnvEvent = 64 << 10
 // fixedEnv is what an agent's env in mola.yaml can't change. A mola that the
 // agent starts must know that it is inside this run, and must find the same
 // settings, also if the agent has a HOME of its own: with others it would have
-// no daily cap. Without a settings file there is nothing to find.
+// no daily cap.
 func (e *Engine) fixedEnv(rs *runState) []string {
-	env := []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir}
-	if file := e.Project.SettingsFile(); file != "" {
-		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-			env = append(env, "MOLA_SETTINGS="+file)
-		}
-	}
-	return env
+	return []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir, "MOLA_SETTINGS=" + e.Project.SettingsForAgents()}
 }
 
 // env exposes run state to scripts and agents.

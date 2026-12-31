@@ -234,6 +234,8 @@ Settings file: /home/me/.config/mola/settings.yaml
 
 KEY                  VALUE   FROM
 project_usd_per_day  $20.00  settings.yaml
+autonomy.approve     never   default
+autonomy.close       never   default
 autonomy.findings    record  default
 autonomy.violations  stop    default
 autonomy.deliver     never   default

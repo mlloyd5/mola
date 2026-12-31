@@ -291,6 +291,51 @@ func TestNothingCommittedIsNotAccepted(t *testing.T) {
 	}
 }
 
+// The commits that the review covers can be from before the run.
+func TestReviewOfOlderCommitsIsNotAccepted(t *testing.T) {
+	flow := strings.Replace(acceptedFlow, "{{ .Steps.begin.Output }}", "{{ .Event.base }}", 1)
+	e, fl := commits(t, acceptedYAML, flow)
+	must(t, os.WriteFile(filepath.Join(e.Project.Dir, "owner.go"), []byte("1\n"), 0o644))
+	gitT(t, e.Project.Dir, "add", ".")
+	gitT(t, e.Project.Dir, "commit", "-qm", "by the owner")
+	ev := work("true", "", "", "")
+	ev["base"] = "HEAD~1"
+	if _, a := accepting(t, e, fl, ev); a.Accepted || !strings.Contains(strings.Join(a.Reasons, "\n"), "the run committed nothing in "+e.Project.Dir) {
+		t.Fatalf("%+v", a)
+	}
+}
+
+// An earlier run's commits wait in a worktree until the owner merges them. A run
+// that finds them there and adds none has done nothing for its own ticket.
+func TestCommitsOfAnEarlierRunAreNotAccepted(t *testing.T) {
+	tree := filepath.Join(t.TempDir(), "tree")
+	flow := strings.NewReplacer("'{{ .Steps.begin.Output }}'", "main", "output: review\n", "output: review\n    workdir: '"+tree+"'\n",
+		"{checks: [tests],", "{workdir: '"+tree+"', checks: [tests],").Replace(acceptedFlow)
+	e, fl := commits(t, acceptedYAML, flow)
+	in := "cd " + tree + "; "
+	for i, c := range []struct {
+		build string
+		want  bool
+	}{
+		{"git worktree add -qb work " + tree + "; " + in + "echo 4 >>a.go; git commit -qam first", true},
+		{"true", false},
+		{in + "git checkout -q --detach", false},
+		{in + "git checkout -q -b other", false},
+		{in + "git branch -qf work main; echo 5 >>a.go; git commit -qam second", true},
+	} {
+		_, a := accepting(t, e, fl, work(c.build, "", "", ""))
+		if a.Accepted != c.want || !c.want && !strings.Contains(a.Reasons[0], "the run committed nothing in "+tree) {
+			t.Fatalf("%d: %+v", i, a)
+		}
+	}
+	// A commit that only a detached worktree has is as old.
+	gitT(t, tree, "checkout", "-q", "--detach")
+	gitT(t, tree, "branch", "-qD", "other")
+	if _, a := accepting(t, e, fl, work("true", "", "", "")); a.Accepted {
+		t.Fatalf("%+v", a)
+	}
+}
+
 // A check can pass because of an edit in a submodule that Git is told to ignore.
 func TestIgnoredSubmoduleChangeIsNotAccepted(t *testing.T) {
 	e, fl := commits(t, acceptedYAML, acceptedFlow)

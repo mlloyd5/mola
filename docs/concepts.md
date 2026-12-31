@@ -128,6 +128,6 @@ These things it does only if [your own settings](autonomy.md) allow them. They a
 
 - **Merge or push.** Otherwise agents' changes stay in your checkout, or in a worktree with its own Git branch.
 - **Approve a ticket, or close one.** Runs can create tickets, but those wait for you like any other.
-- **Act on a finding.** What a reviewer reports is saved. Whether something is done about it is up to your flow and you. With `findings: fix`, a review step that names a `fix` step goes there once.
+- **Act on a finding.** What a reviewer reports is saved. Whether something is done about it is up to your flow and you. With [`findings: fix`](settings.md#fix-rounds-after-a-review), a review step that names a `fix` step goes there once.
 
 This is about Mola itself. An agent with a shell can push, and so can a command in a flow. Mola isn't a sandbox: see [Security](security.md).

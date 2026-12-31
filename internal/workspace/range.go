@@ -27,6 +27,36 @@ func MergeBase(ctx context.Context, dir, base, commit string) (string, error) {
 	return strings.TrimSpace(common), err
 }
 
+// Tips lists what every ref and every worktree of the repository that holds dir
+// is at now.
+func Tips(ctx context.Context, dir string) ([]string, error) {
+	refs, err := git(ctx, dir, "for-each-ref", "--format=%(objectname)")
+	if err != nil {
+		return nil, err
+	}
+	trees, err := git(ctx, dir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	tips := strings.Fields(refs)
+	for line := range strings.Lines(trees) {
+		// One without a commit yet has only zeros.
+		if at, ok := strings.CutPrefix(strings.TrimSpace(line), "HEAD "); ok && strings.Trim(at, "0") != "" {
+			tips = append(tips, at)
+		}
+	}
+	return unique(tips), nil
+}
+
+// InHistory reports whether commit is one of the tips or in the history of one. A
+// tip that the repository doesn't have, as a broken ref, has no history.
+func InHistory(ctx context.Context, dir, commit string, tips []string) (bool, error) {
+	args := []string{"rev-list", "--max-count=1", "--ignore-missing", "--stdin"}
+	out, message, err := runGit(ctx, dir, commit+"\n^"+strings.Join(tips, "\n^")+"\n", args...)
+	out, err = finished(dir, args, out, message, err)
+	return out == "", err
+}
+
 // betweenCommits are the flags for a diff of two commits that says the same
 // whatever Git's config, attributes and submodule settings ask for.
 var betweenCommits = []string{"--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=none"}
