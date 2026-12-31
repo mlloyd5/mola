@@ -55,7 +55,8 @@ type ownerKey struct {
 	read     func(n *yaml.Node, to *OwnerSettings) bool
 	fill     func(to *OwnerSettings, from OwnerSettings) bool // if to has no value and from has one
 	stricter func(a, b OwnerSettings, to *OwnerSettings)
-	value    func(s OwnerSettings) any // a nil pointer if not set
+	ok       func(s OwnerSettings) bool // not set, or a value that may be
+	value    func(s OwnerSettings) any  // a nil pointer if not set
 	text     func(s OwnerSettings) string
 	defaults func(to *OwnerSettings)
 }
@@ -89,6 +90,7 @@ func newOwnerKey[T any](name, want string, field func(*OwnerSettings) **T, def *
 				*field(to) = &v
 			}
 		},
+		ok:       func(s OwnerSettings) bool { v := get(s); return v == nil || ok(*v) },
 		value:    func(s OwnerSettings) any { return get(s) },
 		text:     func(s OwnerSettings) string { return text(get(s)) },
 		defaults: func(to *OwnerSettings) { *field(to) = def },
@@ -284,6 +286,17 @@ func checkOwnerKeys(b []byte) error {
 	return err
 }
 
+// checkMerged reports a bad value that checkOwnerKeys can't see, because
+// mola.yaml has it by way of a merge key (<<). A cap of 0 would mean none.
+func (s OwnerSettings) checkMerged() error {
+	for _, k := range ownerKeys {
+		if !k.ok(s) {
+			return fmt.Errorf("settings.%s: want %s", k.name, k.want)
+		}
+	}
+	return nil
+}
+
 // mapped returns the mapping under a key of the mapping n, or nil.
 func mapped(n *yaml.Node, key string) *yaml.Node {
 	for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
@@ -324,11 +337,10 @@ func (f ownerFile) about(dir string) []ownerEntry {
 // ownerState is what a loaded Project knows of the owner's settings. Copies of
 // the Project share it.
 type ownerState struct {
-	path   string // of settings.yaml; empty without a home directory
-	loaded OwnerSettings
+	path string // of settings.yaml; empty without a home directory
 
-	mu  sync.Mutex
-	cap *float64 // the last one that was known
+	mu     sync.Mutex
+	strict OwnerSettings // the strictest that held at any time since Load
 }
 
 // Where a value comes from.
@@ -377,8 +389,7 @@ func (p *Project) loadOwner() {
 		path = "" // no home directory, so no file
 	}
 	p.owner = &ownerState{path: path}
-	p.owner.loaded, _, _, _ = p.resolve()
-	p.owner.cap = p.owner.loaded.USDPerDay
+	p.owner.strict, _, _, _ = p.resolve()
 }
 
 // SettingsFile is the absolute path of settings.yaml, whether or not it exists.
@@ -398,8 +409,9 @@ func (p *Project) CheckSettings() error {
 
 // SettingsNow returns the settings to go by for a decision that Mola makes at
 // this moment. Something stricter counts as soon as it is in settings.yaml,
-// something looser only once Mola starts again: a change by an agent, or half
-// an edit, must not allow anything.
+// something looser only once Mola starts again, also if it takes back what came
+// after the start: a change by an agent, or half an edit, must not allow
+// anything.
 //
 // The settings are always usable. The error only says why all of autonomy is
 // off: settings.yaml can't be used, or mola.yaml isn't what was loaded any more.
@@ -413,16 +425,15 @@ func (p *Project) SettingsNow() (OwnerSettings, error) {
 	defer o.mu.Unlock()
 	now, _, _, err := p.resolve()
 	if err == nil {
-		now = Stricter(o.loaded, now)
-		o.cap = now.USDPerDay
+		o.strict = Stricter(o.strict, now)
 		file := filepath.Join(p.Dir, "mola.yaml")
 		if p.loaded[file] == fingerprint(file) {
-			return now, nil
+			return o.strict, nil
 		}
 		err = errors.New("mola.yaml changed since mola started; restart it")
 	}
 	off := allOff()
-	off.USDPerDay = o.cap
+	off.USDPerDay = o.strict.USDPerDay
 	return off, err
 }
 

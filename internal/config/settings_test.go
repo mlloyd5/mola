@@ -194,6 +194,11 @@ func TestBadSettings(t *testing.T) {
 	for _, c := range []struct{ text, want string }{
 		{"agents: {}\nsettings:\n  project_usd_per_day: x\n", "mola.yaml:3: project_usd_per_day: want a number"},
 		{"settings:\n  autonomy:\n\n    approve: never\n", "mola.yaml:4: unknown key autonomy.approve"},
+		// 0 would switch the owner's cap off.
+		{"settings:\n  <<: {project_usd_per_day: 0}\n", "mola.yaml: settings.project_usd_per_day: want a number"},
+		{"settings:\n  <<: {project_usd_per_day: -3}\n", "mola.yaml: settings.project_usd_per_day: want a number"},
+		{"<<: {settings: {project_usd_per_day: 0}}\n", "mola.yaml: settings.project_usd_per_day: want a number"},
+		{"settings:\n  <<: {autonomy: {approve: never}}\n", "mola.yaml: "},
 	} {
 		o := newOwner(t, "", c.text)
 		if _, err := Load(o.dir); err == nil || !strings.HasPrefix(err.Error(), c.want) {
@@ -208,8 +213,11 @@ func TestTighteningWorksAtOnce(t *testing.T) {
 	o.settings("project_usd_per_day: 5")
 	o.want(p, 5, false)
 	o.settings("project_usd_per_day: 50") // needs a restart
-	o.want(p, 20, false)
+	o.want(p, 5, false)
 	o.want(o.load(), 50, false)
+	o.settings("project_usd_per_day: 20")
+	p = o.load()
+	o.want(p, 20, false)
 	o.settings("project_usd_per_day: 8")
 	o.want(p, 8, false)
 	for _, broken := range []string{"project_usd_per_day: 8000\nx: 1", "project_usd_per_day: ["} {
@@ -219,13 +227,18 @@ func TestTighteningWorksAtOnce(t *testing.T) {
 	if err := os.Remove(o.file()); err != nil {
 		t.Fatal(err)
 	}
-	o.want(p, 20, false)
+	o.want(p, 8, false)
 
-	// A cap that is new counts at once as well.
+	// A cap that is new counts at once as well, and stays without the file.
 	p = o.load()
 	o.want(p, 0, false)
 	o.settings("project_usd_per_day: 5")
 	o.want(p, 5, false)
+	if err := os.Remove(o.file()); err != nil {
+		t.Fatal(err)
+	}
+	o.want(p, 5, false)
+	o.want(o.load(), 0, false)
 }
 
 func TestMistakeKeepsTheProjectsOwnCap(t *testing.T) {

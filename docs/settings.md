@@ -56,7 +56,7 @@ Each key under `projects` is a directory that starts with `/` or `~/`. Its entry
 
 A key that isn't there says nothing: the next place decides.
 
-**Mola reads the file again before each call.** What you make stricter counts at once, also for a `mola serve` that is running. What you make looser counts only after you restart it. So a change that something else makes to the file can't give a running Mola more room.
+**Mola reads the file again before each call.** What you make stricter counts at once, also for a `mola serve` that is running. What you make looser counts only after you restart it, also if you only take back what you made stricter a moment ago. So a change that something else makes to the file can't give a running Mola more room.
 
 If the file can't be read at that moment, or `mola.yaml` has changed since Mola started, the cap stays as it was.
 

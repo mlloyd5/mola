@@ -337,6 +337,9 @@ func Load(dir string) (*Project, error) {
 		if err := strictUnmarshal(b, &pf); err != nil {
 			return nil, fmt.Errorf("mola.yaml: %w", err)
 		}
+		if err := pf.Settings.Asks.checkMerged(); err != nil {
+			return nil, fmt.Errorf("mola.yaml: %w", err)
+		}
 		if err := yaml.Unmarshal(b, &p.written); err != nil {
 			return nil, fmt.Errorf("mola.yaml: %w", err)
 		}
