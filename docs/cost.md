@@ -118,7 +118,7 @@ Mola refuses a call if what the project's calls cost since midnight, and what is
 mola: run limit: daily cap: $18.40 of $20.00 is spent or reserved today, and the next work may need $2.00. ...
 ```
 
-`mola serve` then waits for the next day with everything that needs an agent. A call whose cost isn't known counts as at least $1 here, not as $0. Calls that are already running can still end above the cap. See [Your settings](settings.md#the-daily-cap).
+`mola serve` then waits for the next day with everything that needs an agent. A call whose cost isn't known, or is estimated from `prices`, counts as at least $1 here. Calls that are already running can still end above the cap. See [Your settings](settings.md#the-daily-cap).
 
 ## See what was spent
 

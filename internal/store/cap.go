@@ -40,7 +40,7 @@ func (r *Run) HitDailyCap() bool {
 // Spending is what one day's calls have used of the cap.
 type Spending struct {
 	Known    float64 `json:"spent_usd"`    // as reported or estimated
-	Reserved float64 `json:"reserved_usd"` // for calls that run or whose cost isn't known
+	Reserved float64 `json:"reserved_usd"` // for calls that run, or whose cost is unknown or estimated
 }
 
 // Counted is what the cap is compared with.
@@ -54,17 +54,22 @@ func (s Spending) Allow(cap, need float64) error {
 	return nil
 }
 
-// reserveSQL is what a call may cost: the largest of $1, the agent's own limit
-// and its dearest call so far, but at most the cap. A cap below it would stop
-// everything for ever. Its arguments are those of reserveArgs.
-const reserveSQL = `CASE WHEN ? THEN 0.0 ELSE min(?, max(1.0, ?, (SELECT coalesce(max(cost_usd),0) FROM invocations WHERE agent=? AND cost_known=1))) END`
+// ReserveDays is how long a dear call raises what its agent reserves.
+const ReserveDays = 30
+
+// reserveSQL is what a call may cost: the agent's own limit or, without one, its
+// dearest call of the last ReserveDays. It is at least $1 and at most the cap: a
+// cap below it would stop everything for ever. Its arguments are those of
+// reserveArgs.
+const reserveSQL = `CASE WHEN ? THEN 0.0 ELSE min(?, max(1.0, CASE WHEN ?>0 THEN ? ELSE
+ (SELECT coalesce(max(cost_usd),0) FROM invocations WHERE agent=? AND cost_known=1 AND started_at>=?) END)) END`
 
 func (i Invocation) reserveArgs() []any {
 	most := i.Cap
 	if most == 0 {
 		most = math.MaxFloat64
 	}
-	return []any{i.Free, most, i.Limit, i.Agent}
+	return []any{i.Free, most, i.Limit, i.Limit, i.Agent, dayStart(time.Now().AddDate(0, 0, -ReserveDays))}
 }
 
 // checkCap refuses a call that was just written if it is one too many for the
@@ -96,13 +101,16 @@ func (s *Store) Today(ctx context.Context) (Spending, error) {
 // readSpending counts the calls of now's day. A call counts with its cost once
 // that is known. Until then, and if it never is, it counts with what was
 // reserved for it, or with $1 if an older Mola recorded it. A CLI may also say 0
-// for a model that it has no price for: that isn't known if there are tokens,
-// except if the 0 is by the owner's own prices.
+// for a model that it has no price for: that isn't known if there are tokens.
+// An estimate goes by the prices in mola.yaml, which must not get a project
+// around its owner's cap: it counts as at least $1, like a call without a price.
 func readSpending(ctx context.Context, db budgetReader, now time.Time) (Spending, error) {
 	var s Spending
 	var counted float64
 	err := db.QueryRowContext(ctx, `SELECT coalesce(sum(cost_usd),0), coalesce(sum(
- CASE WHEN outcome!='running' AND cost_known=1 AND (cost_usd>0 OR cost_estimated=1 OR input_tokens+output_tokens+cache_read=0) THEN cost_usd
+ CASE WHEN outcome!='running' AND cost_known=1 AND input_tokens+output_tokens+cache_read=0 THEN cost_usd
+ WHEN outcome!='running' AND cost_known=1 AND cost_estimated=1 THEN max(cost_usd, CASE WHEN reserve_usd>0 THEN min(reserve_usd,1) ELSE 1 END)
+ WHEN outcome!='running' AND cost_known=1 AND cost_usd>0 THEN cost_usd
  ELSE max(cost_usd, CASE WHEN reserve_usd>0 THEN reserve_usd WHEN harness='echo' THEN 0 ELSE 1 END) END),0)
  FROM invocations WHERE started_at>=?`, dayStart(now)).Scan(&s.Known, &counted)
 	s.Reserved = counted - s.Known

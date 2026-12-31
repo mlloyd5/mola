@@ -133,7 +133,14 @@ func TestReservations(t *testing.T) {
 	p.spent(p.call("a", 0), 2)
 	reserve(0, 20, 5)
 	reserve(7, 20, 7)
+	reserve(2, 20, 2) // the agent's CLI keeps the limit, whatever was before it
 	reserve(0, 4, 4)
+	for days, want := range map[int]float64{ReserveDays - 1: 5, ReserveDays + 1: 1} {
+		if _, err := p.s.db.Exec("UPDATE invocations SET started_at=?", time.Now().AddDate(0, 0, -days).UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		reserve(0, 20, want)
+	}
 	if got, err := p.s.Reserve(t.Context(), Invocation{Agent: "a", Limit: 7, Free: true}); err != nil || got != 0 {
 		t.Fatal(got, err)
 	}
@@ -161,7 +168,11 @@ func TestWhatACallCountsAs(t *testing.T) {
 		{"0 with output", Invocation{Known: true, Output: 5}, 0, 2},
 		{"0 with cached input", Invocation{Known: true, CacheRead: 5}, 0, 2},
 		{"0 without tokens", Invocation{Known: true}, 0, 0},
-		{"0 by the owner's prices", Invocation{Known: true, Estimated: true, Input: 5}, 0, 0},
+		// mola.yaml has the prices, so the project can't lower what counts.
+		{"0 by the project's prices", Invocation{Known: true, Estimated: true, Input: 5}, 0, 1},
+		{"little by the project's prices", Invocation{Cost: 0.2, Known: true, Estimated: true, Input: 5}, 0.2, 0.8},
+		{"much by the project's prices", Invocation{Cost: 1.5, Known: true, Estimated: true, Input: 5}, 1.5, 0},
+		{"estimated without tokens", Invocation{Known: true, Estimated: true}, 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := newSpender(t)
@@ -194,6 +205,10 @@ func TestCallsOfAnOlderMolaReserveADollar(t *testing.T) {
 		}
 	}
 	p.want(0, 2)
+	if _, err := p.s.db.Exec("UPDATE invocations SET outcome='ok', cost_known=1, cost_estimated=1, cost_usd=0.25, input_tokens=5 WHERE harness='codex'"); err != nil {
+		t.Fatal(err)
+	}
+	p.want(0.25, 1.75)
 }
 
 func TestDayStart(t *testing.T) {

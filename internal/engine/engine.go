@@ -565,7 +565,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		timeout = defaultStepTimeout
 	}
 	env = append(env[:len(env):len(env)], "MOLA_AGENT="+agentName)
-	env = append(env, agentEnv(agent)...)
+	env = append(append(env, agentEnv(agent)...), e.fixedEnv(rs)...)
 	if config.MemoryOff(rs.memory, agent.Memory) {
 		env = append(env, "MOLA_MEMORY=off", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
 	}
@@ -608,9 +608,10 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
-	if err = e.Store.StartInvocation(ctx, e.reservation(call, agent)); err != nil {
+	call = e.reservation(call, agent)
+	if err = e.Store.StartInvocation(ctx, call); err != nil {
 		if errors.Is(err, store.ErrBudget) || errors.Is(err, store.ErrDailyCap) {
-			err = e.refused(err, rs)
+			err = e.refused(err, call, rs)
 			rs.denied.Store(&err)
 		}
 		return harness.Result{}, agentName, err
@@ -812,6 +813,20 @@ func writeArtifact(path, data string) error {
 // to start a process whose arguments and environment are too large: on Linux
 // 128 KB for any one string, on macOS 1 MB for all of them.
 const maxEnvEvent = 64 << 10
+
+// fixedEnv is what an agent's env in mola.yaml can't change. A mola that the
+// agent starts must know that it is inside this run, and must find the same
+// settings, also if the agent has a HOME of its own: with others it would have
+// no daily cap. Without a settings file there is nothing to find.
+func (e *Engine) fixedEnv(rs *runState) []string {
+	env := []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir}
+	if file := e.Project.SettingsFile(); file != "" {
+		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+			env = append(env, "MOLA_SETTINGS="+file)
+		}
+	}
+	return env
+}
 
 // env exposes run state to scripts and agents.
 func (e *Engine) env(stepID string, rs *runState) []string {

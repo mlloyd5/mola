@@ -159,7 +159,8 @@ type ownerEntry struct {
 	info os.FileInfo // nil if there is no such directory
 }
 
-// readOwnerFile reads settings.yaml. A missing file sets nothing.
+// readOwnerFile reads settings.yaml. A missing file sets nothing, unless the
+// owner named it: then the cap they believe in would be gone without a word.
 func readOwnerFile(path string) (ownerFile, error) {
 	var f ownerFile
 	if path == "" {
@@ -167,7 +168,7 @@ func readOwnerFile(path string) (ownerFile, error) {
 	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return f, nil
+		return f, missing(path)
 	}
 	if err != nil {
 		return f, err
@@ -488,6 +489,9 @@ func (p *Project) SettingValues() ([]SettingValue, error) {
 	return out, nil
 }
 
+// NoSettingsFile says that the owner's settings can't be found.
+const NoSettingsFile = "there is no home directory, so Mola reads no settings.yaml and knows no daily cap from it: set HOME or MOLA_SETTINGS"
+
 // SettingWarnings names settings that don't do what they seem to.
 func (p *Project) SettingWarnings() ([]string, error) {
 	s, owner, _, err := p.resolve()
@@ -496,10 +500,7 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	}
 	var out []string
 	if p.SettingsFile() == "" {
-		out = append(out, "there is no home directory, so Mola reads no settings.yaml: set HOME or MOLA_SETTINGS")
-	}
-	if why := missing(p.SettingsFile()); why != "" {
-		out = append(out, fmt.Sprintf("%s, so nothing from your settings counts, and there is no daily cap from them", why))
+		out = append(out, NoSettingsFile)
 	}
 	for _, k := range ownerKeys {
 		if asks := k.value(p.Settings.Asks); reflect.ValueOf(asks).IsNil() || reflect.DeepEqual(asks, k.value(owner)) {
@@ -527,19 +528,16 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	return out, nil
 }
 
-// missing says that there is no file at path although the owner named it. No
+// missing is the error for a path without a file, if the owner named one. No
 // file in the usual place is no mistake.
-func missing(path string) string {
-	if _, err := os.Stat(path); path == "" || !errors.Is(err, os.ErrNotExist) {
-		return ""
-	}
+func missing(path string) error {
 	if _, err := os.Lstat(path); err == nil {
-		return path + " is a link to a file that isn't there"
+		return fmt.Errorf("%s is a link to a file that isn't there; correct the link, or remove it to go on without settings", path)
 	}
 	if os.Getenv("MOLA_SETTINGS") != "" {
-		return "$MOLA_SETTINGS names " + path + ", which isn't there"
+		return fmt.Errorf("$MOLA_SETTINGS names %s, which isn't there; create the file, which may be empty, or unset the variable", path)
 	}
-	return ""
+	return nil
 }
 
 // CapSource says where the daily cap is written.
@@ -636,7 +634,7 @@ func (p *Project) unlimitedAgents() (out []string) {
 			cant = append(cant, u.Agent)
 		}
 	}
-	const guess = "The daily cap reserves $1 for each of their calls, or what their dearest one cost, and a call can end above it"
+	const guess = "The daily cap reserves $1 for each of their calls, or what their dearest one of the last 30 days cost, and a call can end above it"
 	if len(could) > 0 {
 		slices.Sort(could)
 		out = append(out, fmt.Sprintf("agents without limits.usd: %s. %s", strings.Join(could, ", "), guess))
@@ -644,6 +642,9 @@ func (p *Project) unlimitedAgents() (out []string) {
 	if len(cant) > 0 {
 		slices.Sort(cant)
 		out = append(out, fmt.Sprintf("agents whose CLI can't take limits.usd: %s. %s", strings.Join(cant, ", "), guess))
+		if slices.ContainsFunc(cant, func(name string) bool { return p.Price(p.Agents[name]) != nil }) {
+			out[len(out)-1] += ". A cost that Mola estimates from prices counts as at least $1"
+		}
 	}
 	return out
 }
