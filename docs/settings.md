@@ -161,12 +161,15 @@ With `record`, or without the setting, `fix` is ignored. The setting is only abo
 Usually a call that ends as [`violation`](agent-limits.md#when-something-changed) fails its step. With `violations: retry`, a parallel step with `worktree: true` runs once more if all of this is true:
 
 - Every branch failed because of a forbidden change. If one branch is fine, the step goes on with it, as always. If one failed for another reason, the step fails.
-- Every forbidden change is a file in a worktree that Mola made for that branch, of the project or of an attached repo. A change in the project's own checkout, or in Git config, Git hooks, branches or tags that worktrees share, fails the step. So does one in your `settings.yaml`.
+- Every forbidden change is a file in the worktree that Mola made for that branch. A change in the project's own checkout, also a commit or another branch there, fails the step. So does one in Git config or Git hooks, which worktrees share, or in your `settings.yaml`.
+- The worktree comes from the project's own checkout, and it is the branch's only one. The next one would start from the same place, and Mola doesn't compare any other checkout. So a step with an attached repo that has `write: true` doesn't run again, nor does a branch whose `workdir` is in another repository or in the worktree of an earlier step. `mola validate` warns about the first two, if the `workdir` isn't a template.
 - Mola could compare everything, and nothing timed out.
 - The agents have [`access: edit`](agent-limits.md#access). For others Mola doesn't compare the project's checkout, so it can't tell that nothing changed there. `mola validate` names such agents.
 - `max_visits`, `max_steps` and `max_cost_usd` of the flow leave room.
 
 The first visit has status `refused` in `mola show`. The second one gets new worktrees, such as `attempts-v2-0`, and the prompt has a section at the end that lists the files that must not change. **The first worktrees stay as they are**, so you can still look at what happened there. Nothing is reverted or deleted.
+
+**Mola doesn't notice everything.** If the agent also made, moved or deleted a branch or tag that isn't checked out in the project, the step still runs again, and nothing tells you. The same goes for the rest of [what isn't compared](agent-limits.md#what-isnt-compared).
 
 This happens once per step in a run. It costs as much as the first try. [Review steps](reviews.md) and steps outside worktrees never run again because of this.
 

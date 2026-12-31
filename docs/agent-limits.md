@@ -160,7 +160,7 @@ Mola's state directory, `.claude/worktrees/` and other worktrees of the same rep
 
 - Files that Git ignores, unless they are control files, or match `protect` and were there before the call.
 - The files of a submodule that isn't checked out. A new commit recorded for it counts only if a pattern matches the submodule's own path.
-- Anything outside the directories above, branches and tags that an agent makes from a worktree that Mola created, and commits an `edit` agent makes on a branch that isn't checked out when the call ends.
+- Anything outside the directories above, branches and tags that an agent makes, moves or deletes from a worktree that Mola created, and commits an `edit` agent makes on a branch that isn't checked out when the call ends.
 - Git config that another agent of the same repository swaps and puts back while Mola compares. In a parallel step, such an agent could make Mola's Git run a filter of its own.
 - With only `protect`: control files. That includes [`.lfsconfig` and `.git/info/attributes`](#new-worktrees).
 - Scripts that a Git hook or a [filter](#filters) starts, apart from Husky's. List them in `protect`.

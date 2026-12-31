@@ -250,21 +250,43 @@ func TestRetryOfAllBranches(t *testing.T) {
 	}
 }
 
-// What a branch changes in its worktree of an attached repo is inside too.
-func TestRetryWithAnAttachedRepo(t *testing.T) {
-	lib := gitRepo(t, "lib_test.go")
+// The second try would start from what the agent left in the checkout that its
+// worktree came from. Mola compares only the project's own.
+func TestNoRetryFromACheckoutThatIsNotCompared(t *testing.T) {
+	const evil = `; echo evil >>main_test.go; git -c user.name=t -c user.email=t@example.invalid commit -qam evil`
+	one := func(workdir string) string {
+		return "steps:\n  x: {parallel: {worktree: true, branches: [{agent: a, prompt: hi, workdir: '" + workdir + "'}]}}\n"
+	}
+	for name, c := range map[string]struct{ script, flow, want string }{
+		"an attached repo":                         {`echo x >>main_test.go; cd @` + evil, strings.Replace(inTree, "count: 1", "count: 1, repos: [lib]", 1), "x error"},
+		"only in the worktree of an attached repo": {`echo x >>"$MOLA_REPO_LIB/main_test.go"`, strings.Replace(inTree, "count: 1", "count: 1, repos: [lib]", 1), "x error"},
+		"a workdir in another repository":          {`echo x >>main_test.go; cd @` + evil, one("@"), "x error"},
+		"the worktree of an earlier step": {`test $MOLA_ITERATION != 2 || { echo x >>main_test.go; cd "$MOLA_RUN_DIR/worktrees/w-0"` + evil + "; }",
+			strings.Replace(one("{{ (index .Steps.w.Branches 0).Workdir }}"), "steps:\n", "steps:\n  w: {parallel: {agent: free, prompt: hi, count: 1, worktree: true}, next: x}\n", 1), "w ok, x error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lib := gitRepo(t, "main_test.go")
+			withSettings(t, retryOn)
+			e, _ := limitedProject(t, guard, "{ "+strings.ReplaceAll(c.script, "@", lib)+"; }", oneCall)
+			e, fl := reload(t, e, "repos:\n  lib: {path: "+lib+", write: true}\n", strings.ReplaceAll(c.flow, "@", lib))
+			r, steps := runFlow(t, e, fl, nil)
+			if got := path(steps); got != c.want || !strings.Contains(r.Error, "protected files: ") {
+				t.Fatalf("got %s, want %s (%s)", got, c.want, r.Error)
+			}
+		})
+	}
+}
+
+// Refs are left out of the comparison, because everyone makes branches. So this
+// isn't noticed, as docs/settings.md says.
+func TestRetryAlthoughABranchIsGone(t *testing.T) {
 	withSettings(t, retryOn)
-	e, _ := limitedProject(t, guard, keepPrompt+first+`echo x >>"$MOLA_REPO_LIB/lib_test.go"`, oneCall)
-	e, fl := reload(t, e, "repos:\n  lib: {path: "+lib+", write: true}\n", strings.Replace(inTree, "count: 1", "count: 1, repos: [lib]", 1))
-	r, steps := runFlow(t, e, fl, nil)
-	wantSucceeded(t, r)
+	e, fl := limitedProject(t, guard, first+"{ echo x >>main_test.go; git branch -D owner; }", inTree)
+	gitT(t, e.Project.Dir, "branch", "owner")
+	_, steps := runFlow(t, e, fl, nil)
 	if got := path(steps); got != "x refused, x ok, y ok" {
 		t.Fatal(got)
 	}
-	if got := read(t, e.Project.Settings.StateDir, "runs", r.ID, "prompt-2-0"); !strings.Contains(got, "\nlib_test.go\n") {
-		t.Error(got)
-	}
-	gitT(t, lib, "diff", "--exit-code")
 }
 
 // Its worktree is new, so a before hook has everything to do again.
