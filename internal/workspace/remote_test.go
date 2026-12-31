@@ -58,6 +58,8 @@ func TestForeign(t *testing.T) {
 		"am":                {code: c + "c 1 a; c 2 a; git format-patch -q -2 --stdout >../x; git reset -q --hard HEAD~2; c 3 b; git am -q ../x"},
 		"rebase":            {code: c + "git checkout -q -b side; c 1 a; c 2 a; git checkout -q work; c 3 b; git checkout -q side; git rebase -q work"},
 		"rebase by patches": {code: c + "git checkout -q -b side; c 1 a; c 2 a; git checkout -q work; c 3 b; git checkout -q side; git rebase -q --apply work"},
+		"rebase by pull":    {code: c + "git checkout -q -b side; c 1 a; c 2 a; git checkout -q work; c 3 b; git checkout -q side; git pull -q --rebase . work"},
+		"picked, solved":    {code: c + "git checkout -q -b side; c 1 a; git checkout -q -; c 2 a; git cherry-pick side || { echo 3 >a; git add a; git -c core.editor=true cherry-pick --continue; }"},
 		"squash and reword": {code: c + "c 1 a; c 2 a; c 3 a; GIT_EDITOR=true GIT_SEQUENCE_EDITOR='f() { printf \"reword %s\\nsquash %s\\nfixup %s\\n\" $(git rev-list --reverse HEAD~3..HEAD@{0}) >$1; }; f' git rebase -q -i HEAD~3"},
 
 		"merged":           {code: mine + "c 1 a; git merge -q --no-ff -m m main", want: "mine"},
@@ -67,6 +69,7 @@ func TestForeign(t *testing.T) {
 		"picked with --ff": {code: mine + "git cherry-pick --ff main; c 1 a", want: "mine"},
 		"reset to":         {code: mine + "git reset -q --hard main; c 1 a", want: "mine"},
 		"branch moved":     {code: mine + "git update-ref HEAD main; git reset -q --hard; c 1 a", want: "mine"},
+		"pulled, rebased":  {code: "c() { :; }; " + mine + "echo 1 >a; git add a; git commit -qm 1; git pull -q --rebase ../p main", want: "mine"},
 		"stashed there":    {code: c + "(cd ../p; echo x >mine; git add mine; git stash -q); c 1 a; git merge -q --no-ff -m m stash", want: "WIP on main: "},
 	} {
 		t.Run(name, func(t *testing.T) {

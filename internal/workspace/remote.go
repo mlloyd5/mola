@@ -359,7 +359,7 @@ func MadeUp(ctx context.Context, dir, base, commit string, own []string) (bool, 
 
 // madeHere matches what Git's log of HEAD says where a command made a commit. All
 // others only move HEAD to one that was there, also a fast-forward.
-var madeHere = regexp.MustCompile(`^(commit|commit \([a-z]+\)|cherry-pick|revert|am|rebase( -i)? \((pick|reword|edit|squash|fixup|continue|merge)\)): |^(merge|pull) .*: (Merge made by |In-index merge)`)
+var madeHere = regexp.MustCompile(`^(commit|commit \([a-z-]+\)|cherry-pick|revert|am|(rebase|pull)( .*)? \((pick|reword|edit|squash|fixup|continue|merge)\)): |^(merge|pull) .*: (Merge made by |In-index merge)`)
 
 // Foreign is Subjects for those of the commits that weren't made in one of the
 // worktrees. Who else made them, where and when, makes no difference.
