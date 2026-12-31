@@ -84,7 +84,7 @@ After an `after` hook refused an attempt, `.Last` in the next one is still the s
 | `.Best`, `.HasBest`, `.Scores` | score | The best score of this step, whether there is one, and all |
 | `.Minimize` | score | Whether lower is better |
 | `.Branches` | parallel | All branches, see [below](#branches) |
-| `.Winner` | parallel | The index of the winner, or -1 if there is none |
+| `.Winner` | parallel | The index of the winner, or -1 if there is none. With `select: all`, only a step with a single branch has one |
 | `.WinnerWorkdir`, `.WinnerBranch` | parallel with `worktree: true` | Where the winner's files are, and its Git branch. Empty without a winner |
 | `.WinnerRepos.<name>` | parallel with `worktree: true` | The winner's copy of a writable repository |
 | `.Judgment` | parallel with `select: judge` | The judge's whole answer |

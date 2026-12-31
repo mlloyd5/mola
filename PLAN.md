@@ -23,7 +23,7 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 | Component | Responsibility | Boundary |
 |---|---|---|
 | Mola + SQLite | Authoritative queue, run/step history, budgets, attempts, measurements and rewards | Never branch live claims, cursors or budgets. Start with a single local scheduler. |
-| Git | Immutable source baselines and candidate revisions | A branch name or a dirty checkout is not a checkpoint. No automatic push or merge. |
+| Git | Immutable source baselines and candidate revisions | A branch name or a dirty checkout is not a checkpoint. No automatic push or merge unless the owner's settings allow it. |
 | Native Git / optional Worktrunk (`wt`) | Provision, inspect and retire isolated worktrees | Mola owns retention and promotion. Worktrees separate files, not credentials, processes or hardware. |
 | Pi, OpenCode, Claude Code, Codex, Antigravity (read only), echo, custom commands | Replaceable workers with per-member model, flags, environment, timeout and tool policy | No implicit fallback that could repeat side effects. Keep prompts and artifacts portable. |
 | Native tickets (`tickets.db`) | Ready issues, dependencies, blockers, approval, durable handoffs and discovered work | Every change moves the revision; writes go through `internal/ticketdb` and the secret scanner. Runs note their own ticket and file new ones; the operator approves and closes. One local store per state directory, no sync. |
@@ -36,7 +36,7 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 | Loop | Existing behavior | Next invariant |
 |---|---|---|
 | Events | Durable inbox with fenced delivery claims | Acknowledging a cursor must not lose unstarted work after interruption. |
-| Review → fix → verify | Validated local review, no automatic push | Validate structured output, use named artifacts and isolate edits. Bound self-triggering pushes across runs. |
+| Review → fix → verify | Validated local review; push or merge only if the owner's settings allow it | Validate structured output, use named artifacts and isolate edits. Bound self-triggering pushes across runs. |
 | Hill climbing | Goals, minimize, patience, regression and plateau | Keep independent objective histories. Restore the best verified **revision**, not just a number. |
 | Parallel competition | `all`, `best`, `vote`, `judge` | Record every candidate, including losers and failures. Allow rejection of all candidates. |
 | Agent routing | Thompson, UCB, epsilon, round robin, sticky pools | Reward attributable outcomes, not the success of an unrelated branch. Normalize direction and scale. |
@@ -126,7 +126,7 @@ Keep YAML for repeatable flows and Go templates for prompts. Preserve CLI and he
 
 ### 6. Plans carried out by limited agents
 
-The [decisions](docs/decisions/2026-12-24-agent-flows.md) behind this round are recorded.
+The [decisions](docs/decisions/2026-12-24-agent-flows.md) behind this round are recorded. So are the later ones on [what the owner's settings let Mola decide](docs/decisions/2026-12-31-autonomy.md).
 
 - [x] Record how each agent call ended, with refused tools and turns, and save its prompt with likely secrets replaced. See [docs/calls.md](docs/calls.md).
 - [x] Search and query past runs with `mola memory`, with no summarizing model in between. See [docs/memory.md](docs/memory.md).

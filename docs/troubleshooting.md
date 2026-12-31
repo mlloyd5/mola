@@ -126,7 +126,7 @@ level=ERROR msg="poll failed" flow=tick err="config changed since mola started; 
 | `output is not JSON: no JSON value found` | The step has `output: json` and the answer has no JSON | Ask for only JSON in the prompt |
 | `flow reached fail` | An edge led to `fail`, as the flow says | See which step chose it |
 | `bad character U+002D '-'` | A step ID with a dash can't be used as `.Steps.my-step` | Write `index .Steps "my-step"` |
-| `workdir: the template ... gave an empty path` | The step's or agent's `workdir` came out empty, so there is nowhere to work. `.WinnerWorkdir` is empty after `select: all` or a missed `quorum` | Send that case to another step with `else`, or use a field that is always there |
+| `workdir: the template ... gave an empty path` | The step's or agent's `workdir` came out empty, so there is nowhere to work. `.WinnerWorkdir` is empty after `select: all` with several branches, or a missed `quorum` | Send that case to another step with `else`, or use a field that is always there |
 | `unknown repo "lib"` | `.Repos.lib` isn't under `repos` in `mola.yaml`. `mola validate` finds this too | Add the repository |
 | `the directory ... doesn't exist` | The `workdir` of the step or its agent isn't there. A relative one starts at the project | Correct it, or create the directory in an earlier step |
 | `claude: exec: "claude": executable file not found in $PATH` | The CLI isn't installed, or not on the `PATH` that Mola was started with | Run `mola doctor` |
@@ -321,6 +321,29 @@ An [accept step](autonomy.md#the-accept-step) didn't accept the work. `mola show
 ### Accepted, and the ticket is still open
 
 The project's checkout doesn't have the commit yet, so merge it. Or `autonomy.close` isn't `accepted`: see `mola settings`. If `mola show <run-id>` says that Mola leaves the ticket to you, it says why.
+
+If you merged a pull request of Mola's, pull. If you merged it with a squash or a rebase, your checkout never gets the accepted commit, so close the ticket yourself.
+
+### Accepted, and nothing was merged
+
+`mola show <run-id>` has the reason in the line `delivery:`. If there is no such line, `autonomy.deliver` was `never`: see `mola settings`. The usual reasons:
+
+| Reason | What to do |
+|---|---|
+| `main has 2 commits that origin doesn't (...); push them first` | Look at your own commits and push them. Mola pushes only what its run made |
+| `the work isn't in a worktree that this run made` | Let the flow build in a [parallel step with `worktree: true`](autonomy.md#deliver-the-work), and name that as `workdir` in `accept` |
+| `main is protected on GitHub, or GitHub doesn't say` | Nothing: merge the pull request yourself |
+| `in a fresh worktree of the work merged with main ...: check tests failed` | The check needs files that Git ignores, or the work doesn't go with what others have pushed. Merge it into a checkout of yours and look |
+| `a commit has the sensitive path ".env"`, or a likely secret | Nothing was published. Take it out of the commits. If it is a real credential that an agent has read, replace it |
+| `Mola pushes only to a directory on this computer, or to a GitHub server that gh is signed in to` | Run `gh auth login`, or push yourself. Mola knows no other servers |
+
+The work is in the run's worktree, on the Git branch `mola/<run-id>/<step>-<i>`. Mola doesn't try again, so merge or push it yourself.
+
+### `merged, waiting for your checkout`
+
+Mola merged the work on `origin` and couldn't bring the project's checkout up to date. `mola status` says why. Switch back to the default branch, or move the file that is in the way. The next poll of `mola serve` tries again, or do it yourself with `git pull --ff-only`. While a run of the project is going on, Mola waits for its end.
+
+If somebody else changed `mola.yaml` or a flow in what came with it, restart `mola serve`.
 
 ### `at limit`
 

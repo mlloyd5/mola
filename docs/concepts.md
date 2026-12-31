@@ -121,9 +121,13 @@ Put `.mola/` in `.gitignore`. It can hold prompts, answers and code. **If you de
 
 ## What Mola never does by itself
 
-- **Merge or push.** Agents' changes stay in your checkout, or in a worktree with its own Git branch.
-- **Approve a ticket, or close one**, unless [your settings](autonomy.md) tell it to. Runs can create tickets, but those wait for you like any other.
-- **Act on a finding.** What a reviewer reports is saved. Whether something is done about it is up to your flow and you.
 - **Undo an agent's change.** If an agent breaks its limits, the call fails and names the files. They stay as the agent left them, for you to look at.
+- **Force a push, or change what is on another Git branch than its own and the default one.**
+
+These things it does only if [your own settings](autonomy.md) allow them. They are in a file outside the project, so a project can't turn them on for you:
+
+- **Merge or push.** Otherwise agents' changes stay in your checkout, or in a worktree with its own Git branch.
+- **Approve a ticket, or close one.** Runs can create tickets, but those wait for you like any other.
+- **Act on a finding.** What a reviewer reports is saved. Whether something is done about it is up to your flow and you. With `findings: fix`, a review step that names a `fix` step goes there once.
 
 This is about Mola itself. An agent with a shell can push, and so can a command in a flow. Mola isn't a sandbox: see [Security](security.md).

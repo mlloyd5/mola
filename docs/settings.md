@@ -6,7 +6,7 @@ nav_order: 8
 
 # Your settings
 
-`settings.yaml` is your own file, outside every project. It says what Mola may spend in a day, and what it may [decide without asking you](autonomy.md), for all your projects or for some of them. Without this file there is no daily cap, and Mola approves and closes nothing by itself, starts no fix rounds and repeats no refused step.
+`settings.yaml` is your own file, outside every project. It says what Mola may spend in a day, and what it may [decide without asking you](autonomy.md), for all your projects or for some of them. Without this file there is no daily cap, and Mola approves, pushes, merges and closes nothing by itself, starts no fix rounds and repeats no refused step.
 
 **Sections:** [the file](#the-file) · [keys](#keys) · [which value counts](#which-value-counts) · [the daily cap](#the-daily-cap) · [fix rounds](#fix-rounds-after-a-review) · [another try](#another-try-after-a-forbidden-change) · [mistakes in the file](#mistakes-in-the-file) · [what it isn't](#what-it-isnt)
 
@@ -39,6 +39,7 @@ autonomy.approve     type bug or chore, label auto-ok  settings.yaml
 autonomy.close       never                             default
 autonomy.findings    fix                               settings.yaml
 autonomy.violations  retry                             settings.yaml
+autonomy.deliver     never                             default
 
 Today: $1.25 spent, $1.00 reserved for calls that run, or whose cost is unknown or estimated, $2.75 left
 2 listed projects may spend up to $25.00 a day together
@@ -54,6 +55,7 @@ Your settings approve 1 ticket now, and mola serve starts them: shop-ui9r
 | `autonomy.close` | `never` | `accepted` lets Mola [close tickets](autonomy.md#close-tickets) whose work an accept step has accepted, or send them to their next stage |
 | `autonomy.findings` | `record` | `fix` lets a review step with a [`fix`](#fix-rounds-after-a-review) go there once. With `record`, findings are only saved |
 | `autonomy.violations` | `stop` | `retry` lets a parallel step [run once more](#another-try-after-a-forbidden-change) if all its branches made a forbidden change, only in their own worktrees. With `stop`, the step fails |
+| `autonomy.deliver` | `never` | What happens to [accepted work](autonomy.md#deliver-the-work). `pr` opens a pull request on GitHub, `merge` merges into the default branch of `origin` |
 | `projects` | none | Other values for some directories. Only in `settings.yaml` |
 
 `autonomy.approve` is `never` or a block with these keys. `type` or `labels` is needed:

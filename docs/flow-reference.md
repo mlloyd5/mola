@@ -166,7 +166,7 @@ Where a step can go:
 | parallel | optional | no | only with `quorum` | no | no |
 | accept | no | no | no | no | no |
 
-Each target is the ID of a step, `done` (the run succeeds) or `fail` (the run fails). **A key that doesn't belong to the step's kind has no effect**, for example `next` on a gate or `goal` on a shell step, and `mola validate` warns about it. It refuses `before`, `after`, `skip_hooks`, `repos`, `review_input`, `review_base`, `fix` and `output: review` where they can't work, `timeout` and `output` on an accept step, `else` on a parallel step without a `quorum`, and a step of two kinds, such as one with `shell` and `prompt`.
+Each target is the ID of a step, `done` (the run succeeds) or `fail` (the run fails). **A key that doesn't belong to the step's kind has no effect**, for example `next` on a gate or `goal` on a shell step, and `mola validate` warns about it. It refuses `before`, `after`, `skip_hooks`, `repos`, `review_input`, `review_base`, `fix` and `output: review` where they can't work, `output` on an accept step, `else` on a parallel step without a `quorum`, and a step of two kinds, such as one with `shell` and `prompt`.
 
 ## Prompt steps
 
@@ -284,6 +284,8 @@ Checks what the run committed, and says whether it can be accepted. Always the l
 | `checks` | required | Names of [checks](configuration.md#checks) that must pass in the workdir. The ticket's own check runs too |
 | `review` | none | The ID of a step with `output: review` and `review_base`. Without it Mola never closes the ticket |
 | `workdir` | the project directory | The checkout with the work. A template. If it comes out empty, the step fails |
+
+If your settings allow it, the step also [pushes or merges the work](autonomy.md#deliver-the-work). The step's `timeout`, 30 minutes by default, is for each command that does so.
 
 The output is JSON. Work that isn't accepted doesn't fail the run. See [Let Mola decide](autonomy.md#the-accept-step).
 

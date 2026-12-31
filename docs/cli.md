@@ -147,7 +147,7 @@ Opens the [dashboard](dashboard.md). It needs a terminal, and asks before each d
 mola status [-watch] [-json]
 ```
 
-Shows the runs at work now, and which flows a running `mola serve` can't start. `-watch` repeats it every second until you press Ctrl-C, which doesn't stop the runs. `-json` prints a list, one line each time.
+Shows the runs at work now, which flows a running `mola serve` can't start, and which work Mola has merged that [waits for your checkout](autonomy.md#merges). `-watch` repeats it every second until you press Ctrl-C, which doesn't stop the runs. `-json` prints a list, one line each time.
 
 ```text
 Mola  02:33:38  ·  1 unfinished run
@@ -215,7 +215,7 @@ Prints the agent calls of a run as JSON: agent, model, outcome, time, tokens and
 mola validate [-v]
 ```
 
-Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it finds](flow-reference.md#what-validate-finds), and what it can't. It also says what Mola would [approve or close by itself](autonomy.md#see-what-it-does), if anything.
+Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it finds](flow-reference.md#what-validate-finds), and what it can't. It also says what Mola would [approve, deliver or close by itself](autonomy.md#see-what-it-does), if anything.
 
 ```text
 ok: 6 agents, 1 flow
@@ -227,7 +227,7 @@ ok: 6 agents, 1 flow
 mola settings [-json]
 ```
 
-Shows each of [your settings](settings.md) as it holds for this project, and where it comes from: `default`, `settings.yaml`, the project's entry there, or `mola.yaml`. Then it shows what today's calls have cost and what is left of the daily cap, and what your [listed projects](#mola-projects) may spend together. At the end it names up to ten tickets that Mola would [approve by itself](autonomy.md#see-what-it-does) now, and says what happens to the tickets of each flow with an accept step. It doesn't create `.mola/`.
+Shows each of [your settings](settings.md) as it holds for this project, and where it comes from: `default`, `settings.yaml`, the project's entry there, or `mola.yaml`. Then it shows what today's calls have cost and what is left of the daily cap, and what your [listed projects](#mola-projects) may spend together. At the end it names up to ten tickets that Mola would [approve by itself](autonomy.md#see-what-it-does) now, and says what happens to the tickets and the work of each flow with an accept step. If accepted work may be [delivered](autonomy.md#deliver-the-work) and that can't work at the moment, for example because you have commits that `origin` doesn't, it says why. It doesn't create `.mola/`.
 
 ```text
 Settings file: /home/me/.config/mola/settings.yaml
@@ -236,6 +236,7 @@ KEY                  VALUE   FROM
 project_usd_per_day  $20.00  settings.yaml
 autonomy.findings    record  default
 autonomy.violations  stop    default
+autonomy.deliver     never   default
 
 Today: $1.25 spent, $18.75 left
 2 listed projects may spend up to $25.00 a day together
@@ -268,7 +269,7 @@ For each agent, or those you name: its limits, the flags that its CLI gets, who 
 mola doctor [-live] [agent...]
 ```
 
-Checks for each CLI that your agents use: is it installed, which version is it, and is it signed in. That calls no model. Exits with 1 if it finds a problem.
+Checks for each CLI that your agents use: is it installed, which version is it, and is it signed in. That calls no model. With `autonomy.deliver: merge` it also checks that Git is new enough. Exits with 1 if it finds a problem.
 
 **`-live` makes real calls that cost money**, to [test whether the limits hold](vendors.md#checking-a-cli). It asks first, needs a terminal, and has no flag to skip the question. Put it before the names of agents.
 

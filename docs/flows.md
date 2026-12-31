@@ -346,7 +346,7 @@ agents:
 mola run fix -set task="Make the parser accept empty input"
 ```
 
-It leaves the change in your checkout. Mola never merges or pushes anything unless a step of yours does. [Agents and harnesses](agents.md) sets up the agent, and [Triggers and serve](triggers.md) starts a flow on a schedule, for a pull request or for a ticket.
+It leaves the change in your checkout. Mola merges or pushes nothing unless a step of yours does, or [your settings](autonomy.md#deliver-the-work) allow it. [Agents and harnesses](agents.md) sets up the agent, and [Triggers and serve](triggers.md) starts a flow on a schedule, for a pull request or for a ticket.
 
 ## Find mistakes
 

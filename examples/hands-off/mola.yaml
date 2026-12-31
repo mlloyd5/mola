@@ -1,0 +1,23 @@
+# A plan whose tickets are built, reviewed, fixed, merged and closed while nobody
+# looks. No API key or model calls: the agents are scripts, and the files that
+# they change are real. README.md shows how to use real ones.
+#
+# What Mola may decide by itself isn't here but in settings.yaml. Without that
+# file you approve, merge and close everything yourself.
+agents:
+  builder:  {harness: builder}
+  reviewer: {harness: reviewer}
+
+harnesses:
+  # The prompt arrives on stdin, and what a script prints is the answer.
+  builder:  {command: [sh, scripts/builder.sh]}
+  reviewer: {command: [sh, scripts/reviewer.sh]}
+
+checks:
+  tests: {run: ./test.sh, timeout: 2m}
+
+tickets: {prefix: demo}
+
+routes:
+  - match: {type: [bug, feature, task, chore]}
+    flow: ticket

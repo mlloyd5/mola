@@ -1,0 +1,8 @@
+# Stands in for ~/.config/mola/settings.yaml, your own file outside of every
+# project: MOLA_SETTINGS="$PWD/settings.yaml"
+project_usd_per_day: 20
+autonomy:
+  approve: {type: [feature, bug]}   # which tickets start without you
+  findings: fix                     # a review that finds something leads to one fix
+  close: accepted                   # tickets of accepted work close by themselves
+  deliver: merge                    # and the work goes to origin

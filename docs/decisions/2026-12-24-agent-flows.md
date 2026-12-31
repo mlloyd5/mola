@@ -38,7 +38,9 @@ Each has a safe default, so nothing waits on the answer.
 
 ## Not building
 
-Per-step model reviewers, a vector store or automatic wiki, other vendors rewriting Claude's code, approval by model agreement, ACP as the base transport, a Gemini CLI adapter (Antigravity replaced it for individual accounts), automatic push or merge, and an unattended chaos loop.
+Per-step model reviewers, a vector store or automatic wiki, other vendors rewriting Claude's code, approval by model agreement, ACP as the base transport, a Gemini CLI adapter (Antigravity replaced it for individual accounts), automatic push or merge (reversed a week later, see
+[Let the owner's settings decide](2026-12-31-autonomy.md)), and an unattended
+chaos loop.
 
 ## Second round
 
