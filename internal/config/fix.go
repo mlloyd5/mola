@@ -58,6 +58,8 @@ func (p *Project) FixWarnings() []string {
 				r.once = append(r.once, st.ID)
 			}
 		}
+		slices.Sort(r.once) // several reviews can name a step, and it can have retries too
+		r.once = slices.Compact(r.once)
 		warn := func(st *Step, format string, args ...any) {
 			out = append(out, fmt.Sprintf("%s: step %s: ", name, st.ID)+fmt.Sprintf(format, args...))
 		}
@@ -76,7 +78,8 @@ func (p *Project) FixWarnings() []string {
 			}
 		}
 		if len(r.once) > maxOnce {
-			continue // without the warnings about limits; the run itself still keeps them
+			out = append(out, fmt.Sprintf("%s: can't tell whether max_steps and max_visits leave room for the fixes, because more than %d steps are fixes or run only after one; the run itself still keeps these limits", name, maxOnce))
+			continue
 		}
 		if st, need := r.most(one); need > fl.Limits.MaxSteps {
 			warn(st, "max_steps %d leaves no room for the fix: the shortest run takes %d steps if the reviews find something; set at least %[2]d", fl.Limits.MaxSteps, need)

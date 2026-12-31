@@ -123,7 +123,7 @@ Put `.mola/` in `.gitignore`. It can hold prompts, answers and code. **If you de
 
 - **Merge or push.** Agents' changes stay in your checkout, or in a worktree with its own Git branch.
 - **Approve a ticket, or close one**, unless [your settings](autonomy.md) tell it to. Runs can create tickets, but those wait for you like any other.
-- **Act on a finding.** What a reviewer reports is saved. Whether something is done about it is up to your flow and you.
+- **Act on a finding.** What a reviewer reports is saved. Whether something is done about it is up to your flow and you, unless the flow names a step for it and [your settings](settings.md#fix-rounds-after-a-review) allow that.
 - **Undo an agent's change.** If an agent breaks its limits, the call fails and names the files. They stay as the agent left them, for you to look at.
 
 This is about Mola itself. An agent with a shell can push, and so can a command in a flow. Mola isn't a sandbox: see [Security](security.md).

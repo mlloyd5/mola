@@ -169,24 +169,24 @@ So there is one round at most for a review. Its second visit goes to `next`, wha
 
 With `record`, or without the setting, `fix` is ignored. The setting is only about this key. A fix round that you wrote yourself, with a gate, works as before.
 
-`fix` must be a prompt step, and there must be a way back from it to the review. If several reviews have a `fix` step of their own, each has its own round, which can lead through the other reviews again. `mola validate` warns if `max_visits` or `max_steps` leaves no room for the rounds of all of them, with the retries of [hooks](hooks.md#retries) on the `fix` step. It looks at the shortest way through the flow, so leave more room if yours can take longer. It also warns if the run always comes through the `fix` step before the review: then it has always run already. It doesn't check that in a flow with more than 10 such steps.
+`fix` must be a prompt step, and there must be a way back from it to the review. A gate on that way can still pass the review by, and then nobody reviews the fix: let it go straight back if you can. An [accept step](autonomy.md#the-accept-step) with that review refuses such work. If several reviews have a `fix` step of their own, each has its own round, which can lead through the other reviews again. `mola validate` warns if `max_visits` or `max_steps` leaves no room for the rounds of all of them, with the retries of [hooks](hooks.md#retries) on the `fix` step. It looks at the shortest way through the flow, so leave more room if yours can take longer. If more than 10 steps are `fix` steps or have such retries and run only after one, it can't work that out, and says so. It also warns if the run always comes through the `fix` step before the review: then it has always run already.
 
 ## Another try after a forbidden change
 
 Usually a call that ends as [`violation`](agent-limits.md#when-something-changed) fails its step. With `violations: retry`, a parallel step with `worktree: true` runs once more if all of this is true:
 
-- Every branch failed because of a forbidden change. If one branch is fine, the step goes on with it, as always. If one failed for another reason, the step fails.
+- Every branch failed because of a forbidden change. If one branch is fine, the step goes on with it, as always. If one failed without such a change, the step fails. A branch that made one and also failed otherwise counts here.
 - Every forbidden change is a file in the worktree that Mola made for that branch. A change in the project's own checkout, also a commit or another branch there, fails the step. So does one in Git config or Git hooks, which worktrees share, or in your `settings.yaml`.
-- The worktree comes from the project's own checkout, and it is the branch's only one. The next one would start from the same place, and Mola doesn't compare any other checkout. So a step with an attached repo that has `write: true` doesn't run again, nor does a branch whose `workdir` is in another repository or in the worktree of an earlier step. `mola validate` warns about the first two, if the `workdir` isn't a template.
+- The worktree comes from the project's own checkout, and it is the branch's only one. The next one would start from the same place, and Mola doesn't compare any other checkout. So a step with an attached repo that has `write: true` and is a Git repository of its own doesn't run again, nor does a branch whose `workdir` is in another repository or in the worktree of an earlier step. `mola validate` warns about the first two, if the `workdir` isn't a template.
 - Mola could compare everything, and nothing timed out.
 - The agents have [`access: edit`](agent-limits.md#access). For others Mola doesn't compare the project's checkout, so it can't tell that nothing changed there. `mola validate` names such agents.
 - `max_visits`, `max_steps` and `max_cost_usd` of the flow leave room.
 
-The first visit has status `refused` in `mola show`. The second one gets new worktrees, such as `attempts-v2-0`, and the prompt has a section at the end that lists the files that must not change. **The first worktrees stay as they are**, so you can still look at what happened there. Nothing is reverted or deleted.
+The first visit has status `refused` in `mola show`. The second one gets new worktrees, such as `attempts-v2-0`, and the prompt has a section at the end that lists the files that must not change. **The first worktrees stay as they are**, so you can still look at what happened there. Nothing is reverted or deleted. What the agent did elsewhere stays too, and the second try can do it again: an agent that files a ticket each time leaves two.
 
 **Mola doesn't notice everything.** If the agent also made, moved or deleted a branch or tag that isn't checked out in the project, the step still runs again, and nothing tells you. The same goes for the rest of [what isn't compared](agent-limits.md#what-isnt-compared).
 
-This happens once per step in a run. It costs as much as the first try. [Review steps](reviews.md) and steps outside worktrees never run again because of this.
+This happens once per step in a run. It costs as much as the first try. If the second one reaches the daily cap or `max_cost_usd`, the run ends as `limit`, and `mola show` names the forbidden change only at the first visit. [Review steps](reviews.md) and steps outside worktrees never run again because of this.
 
 ## Mistakes in the file
 
