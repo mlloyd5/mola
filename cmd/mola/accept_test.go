@@ -168,8 +168,21 @@ func TestPlanApplySaysWhatSettingsApprove(t *testing.T) {
 			t.Errorf("%v says it %d times:\n%s", args, n, out)
 		}
 	}
-	// Once the owner has said no, the settings don't say yes.
+	// An apply that rewrites an approved ticket is no such no: the settings
+	// approve the new text.
 	bug := b.ids("three")["b"]
+	ok(t, b.dir, "", "label", bug, "approved")
+	if out, err := mola(t, "", "-C", b.dir, "plan", "apply", "three", "-dry-run"); err != nil || strings.Contains(out, "your settings") {
+		t.Fatal(out, err) // it is approved, and stays so
+	}
+	b.write("plans/three.md", strings.Replace(threeTasks, "b: Bug", "b: Another bug", 1))
+	for _, args := range [][]string{{"-dry-run"}, {"-yes"}} {
+		out, err := mola(t, "", append([]string{"-C", b.dir, "plan", "apply", "three"}, args...)...)
+		if err != nil || !strings.Contains(out, "("+bug+"), which your settings approve again\n") || !strings.Contains(out, line) {
+			t.Fatal(out, err)
+		}
+	}
+	// Once the owner has said no, the settings don't say yes.
 	ok(t, b.dir, "", "label", bug, "approved")
 	ok(t, b.dir, "", "label", bug, "approved", "-remove")
 	if out, err := mola(t, "", "-C", b.dir, "plan", "apply", "three", "-dry-run"); err != nil || strings.Contains(out, "your settings") {

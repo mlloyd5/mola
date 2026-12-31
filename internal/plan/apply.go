@@ -165,9 +165,6 @@ func Diff(ctx context.Context, p *config.Project, o ticketdb.Options, worked Wor
 	if err := c.compare(ctx, s); err != nil {
 		return nil, ps, err
 	}
-	if err := c.countApproved(ctx, s); err != nil {
-		return nil, ps, err
-	}
 	if e := c.had.Epic; e != nil && e.Status == ticketdb.StatusClosed && !c.Empty() {
 		return nil, ps, fmt.Errorf("the plan's epic %s is closed; reopen it with mola ticket reopen %s, or give the new work its own plan", e.ID, e.ID)
 	}
@@ -198,26 +195,26 @@ func (c *Change) Counts() (created, changed int) {
 // it is applied, those that wait for another one included.
 func (c *Change) Approves() int { return c.alone }
 
-func (c *Change) countApproved(ctx context.Context, s *ticketdb.Store) error {
-	for _, t := range c.Plan.Tasks {
-		at := t.route(c.Plan.Name)
-		fl := c.p.Flows[ticket.Decide(c.p, at, true).Flow]
-		if !c.p.Approves(at.Type, at.Labels, true) || fl == nil || fl.Limits.MaxObjectiveRuns == 0 {
-			continue
-		}
-		if m, ok := c.had.Tasks[t.Key]; ok {
-			if m.Status != ticketdb.StatusOpen || slices.Contains(m.Labels, c.p.Tickets.ApproveLabel) {
-				continue
-			}
-			if held, err := s.HeldBack(ctx, m.ID); err != nil {
-				return err
-			} else if held {
-				continue
-			}
-		}
-		c.alone++
+// approved reports whether the owner's settings approve t once the plan is
+// applied. m is its ticket, nil for a new one, and r what changes on that. An
+// approval that a rewrite takes away can be one that they give again.
+func (c *Change) approved(ctx context.Context, s *ticketdb.Store, t Task, m *ticketdb.Member, r rewrite) (bool, error) {
+	at := t.route(c.Plan.Name)
+	if m != nil { // the operator can have added labels
+		at.Labels = append(slices.DeleteFunc(slices.Clone(m.Labels), func(l string) bool { return slices.Contains(r.off, l) }), r.on...)
 	}
-	return nil
+	fl := c.p.Flows[ticket.Decide(c.p, at, true).Flow]
+	if !c.p.Approves(at.Type, at.Labels, true) || fl == nil || fl.Limits.MaxObjectiveRuns == 0 {
+		return false, nil
+	}
+	if m == nil {
+		return true, nil
+	}
+	if m.Status != ticketdb.StatusOpen || r.disapproved == "" && slices.Contains(m.Labels, c.p.Tickets.ApproveLabel) {
+		return false, nil
+	}
+	held, err := s.HeldBack(ctx, m.ID)
+	return !held, err
 }
 
 // compare fills in what has to change and the lines that say so.
@@ -234,12 +231,27 @@ func (c *Change) compare(ctx context.Context, s *ticketdb.Store) error {
 	for _, t := range c.Plan.Tasks {
 		m, ok := c.had.Tasks[t.Key]
 		if !ok {
+			if yes, err := c.approved(ctx, s, t, nil, rewrite{}); err != nil {
+				return err
+			} else if yes {
+				c.alone++
+			}
 			made = append(made, c.described(t))
 			continue
 		}
 		r, lines, err := c.rewrite(ctx, s, t, m)
 		if err != nil {
 			return err
+		}
+		if len(lines) == 0 || c.started(m) {
+			r = rewrite{} // nothing is written, so an approval stays
+		}
+		again, err := c.approved(ctx, s, t, &m, r)
+		if err != nil {
+			return err
+		}
+		if again {
+			c.alone++
 		}
 		head := t.Key + " (" + m.ID + ")"
 		switch {
@@ -249,7 +261,10 @@ func (c *Change) compare(ctx context.Context, s *ticketdb.Store) error {
 		case c.started(m):
 			more = append(more, "= "+head+" has been started and stays as it is, though the file differs; put new work in a new task")
 		default:
-			if r.disapproved != "" {
+			switch {
+			case r.disapproved != "" && again:
+				head += ", which your settings approve again"
+			case r.disapproved != "":
 				head += ", which will need approving again"
 			}
 			c.updates = append(c.updates, r)
