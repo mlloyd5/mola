@@ -72,8 +72,12 @@ type callHooks struct {
 }
 
 func (e *Engine) callHooks(rs *runState, tctx *Context, stepID, poolOrAgent, agent, workdir string, env []string) *callHooks {
+	attempt := 1
+	if a := rs.again[stepID]; len(a.forbidden) == 0 { // or it starts from nothing, in a new worktree
+		attempt += a.refused
+	}
 	h := &callHooks{e: e, rs: rs, tctx: tctx, dir: workdir,
-		base: store.HookResult{RunID: tctx.RunID, Seq: tctx.Iteration, Branch: callBranch(tctx), Step: stepID, Attempt: 1 + rs.again[stepID].refused}}
+		base: store.HookResult{RunID: tctx.RunID, Seq: tctx.Iteration, Branch: callBranch(tctx), Step: stepID, Attempt: attempt}}
 	if st := rs.flow.Step(stepID); st != nil {
 		h.uses = e.Project.HooksFor(st, poolOrAgent, agent, h.base.Branch == judgeBranch)
 	}

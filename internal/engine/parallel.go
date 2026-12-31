@@ -29,7 +29,7 @@ type BranchInfo struct {
 	Workdir       string
 	Branch        string // git branch name when worktree: true, else ""
 	repos         map[string]any
-	worktrees     []string // that Mola made for this branch
+	worktrees     []string // that can be left behind after a forbidden change
 }
 
 // BranchResult records one branch of a parallel step. It is visible as
@@ -117,6 +117,10 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		}
 		info.Workdir = wd
 	}
+	project := ""
+	if pa.Worktree {
+		project, _ = workspace.Root(ctx, e.Project.Dir) // without it, nothing is left behind
+	}
 	for i, info := range infos {
 		if results[i].Error != "" {
 			continue
@@ -146,9 +150,10 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
 			}
-			info.worktrees = []string{checkout.Root}
-			for _, x := range results[i].extra {
-				info.worktrees = append(info.worktrees, x.checkout.Root)
+			// The next worktrees start from the same checkouts. Of those, only the
+			// project's own is compared, so a commit in another one would go unseen.
+			if checkout.Repo == project && len(results[i].extra) == 0 {
+				info.worktrees = []string{checkout.Root}
 			}
 		}
 		results[i].Workdir = info.Workdir
