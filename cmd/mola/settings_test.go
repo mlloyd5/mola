@@ -200,6 +200,7 @@ steps:
 
 func TestFlowsScreenShowsTheFix(t *testing.T) {
 	c := newConsole(t)
+	c.write("api/mola.yaml", "agents: {a: {harness: echo}}\nroutes: [{match: {type: bug}, flow: fix}]\n")
 	c.write("api/flows/review.yaml", "steps:\n  look: {agent: a, prompt: x, output: review, review_input: d, fix: mend}\n  mend: {agent: a, prompt: x, next: look}\n")
 	p, err := config.Load(filepath.Join(c.root, "api"))
 	c.check(err)

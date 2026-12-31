@@ -950,7 +950,7 @@ This one is still running, so its times keep increasing:
 
 Line 3 shows the project and run ID. **Step rows** have a `#` and show the step name and kind. **Call rows** (`└`) show the agent, with `bN` for a branch or `judge`. **Hook rows** say `hook`, whether it ran before or after the call, and its name, and are above or below the call they belong to.
 
-**Columns:** start time, status, step, call or hook, notes, duration and cost. The notes are `★ winner` for the winning branch, tool calls that were refused, `score`, turns, and why a hook refused. A step's status is `active`, `ok` or `error`; calls use the same outcomes as [Live](#4-live), and hooks `pass`, `refused` or `broken`. `ok` on a gate means it ran, not that it passed, so a run that ends through `else: fail` has no failed row. Check its status in Runs.
+**Columns:** start time, status, step, call or hook, notes, duration and cost. The notes are `★ winner` for the winning branch, tool calls that were refused, `score`, turns, and why a hook refused. A step's status is `active`, `ok`, `error`, or `refused` if the step ran again; calls use the same outcomes as [Live](#4-live), and hooks `pass`, `refused` or `broken`. `ok` on a gate means it ran, not that it passed, so a run that ends through `else: fail` has no failed row. Check its status in Runs.
 
 **Detail line:** the notes again, then why a call failed, or the run ID and the model for a call that set one.
 

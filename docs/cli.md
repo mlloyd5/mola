@@ -234,6 +234,8 @@ Settings file: /home/me/.config/mola/settings.yaml
 
 KEY                  VALUE   FROM
 project_usd_per_day  $20.00  settings.yaml
+autonomy.findings    record  default
+autonomy.violations  stop    default
 
 Today: $1.25 spent, $18.75 left
 2 listed projects may spend up to $25.00 a day together

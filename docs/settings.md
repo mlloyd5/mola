@@ -99,9 +99,28 @@ What to know:
 
 ## Fix rounds after a review
 
-A [review step](reviews.md) can name a step that works on what it found:
+<!-- {% raw %} -->
+
+A [review step](reviews.md) can name a step that works on what it found. With these agents:
+
+<!-- file: mola.yaml -->
 
 ```yaml
+# mola.yaml
+agents:
+  correctness: {harness: claude-code, access: read}
+  builder: {harness: claude-code, access: edit}
+```
+
+<!-- file: flows/check.yaml -->
+
+```yaml
+# flows/check.yaml
+limits: {max_steps: 10}
+steps:
+  diff:
+    shell: 'git diff HEAD >"$MOLA_RUN_DIR/change.diff"'
+    next: review
   review:
     output: review
     review_input: "{{ .RunDir }}/change.diff"
@@ -119,7 +138,11 @@ A [review step](reviews.md) can name a step that works on what it found:
       - {{ .ID }} ({{ .Severity }}) {{ .Location }}: {{ .Title }}. {{ .Body }}
       {{ end }}
     next: diff                 # writes the file for the next review
+  report:
+    shell: '"$MOLA_BIN" findings -run "$MOLA_RUN_ID"'
 ```
+
+<!-- {% endraw %} -->
 
 With `findings: fix`, the run goes to `repair` instead of `next` if all of this is true:
 
