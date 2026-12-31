@@ -42,6 +42,7 @@ type ReviewState struct {
 // review is one visit of a step with output: review.
 type review struct {
 	input  string // the file to review, as the flow names it
+	base   string // with review_base, the commit that the reviewed ones follow
 	text   string // what is in it, with secrets replaced and marker as its last line
 	marker string
 	lines  int            // of input
@@ -63,27 +64,42 @@ type reviewCall struct {
 // newReview reads the file to review once, so that every reviewer gets the same
 // text whatever happens to the file, and adds a last line that nobody can know
 // without having read that far.
-func (e *Engine) newReview(st *config.Step, rs *runState) (*review, error) {
-	name, err := render(st.ID+".review_input", st.ReviewInput, rs.ctx)
+func (e *Engine) newReview(ctx context.Context, st *config.Step, rs *runState) (*review, error) {
+	path, base, err := e.reviewInput(ctx, st, rs)
 	if err != nil {
-		return nil, fmt.Errorf("review_input: %w", err)
-	}
-	if name = strings.TrimSpace(name); name == "" {
-		return nil, errors.New("review_input is empty")
-	}
-	path := expandHome(name)
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(e.Project.Dir, path)
+		return nil, err
 	}
 	text, err := readInput(path)
 	if err != nil {
-		return nil, fmt.Errorf("review_input: %w", err)
+		key := "review_input"
+		if base != "" {
+			key = "review_base"
+		}
+		return nil, fmt.Errorf("%s: %w", key, err)
 	}
-	v := &review{input: path, files: diffFiles(text), marker: "end-" + strings.ToLower(rand.Text()), redact: e.Store.Secrets.Redact, reports: map[int]store.Report{}}
+	v := &review{input: path, base: base, files: diffFiles(text), marker: "end-" + strings.ToLower(rand.Text()), redact: e.Store.Secrets.Redact, reports: map[int]store.Report{}}
 	text = strings.TrimSuffix(v.redact(text), "\n") + "\n"
 	v.text, v.lines = text+v.marker+"\n", strings.Count(text, "\n")
 	v.dir = filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.review", rs.ctx.Iteration, st.ID))
 	return v, os.Mkdir(v.dir, 0o700)
+}
+
+// reviewInput is the file to review. base is set if Mola wrote it.
+func (e *Engine) reviewInput(ctx context.Context, st *config.Step, rs *runState) (path, base string, err error) {
+	if st.ReviewBase != "" {
+		return e.writeReviewDiff(ctx, st, rs)
+	}
+	name, err := render(st.ID+".review_input", st.ReviewInput, rs.ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("review_input: %w", err)
+	}
+	if name = strings.TrimSpace(name); name == "" {
+		return "", "", errors.New("review_input is empty")
+	}
+	if path = expandHome(name); !filepath.IsAbs(path) {
+		path = filepath.Join(e.Project.Dir, path)
+	}
+	return path, "", nil
 }
 
 // call writes the copy for one reviewer. If they shared one, the first could
@@ -337,7 +353,7 @@ func (v *review) find(ctx context.Context, name string, dirs []string) (path str
 func (e *Engine) execReview(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {
 	state := rs.ctx.Steps[st.ID]
 	state.ReviewState = ReviewState{}
-	v, err := e.newReview(st, rs)
+	v, err := e.newReview(ctx, st, rs)
 	if err != nil {
 		return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
 	}
@@ -376,7 +392,7 @@ func (v *review) results(st *config.Step, state *StepState, err error) []store.R
 		if r.Complete && problem == "" {
 			return r
 		}
-		return store.Report{Branch: branch, Agent: r.Agent, Workdir: r.Workdir, Head: r.Head, Dirty: r.Dirty, Detail: cmp.Or(r.Detail, problem)}
+		return store.Report{Branch: branch, Agent: r.Agent, Workdir: r.Workdir, Base: r.Base, Head: r.Head, Dirty: r.Dirty, Detail: cmp.Or(r.Detail, problem)}
 	}
 	if st.Kind == config.KindParallel {
 		var out []store.Report

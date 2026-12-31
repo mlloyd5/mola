@@ -121,6 +121,7 @@ type Change struct {
 	creates []Task         // each after the new ones it waits for
 	updates []rewrite
 	lines   []string
+	alone   int // tickets that the owner's settings approve
 }
 
 // rewrite is what changes on the ticket of one task.
@@ -164,6 +165,9 @@ func Diff(ctx context.Context, p *config.Project, o ticketdb.Options, worked Wor
 	if err := c.compare(ctx, s); err != nil {
 		return nil, ps, err
 	}
+	if err := c.countApproved(ctx, s); err != nil {
+		return nil, ps, err
+	}
 	if e := c.had.Epic; e != nil && e.Status == ticketdb.StatusClosed && !c.Empty() {
 		return nil, ps, fmt.Errorf("the plan's epic %s is closed; reopen it with mola ticket reopen %s, or give the new work its own plan", e.ID, e.ID)
 	}
@@ -188,6 +192,32 @@ func (c *Change) Counts() (created, changed int) {
 		changed++
 	}
 	return created, changed
+}
+
+// Approves is how many of the plan's tickets the owner's settings approve once
+// it is applied, those that wait for another one included.
+func (c *Change) Approves() int { return c.alone }
+
+func (c *Change) countApproved(ctx context.Context, s *ticketdb.Store) error {
+	for _, t := range c.Plan.Tasks {
+		at := t.route(c.Plan.Name)
+		fl := c.p.Flows[ticket.Decide(c.p, at, true).Flow]
+		if !c.p.Approves(at.Type, at.Labels) || fl == nil || fl.Limits.MaxObjectiveRuns == 0 {
+			continue
+		}
+		if m, ok := c.had.Tasks[t.Key]; ok {
+			if m.Status != ticketdb.StatusOpen || slices.Contains(m.Labels, c.p.Tickets.ApproveLabel) {
+				continue
+			}
+			if held, err := s.HeldBack(ctx, m.ID); err != nil {
+				return err
+			} else if held {
+				continue
+			}
+		}
+		c.alone++
+	}
+	return nil
 }
 
 // compare fills in what has to change and the lines that say so.

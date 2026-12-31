@@ -100,6 +100,11 @@ func describe(changes []workspace.Change, access string) string {
 	default:
 		names[workspace.ChangeFrozen] = "although a reviewer must not change anything"
 	}
+	return "changed during the call, by the agent or by something else (nothing was reverted): " + listChanges(changes, names)
+}
+
+// listChanges lists the paths of each kind, after the kind's name.
+func listChanges(changes []workspace.Change, names map[string]string) string {
 	var parts []string
 	for _, kind := range []string{workspace.ChangeProtected, workspace.ChangeControl, workspace.ChangeFrozen} {
 		var paths []string
@@ -117,7 +122,7 @@ func describe(changes []workspace.Change, access string) string {
 		}
 		parts = append(parts, names[kind]+": "+list)
 	}
-	return "changed during the call, by the agent or by something else (nothing was reverted): " + strings.Join(parts, "; ")
+	return strings.Join(parts, "; ")
 }
 
 // withGuidance puts the project's committed guidance in front of a prompt for
