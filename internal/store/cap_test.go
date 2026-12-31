@@ -205,6 +205,10 @@ func TestCallsOfAnOlderMolaReserveADollar(t *testing.T) {
 		}
 	}
 	p.want(0, 2)
+	if _, err := p.s.db.Exec("UPDATE invocations SET outcome='ok', cost_known=1, cost_estimated=1, cost_usd=0.25, input_tokens=5 WHERE harness='codex'"); err != nil {
+		t.Fatal(err)
+	}
+	p.want(0.25, 1.75)
 }
 
 func TestDayStart(t *testing.T) {

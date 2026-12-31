@@ -32,7 +32,7 @@ mola settings
 KEY                  VALUE  FROM
 project_usd_per_day  $5.00  settings.yaml, ~/repositories/shop
 
-Today: $1.25 spent, $1.00 reserved for calls that run or whose cost isn't known, $2.75 left
+Today: $1.25 spent, $1.00 reserved for calls that run, or whose cost is unknown or estimated, $2.75 left
 2 listed projects may spend up to $25.00 a day together
 ```
 
@@ -46,7 +46,7 @@ Today: $1.25 spent, $1.00 reserved for calls that run or whose cost isn't known,
 
 Each key under `projects` is a directory that starts with `/` or `~/`. Its entry can have the first two keys. It holds for everything below the directory too, such as the project's worktrees. `mola validate` warns about an entry if the directory has no `mola.yaml` and no listed project is below it.
 
-`mola.yaml` can have the first two keys under [`settings`](configuration.md#settings).
+`mola.yaml` can have the first two keys under [`settings`](configuration.md#settings). It can't point to another settings file: a `mola` that an agent starts reads yours, whatever the agent's `env` says.
 
 ## Which value counts
 

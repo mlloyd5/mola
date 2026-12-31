@@ -621,6 +621,9 @@ func (p *Project) unlimitedAgents() (out []string) {
 	if len(cant) > 0 {
 		slices.Sort(cant)
 		out = append(out, fmt.Sprintf("agents whose CLI can't take limits.usd: %s. %s", strings.Join(cant, ", "), guess))
+		if slices.ContainsFunc(cant, func(name string) bool { return p.Price(p.Agents[name]) != nil }) {
+			out[len(out)-1] += ". A cost that Mola estimates from prices counts as at least $1"
+		}
 	}
 	return out
 }

@@ -326,6 +326,7 @@ agents:
 		{"no cap", "autonomy: {}", agents, nil},
 		{"cap", "project_usd_per_day: 20", agents, []string{"agents without limits.usd: open."}},
 		{"cap, other CLIs", "project_usd_per_day: 20", "agents: {open: {harness: codex}, capped: {harness: h}, free: {harness: opencode}, unused: {harness: pi}, pool: {pool: [open, capped]}}\nvendors: [anthropic, openai]\nharnesses: {h: {command: [cat]}}", []string{"agents whose CLI can't take limits.usd: capped, free, open."}},
+		{"cap, prices", "project_usd_per_day: 20", "agents: {open: {harness: codex, model: m}, capped: {harness: codex, model: m}, free: {harness: echo}, unused: {harness: pi}, pool: {pool: [open, capped]}}\nvendors: [anthropic, openai]\nprices: {m: {in: 1, out: 2}}", []string{"a call can end above it. A cost that Mola estimates from prices counts as at least $1"}},
 		{"looser", "project_usd_per_day: 20", "settings: {project_usd_per_day: 30}", []string{"mola.yaml: settings.project_usd_per_day: $30.00 has no effect: your own settings are stricter ($20.00)"}},
 		{"stricter", "project_usd_per_day: 20", "settings: {project_usd_per_day: 10}", nil},
 		{"equal", "project_usd_per_day: 20", "settings: {project_usd_per_day: 20}", nil},

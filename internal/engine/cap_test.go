@@ -218,6 +218,31 @@ func TestSettingsFileIsAControlFile(t *testing.T) {
 	}
 }
 
+// mola.yaml can only be stricter, so an agent's env can't move the settings or
+// hide the run from a mola that the agent starts.
+func TestAgentEnvKeepsRunAndSettings(t *testing.T) {
+	const env = `env: {HOME: /nowhere, XDG_CONFIG_HOME: /nowhere, MOLA_SETTINGS: /nowhere/s.yaml, MOLA_RUN_ID: "", MOLA_PROJECT: /nowhere, OTHER: kept}`
+	for _, settings := range []string{"project_usd_per_day: 5\n", ""} {
+		file := withSettings(t, settings)
+		bin := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"%s|%s|%s|%s|%s\"}' \"$HOME\" \"$OTHER\" \"$MOLA_RUN_ID\" \"$MOLA_PROJECT\" \"$MOLA_SETTINGS\"\n"), 0o700))
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+		if settings == "" {
+			t.Setenv("MOLA_SETTINGS", "") // no file in the usual place either
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", "")
+			t.Setenv("MOLA_PROJECTS", "")
+			file = "/nowhere/s.yaml" // no cap that this could get around
+		}
+		e, fl := setupProject(t, "agents: {a: {harness: claude-code, "+env+"}}\n", "steps: {x: {agent: a, prompt: hi}}\n")
+		r, steps := runFlow(t, e, fl, nil)
+		wantSucceeded(t, r)
+		if want := strings.Join([]string{"/nowhere", "kept", r.ID, e.Project.Dir, file}, "|"); steps[0].Output != want {
+			t.Errorf("%q\nwant %q", steps[0].Output, want)
+		}
+	}
+}
+
 // A mola that a step starts from another directory has to find the same
 // settings, or it would have no cap.
 func TestStepsGetTheSettingsByAnAbsolutePath(t *testing.T) {

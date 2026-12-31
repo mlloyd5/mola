@@ -181,7 +181,7 @@ func (s settingsShown) print(w io.Writer) error {
 	}
 	fmt.Fprintf(w, "\nToday: $%.2f spent", s.Today.Known)
 	if s.Today.Reserved > 0 {
-		fmt.Fprintf(w, ", $%.2f reserved for calls that run or whose cost isn't known", s.Today.Reserved)
+		fmt.Fprintf(w, ", $%.2f reserved for calls that run, or whose cost is unknown or estimated", s.Today.Reserved)
 	}
 	if s.Today.Left != nil {
 		fmt.Fprintf(w, ", $%.2f left", *s.Today.Left)

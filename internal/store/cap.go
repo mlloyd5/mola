@@ -40,7 +40,7 @@ func (r *Run) HitDailyCap() bool {
 // Spending is what one day's calls have used of the cap.
 type Spending struct {
 	Known    float64 `json:"spent_usd"`    // as reported or estimated
-	Reserved float64 `json:"reserved_usd"` // for calls that run or whose cost isn't known
+	Reserved float64 `json:"reserved_usd"` // for calls that run, or whose cost is unknown or estimated
 }
 
 // Counted is what the cap is compared with.
