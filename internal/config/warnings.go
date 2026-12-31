@@ -63,7 +63,7 @@ func (p *Project) RetryWarnings() []string {
 		for _, plan := range p.HookPlans(fl) {
 			st, n := fl.Step(plan.Step), 0
 			if st.Kind != KindPrompt {
-				continue // nothing repeats a parallel step
+				continue // no hook repeats a parallel step
 			}
 			for _, h := range plan.Hooks {
 				n += h.Retries
@@ -101,34 +101,36 @@ func (f *Flow) shortestRun(through string, retries map[string]int) int {
 		}
 		return 1 + retries[id]
 	}
-	from := map[string]int{f.Start: visits(f.Start)} // up to a step, with it
-	to := map[string]int{Done: 0}                    // from a step, with it
-	less := func(m map[string]int, id string, n int) bool {
-		if old, ok := m[id]; ok && old <= n {
-			return false
-		}
-		m[id] = n
-		return true
-	}
-	for again := true; again; {
-		again = false
-		for _, st := range f.Steps {
-			for _, next := range st.targets() {
-				if n, ok := to[next]; ok && less(to, st.ID, n+visits(st.ID)) {
-					again = true
-				}
-				if n, ok := from[st.ID]; ok && less(from, next, n+visits(next)) {
-					again = true
-				}
-			}
-		}
-	}
-	before, reached := from[through]
-	after, ends := to[through]
+	before, reached := f.fewest(f.Start, visits)[through]
+	after, ends := f.fewest(through, visits)[Done]
 	if !reached || !ends {
 		return 0
 	}
 	return before + after - visits(through)
+}
+
+// fewest counts the steps of the shortest way from a step to each one that the
+// run can get to, with both. visits says how much a step counts, or a negative
+// number for one that the way must not go through.
+func (f *Flow) fewest(from string, visits func(id string) int) map[string]int {
+	out := map[string]int{}
+	if n := visits(from); n >= 0 {
+		out[from] = n
+	}
+	for again := true; again; {
+		again = false
+		for _, st := range f.Steps {
+			n, reached := out[st.ID]
+			for _, next := range st.targets() {
+				more := visits(next)
+				if old, ok := out[next]; !reached || more < 0 || ok && old <= n+more {
+					continue
+				}
+				out[next], again = n+more, true
+			}
+		}
+	}
+	return out
 }
 
 // targets lists where the run can go after a step, with Done for its end.

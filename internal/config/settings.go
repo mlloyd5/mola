@@ -30,8 +30,17 @@ type OwnerSettings struct {
 	Autonomy  Autonomy `yaml:"autonomy"`
 }
 
-// Autonomy is what Mola may decide in the owner's place. It has no keys yet.
-type Autonomy struct{}
+// Autonomy is what Mola may decide in the owner's place.
+type Autonomy struct {
+	Findings   *string `yaml:"findings"`   // record | fix
+	Violations *string `yaml:"violations"` // stop | retry
+}
+
+// Fixes reports whether a review with findings may lead to its step's fix.
+func (a Autonomy) Fixes() bool { return a.Findings != nil && *a.Findings == "fix" }
+
+// Retries reports whether a step may run again after a forbidden change.
+func (a Autonomy) Retries() bool { return a.Violations != nil && *a.Violations == "retry" }
 
 const capKey = "project_usd_per_day"
 
@@ -48,6 +57,17 @@ var ownerKeys = []ownerKey{
 			}
 			return fmt.Sprintf("$%.2f", *usd)
 		}),
+	wordKey("autonomy.findings", func(s *OwnerSettings) **string { return &s.Autonomy.Findings }, "record", "fix"),
+	wordKey("autonomy.violations", func(s *OwnerSettings) **string { return &s.Autonomy.Violations }, "stop", "retry"),
+}
+
+// wordKey is a key whose value is one of words, the strictest first. That one
+// is the default.
+func wordKey(name string, field func(*OwnerSettings) **string, words ...string) ownerKey {
+	return newOwnerKey(name, strings.Join(words, " or "), field, &words[0],
+		func(v string) bool { return slices.Contains(words, v) },
+		func(a, b string) string { return words[min(slices.Index(words, a), slices.Index(words, b))] },
+		func(v *string) string { return *v })
 }
 
 // ownerKey is one key, whatever the type of its value.
@@ -499,6 +519,9 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	}
 	for _, e := range unused {
 		out = append(out, fmt.Sprintf("%s:%d: projects: %s has no mola.yaml and no project of `mola projects` is below it; is the path right?", p.SettingsFile(), e.line, e.name))
+	}
+	if s.Autonomy.Retries() {
+		out = append(out, p.notRetried()...)
 	}
 	if s.USDPerDay != nil {
 		out = append(append(out, p.hungryFlows(*s.USDPerDay)...), p.unlimitedAgents()...)

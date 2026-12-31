@@ -362,6 +362,9 @@ func (e *Engine) execReview(ctx context.Context, st *config.Step, rs *runState, 
 	}
 	state.ReviewState = reviewState(saved)
 	res.output = state.ReviewState.json()
+	if err == nil && e.fixes(st, rs, state.ReviewState) {
+		res.next = st.Fix
+	}
 	return res, err
 }
 

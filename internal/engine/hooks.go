@@ -223,9 +223,10 @@ func (h *callHooks) output(r proc.Result) string {
 
 // again is what the next visit of a refused step has to know.
 type again struct {
-	refused int // times in a row
-	hook    string
-	reason  string
+	refused   int // times in a row
+	hook      string
+	reason    string
+	forbidden []string // instead of a hook: the files that it changed and must not
 }
 
 // retry reports whether a refused step may run again. A hook's retries are for
@@ -240,7 +241,7 @@ func (rs *runState) retry(step string, err error) bool {
 		return false
 	}
 	rs.retried[key]++
-	rs.again[step] = again{rs.again[step].refused + 1, h.name, h.reason}
+	rs.again[step] = again{refused: rs.again[step].refused + 1, hook: h.name, reason: h.reason}
 	return true
 }
 
@@ -249,6 +250,9 @@ func (rs *runState) retry(step string, err error) bool {
 func (a again) note() string {
 	if a.refused == 0 {
 		return ""
+	}
+	if len(a.forbidden) > 0 {
+		return a.forbiddenNote()
 	}
 	return fmt.Sprintf(`
 

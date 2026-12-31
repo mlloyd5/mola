@@ -39,7 +39,7 @@ func (e *Engine) watch(ctx context.Context, a config.Agent, workdir string, dirs
 		}
 	}
 	// A worktree separates the agent's changes only if it stays in there.
-	if a.Access == harness.AccessEdit && workspace.Within(r.State, workdir) {
+	if e.confined(a, workdir) {
 		r.Frozen = append(r.Frozen, workspace.Frozen{Dir: r.Project, Whole: true})
 	}
 	snap, err := workspace.Take(ctx, r)
@@ -49,15 +49,22 @@ func (e *Engine) watch(ctx context.Context, a config.Agent, workdir string, dirs
 	return snap, nil
 }
 
+// confined reports whether the project's own checkout is compared after a call,
+// because the agent has no business outside its worktree.
+func (e *Engine) confined(a config.Agent, workdir string) bool {
+	return a.Access == harness.AccessEdit && workspace.Within(e.Project.Settings.StateDir, workdir)
+}
+
 // checkWorkspace compares the workspace with the snapshot after a call,
 // however the call ended. A forbidden change becomes the call's outcome; how
 // the call itself ended stays in the detail and in the error. unchanged is true
-// only if Mola could compare everything the agent must leave alone.
-func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string, r *harness.Result, err error) (unchanged bool, _ error) {
+// only if Mola could compare everything the agent must leave alone. own are the
+// worktrees that Mola made for this call, if a change in there can be left behind.
+func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string, own []string, r *harness.Result, err error) (unchanged bool, _ error) {
 	if snap == nil {
 		return false, err
 	}
-	changes, checkErr := snap.Changes(context.WithoutCancel(ctx))
+	changes, inside, checkErr := snap.ChangesIn(context.WithoutCancel(ctx), own)
 	if checkErr != nil && len(changes) == 0 {
 		checkErr = fmt.Errorf("Mola could not check the workspace after the call: %w", checkErr)
 		if r.Outcome == harness.OK {
@@ -79,9 +86,9 @@ func checkWorkspace(ctx context.Context, snap *workspace.Snapshot, access string
 	}
 	r.Outcome = harness.Violation
 	if err != nil {
-		return false, fmt.Errorf("%s. The call itself failed: %w", why, err)
+		return false, &violation{fmt.Errorf("%s. The call itself failed: %w", why, err), inside}
 	}
-	return false, errors.New(why)
+	return false, &violation{errors.New(why), inside}
 }
 
 // maxListed bounds how many paths of one kind an error names.

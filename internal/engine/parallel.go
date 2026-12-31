@@ -29,6 +29,7 @@ type BranchInfo struct {
 	Workdir       string
 	Branch        string // git branch name when worktree: true, else ""
 	repos         map[string]any
+	worktrees     []string // that Mola made for this branch
 }
 
 // BranchResult records one branch of a parallel step. It is visible as
@@ -50,7 +51,8 @@ type BranchResult struct {
 	promptHash string
 	checkout   *workspace.Checkout
 	extra      []repoCheckout
-	unchecked  bool // an after hook broke
+	unchecked  bool     // an after hook broke
+	inside     []string // the files of a forbidden change, see violation
 }
 
 const defaultJudgePrompt = `You are judging {{ len .Candidates }} candidate answers to the same task and must pick the best one.
@@ -144,6 +146,10 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
 			}
+			info.worktrees = []string{checkout.Root}
+			for _, x := range results[i].extra {
+				info.worktrees = append(info.worktrees, x.checkout.Root)
+			}
 		}
 		results[i].Workdir = info.Workdir
 	}
@@ -172,6 +178,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		}(i, b)
 	}
 	wg.Wait()
+	delete(rs.again, st.ID) // a judge has another task
 
 	res := stepResult{next: st.Next}
 	for _, r := range results {
@@ -211,6 +218,10 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		}
 	}
 	if len(ok) == 0 {
+		if why := e.redo(st, rs, results); why != "" {
+			state.Branches, res.next, res.refused = results, st.ID, why
+			return res, nil
+		}
 		return fail(fmt.Errorf("all %d parallel branches failed: %s", len(results), results[0].Error))
 	}
 
@@ -359,6 +370,10 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 	}
 	if err != nil {
 		r.Error, r.unchecked = err.Error(), brokenAfter(err)
+		// Joined with another error it isn't one: then more went wrong.
+		if v, ok := err.(*violation); ok {
+			r.inside = v.inside
+		}
 		return
 	}
 	if st.Parallel.Checkpoint == "tracked" {

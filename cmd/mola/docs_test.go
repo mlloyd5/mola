@@ -405,6 +405,7 @@ func (d *docs) commands() error {
 var configDocs = map[string][]string{
 	"Settings":      {"configuration", "settings"},
 	"OwnerSettings": {"settings", "Keys"},
+	"Autonomy":      {"settings", "Keys"},
 	"Log":           {"configuration", "settings"},
 	"Agent":         {"configuration", "agents", "Pools"},
 	"Policy":        {"configuration", "agents"},

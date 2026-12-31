@@ -234,6 +234,7 @@ type Step struct {
 
 	Output      string   `yaml:"output"`       // text (default) | json | review (see review.go)
 	ReviewInput string   `yaml:"review_input"` // template: the file to review, relative to project dir
+	Fix         string   `yaml:"fix"`          // with output: review, the step that fixes what it found (see fix.go)
 	Timeout     Duration `yaml:"timeout"`
 	MaxVisits   int      `yaml:"max_visits"`
 
@@ -711,7 +712,7 @@ func (p *Project) validateFlow(fl *Flow) error {
 			return err
 		}
 	}
-	return nil
+	return fl.checkFixes()
 }
 
 // ParseGoal parses expressions like ">= 0.9" into an operator and threshold.
