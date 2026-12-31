@@ -605,7 +605,7 @@ func (s *snapshot) ticket(e *entry, p *site, eng *engine.Engine, r routeRow) {
 	if state == workUnapproved {
 		to := r.Decision.Flow + " in " + p.name
 		ask, does := "Approve "+t.ID+" to run "+r.Decision.Flow, "approve to run "+to
-		if was := scan.Redact(t.ApprovedFlow); was != "" && slices.Contains(t.Labels, label) {
+		if was := scan.Redact(t.ApprovedFlow); was != "" && was != r.Decision.Flow && slices.Contains(t.Labels, label) {
 			ask += " instead of " + was
 			does = "approve again, to run " + to + ", instead of " + was
 		}
@@ -706,7 +706,7 @@ func released(p *config.Project, r routeRow) (then, next string) {
 		return "No route takes it now, so it won't run again.", "No route takes it: add one to mola.yaml, or change its type or labels"
 	case flow == "":
 		return "The council judges it before it can run again.", "The council judges it next; then n on Work starts it"
-	case slices.Contains(r.t.Labels, p.Tickets.ApproveLabel) && r.t.ApprovedFlow == flow:
+	case r.t.Approved(p, flow):
 		return "It is still approved for " + flow + ", so mola serve, the next poll or n runs it again.", "n on Work starts it again, and so does mola serve"
 	}
 	return "It needs your approval before it runs again.", "n on Work approves it for " + flow + " and starts it"
@@ -716,7 +716,7 @@ func released(p *config.Project, r routeRow) (then, next string) {
 // like mola advance, or says why it can't.
 func advanceTicket(eng *engine.Engine, project string, r routeRow, settle func(context.Context, string, error) (string, error)) (action, string) {
 	p, t := eng.Project, r.t
-	from, to, did, err := nextStage(p, t, r.run)
+	from, to, did, err := ticket.NextStage(p, t, r.run.Flow)
 	if err != nil {
 		return action{}, err.Error()
 	}

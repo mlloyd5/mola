@@ -121,7 +121,7 @@ func readAdvance(ctx context.Context, p *config.Project, s *ticketdb.Store, st *
 		}
 		return a, fmt.Errorf("run %s is still working on %s", held, id)
 	}
-	if a.from, a.to, a.did, err = nextStage(p, t.Common(), a.run); err != nil {
+	if a.from, a.to, a.did, err = ticket.NextStage(p, t.Common(), a.run.Flow); err != nil {
 		return a, fmt.Errorf("%s: %w", id, err)
 	}
 	// What the ticket will be once it has moved.
@@ -133,26 +133,6 @@ func readAdvance(ctx context.Context, p *config.Project, s *ticketdb.Store, st *
 	after.Labels = append(after.Labels, config.StageLabel+a.to)
 	a.next, err = ticketdb.Decider(p, councilVerdicts(p))(ctx, after)
 	return a, err
-}
-
-// nextStage says where t goes once run's work is accepted. A ticket with no
-// stage goes to the first one, unless run already did that. Its flow tells, if
-// the routes give it the first stage and no other. did is that stage then.
-func nextStage(p *config.Project, t ticket.Ticket, run *store.Run) (from, to, did string, err error) {
-	from, to, err = p.Tickets.NextStage(t.Labels)
-	if err != nil || from != "" || run == nil {
-		return from, to, "", err
-	}
-	at := t
-	at.Council = ticket.Verdict{} // a rule that asks the council can't tell
-	for i, stage := range p.Tickets.Stages {
-		at.Labels = append(slices.Clone(t.Labels), config.StageLabel+stage)
-		if (ticket.Decide(p, at, true).Flow == run.Flow) != (i == 0) {
-			return "", to, "", nil
-		}
-	}
-	_, next, err := p.Tickets.NextStage([]string{config.StageLabel + to})
-	return "", next, to, err
 }
 
 // do moves the ticket, provided nothing changed it since it was read.

@@ -282,8 +282,15 @@ func run(args []string) (result error) {
 		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings(), settings) {
 			fmt.Fprintln(os.Stderr, "warning: "+displayName(w))
 		}
+		lines, err := readAutonomy(context.Background(), proj)
+		if err != nil {
+			return err
+		}
 		if *verbose {
 			printHooks(proj, scan, os.Stdout)
+		}
+		for _, l := range lines {
+			fmt.Println(displayName(l))
 		}
 		fmt.Printf("ok: %s, %s\n", count(len(proj.Agents), "agent"), count(len(proj.Flows), "flow"))
 		return nil
@@ -354,7 +361,7 @@ func run(args []string) (result error) {
 	defer st.Close()
 	st.Secrets = scan
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl, ReplaceAttr: redactLog(st.Secrets)}))
-	eng := &engine.Engine{Project: proj, Store: st, Log: log}
+	eng := &engine.Engine{Project: proj, Store: st, Log: log, Settler: &server.Settler{Project: proj, Store: st, Log: log}}
 	srv := &server.Server{Engine: eng, Log: log}
 
 	ctx, stop := commandContext(cmd)
@@ -738,8 +745,8 @@ func showStep(st *store.Store, s store.StepRecord, did work, w io.Writer) {
 	if s.Judgment != "" {
 		fmt.Fprintln(w, "judge: "+displayName(truncate(oneLine(s.Judgment), 2000)))
 	}
-	// The output of a review is JSON with what was just printed.
-	if out := strings.TrimSpace(s.Output); out != "" && len(did.reports) == 0 {
+	// The output of a review or an accept step is JSON with what was just printed.
+	if out := strings.TrimSpace(s.Output); out != "" && len(did.reports) == 0 && did.accepted == nil {
 		fmt.Fprintln(w, indent(displayText(truncate(out, 4000))))
 	}
 }
