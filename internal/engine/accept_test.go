@@ -339,7 +339,10 @@ func TestAcceptWorkdir(t *testing.T) {
 type settler struct {
 	e     *Engine
 	calls []string
+	why   string // the work must stay here
 }
+
+func (s *settler) Deliverable(context.Context, string, string) (string, error) { return s.why, nil }
 
 // Settle notes how the run stood when it was asked.
 func (s *settler) Settle(ctx context.Context) error {
@@ -383,16 +386,23 @@ func TestAcceptanceIsRecordedAfterTheRun(t *testing.T) {
 func TestStoppedWhileChecking(t *testing.T) {
 	e, fl := commits(t, "checks: {tests: {run: 'touch \"$MOLA_RUN_DIR/ran\"; sleep 30'}}", acceptedFlow)
 	ctx, cancel := context.WithCancel(t.Context())
-	go func() {
-		for ctx.Err() == nil {
-			if found, _ := filepath.Glob(filepath.Join(e.Project.Settings.StateDir, "runs", "*", "ran")); len(found) > 0 {
-				cancel()
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}()
-	r, err := e.Run(ctx, fl, event.Event{ID: "e", Data: work("", "", "", "")})
+	defer cancel()
+	go waitFor(ctx, filepath.Join(e.Project.Settings.StateDir, "runs", "*", "ran"), cancel)
+	r, err := e.Run(ctx, fl, eventOf(work("", "", "", "")))
 	if err != nil || r.Status != store.StatusFailed {
 		t.Fatal(r, err)
+	}
+}
+
+func eventOf(data map[string]any) event.Event { return event.Event{ID: "e", Data: data} }
+
+// waitFor calls do once a file is there.
+func waitFor(ctx context.Context, pattern string, do func()) {
+	for ctx.Err() == nil {
+		if found, _ := filepath.Glob(pattern); len(found) > 0 {
+			do()
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

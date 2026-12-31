@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -107,8 +109,9 @@ func (s *Server) takeBack(ctx context.Context, fl *config.Flow, r *store.Run, id
 	return s.Engine.Store.Settle(ctx, id, r.ID)
 }
 
-// Settler closes the tickets of accepted work, or moves them to their next
-// stage, once the project's checkout has it. See engine.Settler.
+// Settler brings the project's checkout up to date with what runs have merged. It
+// closes the tickets of accepted work, or moves them to their next stage, once
+// that checkout has it. See engine.Settler.
 type Settler struct {
 	Project *config.Project
 	Store   *store.Store
@@ -128,7 +131,9 @@ func (s *Settler) allowed() error {
 }
 
 func (s *Settler) Settle(ctx context.Context) error {
-	if s.allowed() != nil {
+	now, _ := s.Project.SettingsNow()
+	merges := now.Autonomy.Delivers() == config.DeliverMerge
+	if s.allowed() != nil && !merges {
 		return nil
 	}
 	s.mu.Lock()
@@ -137,20 +142,97 @@ func (s *Settler) Settle(ctx context.Context) error {
 	if err != nil || len(pending) == 0 {
 		return err
 	}
+	if merges {
+		err = s.update(ctx, pending)
+	}
+	return errors.Join(err, s.follow(ctx, pending))
+}
+
+// Behind lists the pending ones whose merge the checkout in dir doesn't have.
+func Behind(ctx context.Context, dir string, pending []store.Acceptance) ([]store.Acceptance, error) {
+	pending = slices.DeleteFunc(slices.Clone(pending), func(a store.Acceptance) bool { return a.Merged == "" })
+	if len(pending) == 0 {
+		return nil, nil
+	}
+	head, err := workspace.Head(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.Acceptance
+	for _, a := range pending {
+		there := false
+		if head != "" {
+			if there, err = workspace.Contains(ctx, dir, head, a.Merged); err != nil {
+				return nil, err
+			}
+		}
+		if !there {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// update brings the project's checkout up to date with what runs have merged on
+// origin, if nobody works with it now. The next poll tries again.
+func (s *Settler) update(ctx context.Context, pending []store.Acceptance) error {
+	behind, err := Behind(ctx, s.Project.Dir, pending)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, a := range pending {
+		if a.Reason != "" && !slices.Contains(behind, a) { // the owner has pulled
+			errs = append(errs, s.Store.HoldAcceptance(ctx, a.RunID, ""))
+		}
+	}
+	if len(behind) == 0 {
+		return errors.Join(errs...)
+	}
+	alone, err := engine.WithoutRuns(s.Project.Settings.StateDir, func() error {
+		for _, a := range behind {
+			why, err := workspace.FastForward(ctx, s.Project.Dir, a.Base, a.Merged)
+			if err != nil {
+				why = err.Error()
+				errs = append(errs, fmt.Errorf("update the project's checkout after run %s: %w", a.RunID, err))
+			}
+			if why == "" {
+				s.Log.Info("updated the project's checkout", "run", a.RunID, "branch", a.Base, "commit", a.Merged)
+			}
+			errs = append(errs, s.Store.HoldAcceptance(ctx, a.RunID, why))
+		}
+		return nil
+	})
+	if err == nil && !alone {
+		for _, a := range behind {
+			errs = append(errs, s.Store.HoldAcceptance(ctx, a.RunID, "a run is going on"))
+		}
+	}
+	return errors.Join(append(errs, err)...)
+}
+
+// follow settles those whose work the project's checkout has.
+func (s *Settler) follow(ctx context.Context, pending []store.Acceptance) error {
 	head, err := workspace.Head(ctx, s.Project.Dir)
 	if err != nil || head == "" {
 		return err
 	}
 	db, err := openTickets(s.Project, s.Store)
-	if err != nil || db == nil {
+	if err != nil {
 		return err
 	}
-	defer db.Close()
+	if db != nil {
+		defer db.Close()
+	}
 	var errs []error
 	for _, a := range pending {
 		// Tickets that wait for this one start from the project's checkout.
 		there, err := workspace.Contains(ctx, s.Project.Dir, head, a.Commit)
-		if err == nil && there {
+		switch {
+		case err != nil || !there:
+		case a.Ticket == "":
+			err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceDone, "")
+		case db != nil && s.allowed() == nil:
 			err = s.settle(ctx, db, a)
 		}
 		if err != nil {
@@ -166,15 +248,7 @@ func (s *Settler) settle(ctx context.Context, db *ticketdb.Store, a store.Accept
 	if err != nil {
 		return err
 	}
-	stage, err := db.Accept(ctx, a.Ticket, ticketdb.Accepted{Run: a.RunID, Commit: a.Commit, Reviewed: a.Reviewed, Allowed: s.allowed,
-		Next: func(t ticket.Ticket) (from, to string, err error) {
-			from, to, did, err := ticket.NextStage(s.Project, t, run.Flow)
-			if err == nil && from == "" && did == "" {
-				// In the first stage, the same flow could do all of it again.
-				err = fmt.Errorf("it has no stage label, so Mola can't tell which stage is done: close it if all of it is, or move it on with mola advance %s", t.ID)
-			}
-			return from, to, err
-		}})
+	stage, err := db.Accept(ctx, a.Ticket, ticketdb.Accepted{Run: a.RunID, Commit: a.Commit, Reviewed: a.Reviewed, Allowed: s.allowed, Next: s.next(run.Flow)})
 	var left *ticketdb.LeftError
 	switch {
 	case errors.Is(err, errNotAllowed):
@@ -191,4 +265,37 @@ func (s *Settler) settle(ctx context.Context, db *ticketdb.Store, a store.Accept
 		return err
 	}
 	return s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceDone, "")
+}
+
+// next is the stage after a ticket's, once the work of a run of flow is accepted.
+func (s *Settler) next(flow string) func(ticket.Ticket) (from, to string, err error) {
+	return func(t ticket.Ticket) (from, to string, err error) {
+		from, to, did, err := ticket.NextStage(s.Project, t, flow)
+		if err == nil && from == "" && did == "" {
+			// In the first stage, the same flow could do all of it again.
+			err = fmt.Errorf("it has no stage label, so Mola can't tell which stage is done: close it if all of it is, or move it on with mola advance %s", t.ID)
+		}
+		return from, to, err
+	}
+}
+
+func (s *Settler) Deliverable(ctx context.Context, run, id string) (why string, err error) {
+	r, err := s.Store.LookupRun(ctx, run)
+	if err != nil {
+		return "", err
+	}
+	db, err := openTickets(s.Project, s.Store)
+	if err != nil {
+		return "", err
+	}
+	if db == nil {
+		return "Mola keeps no such ticket, so it can't tell whether this was the last stage", nil
+	}
+	defer db.Close()
+	err = db.Deliverable(ctx, id, ticketdb.Accepted{Run: run, Next: s.next(r.Flow)})
+	var left *ticketdb.LeftError
+	if errors.As(err, &left) {
+		return left.Why, nil
+	}
+	return "", err
 }

@@ -270,6 +270,27 @@ func (a *accepted) git(args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// sh runs shell code in the project, and exec a statement in the database.
+func (a *accepted) sh(code string) {
+	a.t.Helper()
+	cmd := exec.Command("sh", "-ec", code)
+	cmd.Dir = a.dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		a.t.Fatalf("%s: %v\n%s", code, err, out)
+	}
+}
+
+func (a *accepted) exec(statement string, args ...any) {
+	a.t.Helper()
+	db, err := a.database()
+	a.check(err)
+	defer db.Close()
+	_, err = db.Exec(statement, args...)
+	a.check(err)
+}
+
+func (a *accepted) database() (*sql.DB, error) { return sql.Open("sqlite", filepath.Join(a.dir, "db")) }
+
 func newAccepted(t *testing.T, settings, project string, reviewed bool, labels ...string) *accepted {
 	t.Helper()
 	own(t, settings)

@@ -133,6 +133,8 @@ type runState struct {
 
 	projectHead string   // the project's commit at the start, for a flow with an accept step
 	accepted    *verdict // what the accept step found good, see accept.go
+
+	origin *workspace.Remote // at the start, if the settings let the run deliver work
 }
 
 // Run executes flow for ev and returns the finished run record.
@@ -186,6 +188,11 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if err := writeArtifact(filepath.Join(runDir, "event.json"), savedEvent); err != nil {
 		return nil, nil, err
 	}
+	lock, err := holdRunLock(ctx, e.Project.Settings.StateDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wait for Mola to update the project's checkout: %w", err)
+	}
+	defer lock.Close()
 	if err := e.Store.StartRun(ctx, run, token); err != nil {
 		return nil, nil, err
 	}
@@ -204,6 +211,13 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if slices.ContainsFunc(fl.Steps, func(st *config.Step) bool { return st.Kind == config.KindAccept }) {
 		if rs.projectHead, err = workspace.Head(ctx, e.Project.Dir); err != nil {
 			log.Warn("find the project's commit", "err", err) // the accept step fails if it needs it
+		}
+		if e.allowed().Delivers() != config.Never {
+			if origin, err := workspace.Origin(ctx, e.Project.Dir); err != nil {
+				log.Warn("find the address of origin", "err", err) // the accept step delivers nothing then
+			} else {
+				rs.origin = &origin
+			}
 		}
 	}
 
@@ -279,6 +293,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted, accepted); err != nil {
 		return run, rs.ctx, err
 	}
+	lock.Close() // or this run would keep the project's checkout from its own work
 	if status == store.StatusSucceeded {
 		if accepted != nil {
 			e.settle(ctx, accepted)

@@ -182,6 +182,71 @@ func (e *LeftError) Error() string { return e.Why }
 
 func left(format string, args ...any) error { return &LeftError{fmt.Sprintf(format, args...)} }
 
+// asClaimed returns a ticket if it is as run got it, or a LeftError. done says that
+// Settings have already accepted the work of run, and did is the stage then.
+func (s *Store) asClaimed(ctx context.Context, tx *sql.Tx, id, run string) (t Ticket, did string, done bool, err error) {
+	// Any other error, such as a busy database, is no reason to give up.
+	var there bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?)`, id).Scan(&there); err != nil {
+		return t, "", false, dbError(err)
+	} else if !there {
+		return t, "", false, left("%v", s.noTicket(id))
+	}
+	if t, err = s.get(ctx, tx, id); err != nil {
+		return t, "", false, err
+	}
+	var how string
+	err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT json_extract(data, '$.stage_to') FROM ticket_events e WHERE e.ticket_id = ?1 AND `+byRun+`), ''),
+		coalesce((SELECT kind FROM ticket_events e WHERE e.ticket_id = ?1 AND `+byRun+`), '')`, id, Settings.String(), run).Scan(&did, &how)
+	if err != nil || how != "" {
+		return t, did, how != "", err
+	}
+	if !holds(Actor{Run: run}, &t) {
+		return t, "", false, left("run %s no longer holds it: it is %s", run, t.Status)
+	}
+	var kind, by string
+	err = tx.QueryRowContext(ctx, `WITH claim(at) AS (SELECT max(revision) FROM ticket_events WHERE ticket_id = ?1 AND kind = 'claim' AND actor = ?2)
+		SELECT coalesce((SELECT 'claim' FROM claim WHERE at IS NULL), min(kind), ''), coalesce(min(actor), '') FROM (
+			SELECT kind, actor FROM ticket_events, claim WHERE ticket_id = ?1 AND revision > claim.at
+			AND kind IN ('edit', 'label', 'unlabel', 'link', 'unlink') ORDER BY revision LIMIT 1)`,
+		id, Actor{Run: run}.String()).Scan(&kind, &by)
+	switch {
+	case err != nil:
+		return t, "", false, err
+	case kind == "claim":
+		return t, "", false, left("run %s has not claimed it", run)
+	case kind != "":
+		return t, "", false, left("it changed after run %s claimed it (%s by %s)", run, kind, by)
+	}
+	return t, "", false, nil
+}
+
+// Deliverable returns a LeftError if the work of a run must not leave the computer
+// for its ticket: it has a next stage, or it isn't as the run got it. a needs no
+// Allowed.
+func (s *Store) Deliverable(ctx context.Context, id string, a Accepted) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return dbError(err)
+	}
+	defer tx.Rollback()
+	t, _, done, err := s.asClaimed(ctx, tx, id, a.Run)
+	if err != nil {
+		return err
+	}
+	if done {
+		return left("the work of run %s was accepted before", a.Run)
+	}
+	_, stage, err := a.Next(t.Common())
+	switch {
+	case errors.Is(err, config.ErrLastStage) || errors.Is(err, config.ErrNoStages):
+		return nil
+	case err != nil:
+		return left("%v", err)
+	}
+	return left("its work isn't done: the next stage is %s", stage)
+}
+
 // Accept closes the ticket of accepted work, or moves it to its next stage. The
 // ticket must be as the run got it: if someone has edited, labelled or linked
 // it since the claim, the work may be for something else, and a LeftError
@@ -194,39 +259,9 @@ func (s *Store) Accept(ctx context.Context, id string, a Accepted) (stage string
 		return "", dbError(err)
 	}
 	defer tx.Rollback()
-	// Any other error, such as a busy database, is no reason to give up.
-	var there bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ?)`, id).Scan(&there); err != nil {
-		return "", dbError(err)
-	} else if !there {
-		return "", left("%v", s.noTicket(id))
-	}
-	t, err := s.get(ctx, tx, id)
-	if err != nil {
-		return "", err
-	}
-	var did, done string
-	err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT json_extract(data, '$.stage_to') FROM ticket_events e WHERE e.ticket_id = ?1 AND `+byRun+`), ''),
-		coalesce((SELECT kind FROM ticket_events e WHERE e.ticket_id = ?1 AND `+byRun+`), '')`, id, Settings.String(), a.Run).Scan(&did, &done)
-	if err != nil || done != "" {
+	t, did, done, err := s.asClaimed(ctx, tx, id, a.Run)
+	if err != nil || done {
 		return did, err
-	}
-	if !holds(Actor{Run: a.Run}, &t) {
-		return "", left("run %s no longer holds it: it is %s", a.Run, t.Status)
-	}
-	var kind, by string
-	err = tx.QueryRowContext(ctx, `WITH claim(at) AS (SELECT max(revision) FROM ticket_events WHERE ticket_id = ?1 AND kind = 'claim' AND actor = ?2)
-		SELECT coalesce((SELECT 'claim' FROM claim WHERE at IS NULL), min(kind), ''), coalesce(min(actor), '') FROM (
-			SELECT kind, actor FROM ticket_events, claim WHERE ticket_id = ?1 AND revision > claim.at
-			AND kind IN ('edit', 'label', 'unlabel', 'link', 'unlink') ORDER BY revision LIMIT 1)`,
-		id, Actor{Run: a.Run}.String()).Scan(&kind, &by)
-	switch {
-	case err != nil:
-		return "", err
-	case kind == "claim":
-		return "", left("run %s has not claimed it", a.Run)
-	case kind != "":
-		return "", left("it changed after run %s claimed it (%s by %s)", a.Run, kind, by)
 	}
 	from, stage, err := a.Next(t.Common())
 	event, note := "release", fmt.Sprintf("Mola accepted run %s at commit %.12s, as your settings allow", a.Run, a.Commit)
