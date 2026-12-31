@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -29,11 +30,16 @@ they agree on, such as the run's ID. A key names one piece of the work.
                               the last 20 messages, or the first 20 after
                               number N. With -ticket and no topic: what was
                               said about a ticket, in every topic
+  add <topic> <key>...        name pieces that agents can claim. Without it, they
+                              can claim any name
   claim <topic> <key> [-for 30m]
-                              take a piece, if no other agent has it. The claim
-                              ends with the step, or after -for
+                              take a piece, if no other agent has it, and see
+                              the messages since you last looked. The claim
+                              ends with the step, or after -for. An agent in a
+                              run has one piece of a topic at a time
   done <topic> <key> [--] <text>
                               finish your piece and post its result
+  release <topic> <key>       give your piece back unfinished
   reopen <topic> <key> [--] <text>
                               post why a finished piece isn't good enough, and
                               let agents claim it again
@@ -86,7 +92,7 @@ func cmdBoard(ctx context.Context, p *config.Project, scan *secret.Scanner, args
 	c := &boardCmd{p: p, secrets: scan, by: by, in: in, out: out,
 		reader: store.Reader{RunID: by.RunID, OwnOnly: by.RunID != "" && os.Getenv("MOLA_MEMORY") == "off"}}
 	cmds := map[string]func(context.Context, []string) error{
-		"post": c.post, "read": c.read, "claim": c.claim, "done": c.done, "reopen": c.reopen, "claims": c.claims, "topics": c.topics,
+		"post": c.post, "read": c.read, "add": c.add, "claim": c.claim, "release": c.release, "done": c.done, "reopen": c.reopen, "claims": c.claims, "topics": c.topics,
 	}
 	run := cmds[args[0]]
 	if run == nil {
@@ -201,9 +207,120 @@ func (c *boardCmd) claim(ctx context.Context, args []string) error {
 	}
 	defer st.Close()
 	if err := st.ClaimPiece(ctx, c.by, pos[0], pos[1], *d); err != nil {
+		if errors.Is(err, store.ErrTaken) || errors.Is(err, store.ErrDone) {
+			return c.withFree(ctx, st, pos[0], err)
+		}
 		return err
 	}
-	_, err = fmt.Fprintf(c.out, "%s is yours for %s\n", displayName(pos[1]), *d)
+	if _, err := fmt.Fprintf(c.out, "%s is yours for %s\n", displayName(pos[1]), *d); err != nil {
+		return err
+	}
+	return c.news(ctx, st, pos[0])
+}
+
+// withFree adds to err which pieces the agent can claim instead.
+func (c *boardCmd) withFree(ctx context.Context, st *store.Store, topic string, err error) error {
+	list, listErr := st.Pieces(ctx, c.reader, topic)
+	if listErr != nil {
+		return errors.Join(err, listErr)
+	}
+	var free []string
+	more := 0
+	for _, p := range list {
+		if p.State != "free" {
+			continue
+		}
+		if len(free) == 20 {
+			more++
+			continue
+		}
+		free = append(free, displayName(p.Key))
+	}
+	switch {
+	case more > 0:
+		return fmt.Errorf("%w; free: %s and %d more", err, strings.Join(free, ", "), more)
+	case len(free) > 0:
+		return fmt.Errorf("%w; free: %s", err, strings.Join(free, ", "))
+	}
+	return fmt.Errorf("%w; no other known piece is free", err)
+}
+
+// news prints what others wrote since the agent last read the topic. An agent
+// rarely looks by itself, and then a discovery comes too late.
+func (c *boardCmd) news(ctx context.Context, st *store.Store, topic string) error {
+	if c.by.RunID == "" {
+		return nil // the operator may be anyone
+	}
+	f := store.MessageFilter{Topic: topic, Limit: 20}
+	seen, any, err := st.Seen(ctx, c.by, topic)
+	if err != nil {
+		return err
+	}
+	if any {
+		f.Since = &seen
+	}
+	list, more, err := st.Messages(ctx, c.reader, f)
+	if err != nil {
+		return err
+	}
+	list, cut := fitMessages(list, any)
+	if len(list) == 0 {
+		return nil
+	}
+	last := list[len(list)-1].ID
+	list = slices.DeleteFunc(list, func(m store.Message) bool { return m.Author == c.by })
+	var b strings.Builder
+	if len(list) > 0 {
+		b.WriteString("\n" + boardNotice + "\n")
+		c.writeMessages(&b, list, true)
+	}
+	if (more || cut) && any {
+		fmt.Fprintf(&b, "\nthere are more: mola board read %s -since %d\n", topic, last)
+	}
+	if _, err := io.WriteString(c.out, b.String()); err != nil {
+		return err
+	}
+	return st.SetSeen(ctx, c.by, topic, last)
+}
+
+func (c *boardCmd) add(ctx context.Context, args []string) error {
+	pos, err := parseArgs(newFlags("board add"), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 2 {
+		return errors.New("usage: mola board add <topic> <key>...")
+	}
+	st, err := c.open()
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	n, err := st.AddPieces(ctx, c.by, pos[0], pos[1:])
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(c.out, "added %d\n", n)
+	return err
+}
+
+func (c *boardCmd) release(ctx context.Context, args []string) error {
+	pos, err := parseArgs(newFlags("board release"), args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 2 {
+		return errors.New("usage: mola board release <topic> <key>")
+	}
+	st, err := c.open()
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.ReleasePiece(ctx, c.by, pos[0], pos[1]); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(c.out, "%s is free again\n", displayName(pos[1]))
 	return err
 }
 
@@ -279,9 +396,6 @@ func (c *boardCmd) read(ctx context.Context, args []string) error {
 	}
 	list, cut := fitMessages(list, f.Since != nil)
 	more = more || cut
-	for i := range list {
-		list[i].Body = c.secrets.Redact(list[i].Body)
-	}
 	// Where the next read goes on. Without new messages, where this one began.
 	next := int64(0)
 	if f.Since != nil {
@@ -290,7 +404,15 @@ func (c *boardCmd) read(ctx context.Context, args []string) error {
 	if len(list) > 0 {
 		next = list[len(list)-1].ID
 	}
+	if st != nil && c.by.RunID != "" && f.Topic != "" && f.Ticket == "" && f.Kind == "" {
+		if err := st.SetSeen(ctx, c.by, f.Topic, next); err != nil {
+			return err
+		}
+	}
 	if *asJSON {
+		for i := range list {
+			list[i].Body = c.secrets.Redact(list[i].Body)
+		}
 		return writeJSON(c.out, struct {
 			Notice   string          `json:"notice"`
 			Messages []store.Message `json:"messages"`
@@ -303,23 +425,7 @@ func (c *boardCmd) read(ctx context.Context, args []string) error {
 	if more && f.Since == nil {
 		b.WriteString("(earlier messages left out; -since 0 starts with the first)\n")
 	}
-	for _, m := range list {
-		fmt.Fprintf(&b, "\n#%d %s", m.ID, m.Kind)
-		if m.Piece != "" {
-			b.WriteString(" on " + displayName(m.Piece))
-		}
-		if f.Topic == "" {
-			b.WriteString(" in " + displayName(m.Topic))
-		} else if m.Ticket != "" {
-			b.WriteString(" about " + displayName(m.Ticket))
-		}
-		fmt.Fprintf(&b, " by %s, %s", displayName(authorName(m.Author)), localTime(m.At))
-		if m.ReplyTo != 0 {
-			fmt.Fprintf(&b, ", re #%d", m.ReplyTo)
-		}
-		// Indented, so that no text can pass as another message.
-		b.WriteString("\n  " + strings.ReplaceAll(displayText(m.Body), "\n", "\n  ") + "\n")
-	}
+	c.writeMessages(&b, list, f.Topic != "")
 	switch {
 	case len(list) == 0:
 		b.WriteString("\nno messages\n")
@@ -330,6 +436,27 @@ func (c *boardCmd) read(ctx context.Context, args []string) error {
 	}
 	_, err = io.WriteString(c.out, b.String())
 	return err
+}
+
+// writeMessages prints messages for people and agents.
+func (c *boardCmd) writeMessages(b *strings.Builder, list []store.Message, oneTopic bool) {
+	for _, m := range list {
+		fmt.Fprintf(b, "\n#%d %s", m.ID, m.Kind)
+		if m.Piece != "" {
+			b.WriteString(" on " + displayName(m.Piece))
+		}
+		if !oneTopic {
+			b.WriteString(" in " + displayName(m.Topic))
+		} else if m.Ticket != "" {
+			b.WriteString(" about " + displayName(m.Ticket))
+		}
+		fmt.Fprintf(b, " by %s, %s", displayName(authorName(m.Author)), localTime(m.At))
+		if m.ReplyTo != 0 {
+			fmt.Fprintf(b, ", re #%d", m.ReplyTo)
+		}
+		// Indented, so that no text can pass as another message.
+		b.WriteString("\n  " + strings.ReplaceAll(displayText(c.secrets.Redact(m.Body)), "\n", "\n  ") + "\n")
+	}
 }
 
 // fitMessages keeps as many messages as may be printed at once: the first ones,
@@ -400,7 +527,11 @@ func (c *boardCmd) claims(ctx context.Context, args []string) error {
 		if p.Done != 0 {
 			result = fmt.Sprintf("#%d", p.Done)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", displayName(p.Key), p.State, displayName(authorName(p.Author)), result)
+		by := "-"
+		if p.At != "" {
+			by = displayName(authorName(p.Author))
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", displayName(p.Key), p.State, by, result)
 	}
 	return w.Flush()
 }

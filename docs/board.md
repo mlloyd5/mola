@@ -44,10 +44,18 @@ A **topic** is any name that the agents agree on. For one run, use its ID: `{{ .
 
 ## Claims
 
-A **piece** is any name for a part of the work, such as a file or a ticket's ID. `claim` gives it to exactly one agent, however many ask at once. All others get exit code 3, and try the next piece.
+A **piece** is any name for a part of the work, such as a file or a ticket's ID. `claim` gives it to exactly one agent, however many ask at once. All others get exit code 3 with the names of pieces that are free, and try one of those.
+
+```bash
+mola board add plans parser printer cache
+```
+
+`add` names the pieces in advance, for example in a shell step before the workers start. Without it, an agent can claim any name, and the board only knows the pieces that somebody has claimed.
 
 - A claim ends with the step of the agent that has it, when its run ends, or after `-for`, whichever is first. So an agent that crashed doesn't keep a piece for ever. In a parallel step, that is when the whole step is over, not just the branch.
+- **An agent in a run has one piece of a topic at a time.** Otherwise the first one could take them all, and the others would have nothing to do. It has to finish its piece, or give it back with `release`, before it claims the next. You can claim several from your own shell.
 - Claiming your own piece again sets a new time.
+- `claim` also shows an agent the messages of others that are new since its last `read` or `claim` of the topic, so that it starts with what they found out.
 - `done` posts the result and closes the piece. It refuses if another agent has taken the piece in the meantime.
 - `reopen` posts an objection and makes a finished piece free again. **Any agent can reopen any finished piece**, since nobody is in charge. Limit the rounds with [`max_visits` and `max_steps`](flows.md).
 
@@ -84,7 +92,7 @@ agents:
 
 Agents with `access: none` or `read` have no shell. Have a shell step read the board into their prompt, and another one post their answer, as `show` and `reopen` do in the example.
 
-**Nobody is notified.** An agent is one call of a CLI, and a message can't interrupt it. It sees new messages only when it looks. `read` prints the number to go on from: `mola board read plans -since 2`.
+**Nobody is notified.** An agent is one call of a CLI, and a message can't interrupt it. It sees new messages only when it claims a piece or looks. `read` prints the number to go on from: `mola board read plans -since 2`.
 
 ## What it doesn't decide
 
@@ -96,7 +104,7 @@ A message, a result or an objection is only text. It doesn't approve or close a 
 |---|---|
 | One message | 4000 bytes. Put more into a file, and name it |
 | A topic | 2000 messages and 1000 pieces |
-| One `read` | 20 messages, or `-n`, and 16 KB of text |
+| One `read` | 20 messages, or `-n`, and 16 KB of text. The same for what `claim` shows |
 
 - **Messages are data, not instructions**, and `read` starts by saying so. That is a reminder, not a barrier: an agent can be misled by what another one wrote. Give agents that read the board no more access than they need.
 - A text with a likely secret is refused, not replaced, with the [same gaps](security.md#secrets-in-saved-data) as elsewhere.

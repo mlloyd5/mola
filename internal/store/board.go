@@ -19,6 +19,10 @@ import (
 //
 // piece is set on the messages that finished or reopened one. ticket is what the
 // message is about, see addMessage. done is the message that finished the piece, 0 while it isn't finished.
+//
+// A piece that nobody has claimed, or that was given back or reopened, has an
+// empty at and expires 0. board_seen
+// has the last message of a topic that a step or branch has read.
 const boardMigration = `
 CREATE TABLE messages(
  id INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, kind TEXT NOT NULL,
@@ -34,6 +38,10 @@ CREATE TABLE board_claims(
  step TEXT NOT NULL, agent TEXT NOT NULL, at TEXT NOT NULL,
  expires INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(topic,key)
+);
+CREATE TABLE board_seen(
+ topic TEXT NOT NULL, run_id TEXT NOT NULL, seq INTEGER NOT NULL, branch INTEGER NOT NULL,
+ last INTEGER NOT NULL, PRIMARY KEY(topic,run_id,seq,branch)
 );
 `
 
@@ -53,6 +61,8 @@ var (
 	ErrTaken = errors.New("taken")
 	// ErrDone says that the piece is finished.
 	ErrDone = errors.New("already done")
+	// ErrHolding says that the agent has another piece that it hasn't finished.
+	ErrHolding = errors.New("one piece at a time")
 )
 
 // Author is who writes to the board. The zero Author, with Branch -1, is the
@@ -84,7 +94,7 @@ type PieceClaim struct {
 	State string `json:"state"`
 	Done  int64  `json:"done,omitempty"` // the message with its result
 	Author
-	At      string `json:"at"`
+	At      string `json:"at"` // empty if nobody has claimed it since it was added or reopened
 	Expires string `json:"expires_at"`
 }
 
@@ -221,9 +231,54 @@ func (s *Store) Post(ctx context.Context, by Author, m Message) (id int64, err e
 	return id, err
 }
 
+// AddPieces names pieces of the topic that agents can claim. Those that are
+// there already stay as they are. It returns how many are new.
+func (s *Store) AddPieces(ctx context.Context, by Author, topic string, keys []string) (added int, err error) {
+	if err := checkTopic(topic); err != nil {
+		return 0, err
+	}
+	for _, k := range keys {
+		if err := s.checkKey(k); err != nil {
+			return 0, err
+		}
+	}
+	err = s.boardWrite(ctx, by, func(tx *sql.Tx) error {
+		for _, k := range keys {
+			res, err := tx.ExecContext(ctx, `INSERT INTO board_claims(topic,key,run_id,seq,branch,step,agent,at,expires) VALUES(?,?,?,?,?,?,?,'',0)
+ ON CONFLICT(topic,key) DO NOTHING`, topic, k, by.RunID, by.Seq, by.Branch, by.Step, by.Agent)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			added += int(n)
+		}
+		return checkPieceCount(ctx, tx, topic)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return added, nil
+}
+
+func checkPieceCount(ctx context.Context, tx *sql.Tx, topic string) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM board_claims WHERE topic=?", topic).Scan(&n); err != nil {
+		return err
+	}
+	if n > MaxTopicClaims {
+		return fmt.Errorf("topic %s has %d pieces, the most there can be; nothing was written", topic, MaxTopicClaims)
+	}
+	return nil
+}
+
 // ClaimPiece gives by the piece for as long as its step runs, but at most for d.
 // Claiming one's own piece again sets a new time. It returns ErrTaken or
-// ErrDone if there is nothing to claim.
+// ErrDone if there is nothing to claim, and ErrHolding if by has an unfinished
+// piece of the topic: an agent that took all of them would leave the others
+// without work. The operator can have several, since anyone may be behind it.
 func (s *Store) ClaimPiece(ctx context.Context, by Author, topic, key string, d time.Duration) error {
 	if err := checkTopic(topic); err != nil {
 		return err
@@ -248,22 +303,65 @@ func (s *Store) ClaimPiece(ctx context.Context, by Author, topic, key string, d 
 		} else if n == 0 {
 			return s.heldBy(ctx, tx, topic, key)
 		}
-		var n int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM board_claims WHERE topic=?", topic).Scan(&n); err != nil {
+		if by.RunID != "" {
+			var other string
+			err := tx.QueryRowContext(ctx, `SELECT key FROM board_claims x WHERE topic=? AND key!=? AND done=0
+ AND run_id=? AND seq=? AND branch=? AND NOT`+abandoned+`LIMIT 1`, topic, key, by.RunID, by.Seq, by.Branch).Scan(&other)
+			if err == nil {
+				return fmt.Errorf("%w: you still have %q; finish it with done, or give it back with release", ErrHolding, other)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		return checkPieceCount(ctx, tx, topic)
+	})
+}
+
+// ReleasePiece gives back a piece that by has claimed and not finished.
+func (s *Store) ReleasePiece(ctx context.Context, by Author, topic, key string) error {
+	if err := checkTopic(topic); err != nil {
+		return err
+	}
+	return s.boardWrite(ctx, by, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "UPDATE board_claims SET expires=0,at='' WHERE topic=? AND key=? AND done=0 AND at!='' AND run_id=? AND seq=? AND branch=?",
+			topic, key, by.RunID, by.Seq, by.Branch)
+		if err != nil {
 			return err
 		}
-		if n > MaxTopicClaims {
-			return fmt.Errorf("topic %s has %d pieces, the most there can be; nothing was written", topic, MaxTopicClaims)
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return s.heldBy(ctx, tx, topic, key)
 		}
 		return nil
 	})
 }
 
+// Seen is the last message of the topic that by has read, and whether it has
+// read the topic at all.
+func (s *Store) Seen(ctx context.Context, by Author, topic string) (last int64, any bool, err error) {
+	err = s.db.QueryRowContext(ctx, "SELECT last FROM board_seen WHERE topic=? AND run_id=? AND seq=? AND branch=?",
+		topic, by.RunID, by.Seq, by.Branch).Scan(&last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return last, err == nil, err
+}
+
+// SetSeen remembers that by has read the topic up to the message last.
+func (s *Store) SetSeen(ctx context.Context, by Author, topic string, last int64) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO board_seen(topic,run_id,seq,branch,last) VALUES(?,?,?,?,?)
+ ON CONFLICT(topic,run_id,seq,branch) DO UPDATE SET last=max(last,excluded.last)`, topic, by.RunID, by.Seq, by.Branch, last)
+	return err
+}
+
 // heldBy is the error for a piece that by can't have.
 func (s *Store) heldBy(ctx context.Context, tx *sql.Tx, topic, key string) error {
 	var done int64
-	err := tx.QueryRowContext(ctx, "SELECT done FROM board_claims WHERE topic=? AND key=?", topic, key).Scan(&done)
-	if errors.Is(err, sql.ErrNoRows) {
+	var at string
+	err := tx.QueryRowContext(ctx, "SELECT done,at FROM board_claims WHERE topic=? AND key=?", topic, key).Scan(&done, &at)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && at == "" {
 		return fmt.Errorf("nobody has claimed %q in topic %s", key, topic)
 	}
 	if err != nil {
@@ -292,7 +390,7 @@ func (s *Store) FinishPiece(ctx context.Context, by Author, topic, key, result s
 		if id, err = addMessage(ctx, tx, by, Message{Topic: topic, Kind: "result", Piece: key, Body: result}); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, "UPDATE board_claims SET done=? WHERE topic=? AND key=? AND done=0 AND run_id=? AND seq=? AND branch=?",
+		res, err := tx.ExecContext(ctx, "UPDATE board_claims SET done=? WHERE topic=? AND key=? AND done=0 AND at!='' AND run_id=? AND seq=? AND branch=?",
 			id, topic, key, by.RunID, by.Seq, by.Branch)
 		if err != nil {
 			return err
@@ -324,11 +422,14 @@ func (s *Store) ReopenPiece(ctx context.Context, by Author, topic, key, why stri
 	}
 	err = s.boardWrite(ctx, by, func(tx *sql.Tx) error {
 		var done int64
-		err := tx.QueryRowContext(ctx, "DELETE FROM board_claims WHERE topic=? AND key=? AND done!=0 RETURNING done", topic, key).Scan(&done)
+		err := tx.QueryRowContext(ctx, "UPDATE board_claims SET expires=0 WHERE topic=? AND key=? AND done!=0 RETURNING done", topic, key).Scan(&done)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%q in topic %s isn't done, so there is nothing to reopen", key, topic)
 		}
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE board_claims SET done=0,at='' WHERE topic=? AND key=?", topic, key); err != nil {
 			return err
 		}
 		id, err = addMessage(ctx, tx, by, Message{Topic: topic, Kind: "objection", Piece: key, ReplyTo: done, Body: why})
@@ -394,7 +495,7 @@ func (s *Store) Messages(ctx context.Context, r Reader, f MessageFilter) (list [
 	return list, more, rows.Err()
 }
 
-// Pieces lists the pieces of a topic that anyone has claimed, by key.
+// Pieces lists the pieces of a topic that anyone has added or claimed, by key.
 func (s *Store) Pieces(ctx context.Context, r Reader, topic string) ([]PieceClaim, error) {
 	if err := checkTopic(topic); err != nil {
 		return nil, err

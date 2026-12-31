@@ -87,12 +87,89 @@ func TestBoardBetweenBranches(t *testing.T) {
 	must(", re #1\n  -I do\n", "read", "r1")
 	must("#3 result on k by a0 (branch 0), ", "read", "r1", "-kind", "result")
 	must("4\n", "reopen", "r1", "k", "wrong")
-	must("nothing claimed", "claims", "r1")
+	must("k      free   -", "claims", "r1")
 	must("r1     4", "topics")
 
 	t.Setenv("MOLA_ITERATION", "")
 	if _, err := board("post", "r1", "x"); err == nil {
 		t.Fatal("posted from an unknown step")
+	}
+}
+
+// An agent that claims a piece gets the messages it hasn't seen, once.
+func TestClaimShowsNews(t *testing.T) {
+	dir, board := boardProject(t)
+	boardRun(t, dir, "r1")
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := board(args...)
+		if err != nil {
+			t.Fatal(args, err)
+		}
+		return out
+	}
+	run("add", "r1", "x", "y", "z")
+	run("post", "r1", "from the start")
+	inStep(t, "r1", "1", "0")
+	if out := run("claim", "r1", "x"); !strings.HasPrefix(out, "x is yours for 30m0s\n\n"+boardNotice) || !strings.Contains(out, "\n  from the start\n") {
+		t.Fatal(out)
+	}
+	if out := run("claim", "r1", "x"); out != "x is yours for 30m0s\n" {
+		t.Fatal(out)
+	}
+	run("post", "r1", "of its own")
+	run("done", "r1", "x", "finished")
+
+	inStep(t, "r1", "1", "1")
+	_, err := board("claim", "r1", "x")
+	if err == nil || !strings.HasSuffix(err.Error(), "; free: y, z") {
+		t.Fatal(err)
+	}
+	run("read", "r1")
+	run("claim", "r1", "y")
+	_, err = board("claim", "r1", "z")
+	var code interface{ ExitCode() int }
+	if !errors.Is(err, store.ErrHolding) || errors.As(err, &code) {
+		t.Fatal(err) // not 3: trying the next piece wouldn't help
+	}
+	run("post", "r1", "from the other")
+	run("post", "r1", "-ticket", "T1", "about a ticket")
+
+	inStep(t, "r1", "1", "0")
+	run("read", "r1", "-ticket", "T1") // doesn't count as having read the rest
+	out := run("claim", "r1", "z")
+	if !strings.Contains(out, "from the other") || strings.Contains(out, "of its own") || strings.Contains(out, "from the start") {
+		t.Fatal(out)
+	}
+	if out := run("release", "r1", "z"); out != "z is free again\n" {
+		t.Fatal(out)
+	}
+	_, err = board("claim", "r1", "y")
+	if err == nil || !strings.HasSuffix(err.Error(), "; free: z") {
+		t.Fatal(err)
+	}
+}
+
+func TestClaimPagesManyNews(t *testing.T) {
+	dir, board := boardProject(t)
+	boardRun(t, dir, "r1")
+	inStep(t, "r1", "1", "0")
+	if _, err := board("read", "r1"); err != nil {
+		t.Fatal(err)
+	}
+	inStep(t, "r1", "1", "1")
+	for i := range 23 {
+		if _, err := board("post", "r1", "n", strings.Repeat("i", i+1)+"."); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inStep(t, "r1", "1", "0")
+	out, err := board("claim", "r1", "x")
+	if err != nil || !strings.HasSuffix(out, "\nthere are more: mola board read r1 -since 20\n") {
+		t.Fatal(out, err)
+	}
+	if out, err = board("claim", "r1", "x"); err != nil || strings.Count(out, "\n#") != 3 {
+		t.Fatal(out, err)
 	}
 }
 
@@ -120,7 +197,7 @@ func TestBoardReadsWithoutADatabase(t *testing.T) {
 		t.Error("reading made a state directory", err)
 	}
 	for _, args := range [][]string{{}, {"shout"}, {"post", "t"}, {"post", "t", "x", "-kind", "order"}, {"read"}, {"read", "t", "-n", "0"},
-		{"read", "t", "-since", "-1"}, {"read", "t", "-kind", "order"}, {"claim", "t"}, {"done", "t", "k"}, {"reopen", "t", "k"}, {"topics", "t"}} {
+		{"read", "t", "-since", "-1"}, {"read", "t", "-kind", "order"}, {"claim", "t"}, {"add", "t"}, {"release", "t"}, {"done", "t", "k"}, {"reopen", "t", "k"}, {"topics", "t"}} {
 		if _, err := board(args...); err == nil {
 			t.Errorf("%v worked", args)
 		}

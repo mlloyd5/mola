@@ -116,6 +116,55 @@ func TestPieceFromClaimToReopen(t *testing.T) {
 	wantErr(t, s.ClaimPiece(ctx, b, "t", "k", time.Hour), nil)
 }
 
+func TestOnePieceAtATime(t *testing.T) {
+	ctx := t.Context()
+	s, _ := openT(t)
+	started(t, s, "r1")
+	a, b := worker("r1", 1, 0), worker("r1", 1, 1)
+	n, err := s.AddPieces(ctx, boardOperator, "t", []string{"x", "y", "z", "x"})
+	if wantErr(t, err, nil); n != 3 {
+		t.Fatal(n)
+	}
+	if _, err := s.FinishPiece(ctx, boardOperator, "t", "x", "never claimed"); err == nil {
+		t.Fatal("finished a piece that was only added")
+	}
+	wantErr(t, s.ClaimPiece(ctx, a, "t", "x", time.Hour), nil)
+	wantErr(t, s.ClaimPiece(ctx, a, "t", "y", time.Hour), ErrHolding)
+	if got := state(t, s, "t", "y"); got != "free" {
+		t.Fatal("a refused claim left", got)
+	}
+	wantErr(t, s.ClaimPiece(ctx, a, "t", "x", time.Hour), nil) // renewed
+	wantErr(t, s.ClaimPiece(ctx, a, "other", "y", time.Hour), nil)
+	wantErr(t, s.ReleasePiece(ctx, b, "t", "x"), ErrTaken)
+
+	// What was given back is nobody's any more.
+	wantErr(t, s.ReleasePiece(ctx, a, "t", "x"), nil)
+	if _, err := s.FinishPiece(ctx, a, "t", "x", "after all"); err == nil {
+		t.Fatal("finished a released piece")
+	}
+	if err := s.ReleasePiece(ctx, a, "t", "x"); err == nil {
+		t.Fatal("released it twice")
+	}
+	wantErr(t, s.ClaimPiece(ctx, a, "t", "y", time.Hour), nil)
+	_, err = s.FinishPiece(ctx, a, "t", "y", "done")
+	wantErr(t, err, nil)
+	wantErr(t, s.ReleasePiece(ctx, a, "t", "y"), ErrDone)
+	wantErr(t, s.ClaimPiece(ctx, a, "t", "z", time.Hour), nil)
+
+	// The same after a piece was reopened, and adding changes nothing.
+	_, err = s.ReopenPiece(ctx, b, "t", "y", "wrong")
+	wantErr(t, err, nil)
+	if _, err := s.FinishPiece(ctx, a, "t", "y", "again"); err == nil {
+		t.Fatal("finished a reopened piece without a claim")
+	}
+	if n, err := s.AddPieces(ctx, b, "t", []string{"y", "z"}); n != 0 || err != nil || state(t, s, "t", "z") != "claimed" || state(t, s, "t", "y") != "free" {
+		t.Fatal(n, err)
+	}
+	// Anyone may be behind the operator.
+	wantErr(t, s.ClaimPiece(ctx, boardOperator, "t", "x", time.Hour), nil)
+	wantErr(t, s.ClaimPiece(ctx, boardOperator, "t", "y", time.Hour), nil)
+}
+
 func TestClaimEndsWithTimeStepOrRun(t *testing.T) {
 	ctx := t.Context()
 	s, _ := openT(t)
@@ -139,6 +188,7 @@ func TestClaimEndsWithTimeStepOrRun(t *testing.T) {
 	_, err := s.FinishPiece(ctx, a, "t", "slow", "too late")
 	wantErr(t, err, ErrTaken)
 
+	wantErr(t, s.ReleasePiece(ctx, other, "t", "slow"), nil)
 	wantErr(t, s.ClaimPiece(ctx, a, "t", "step", time.Hour), nil)
 	wantErr(t, s.ClaimPiece(ctx, other, "t", "step", time.Hour), ErrTaken)
 	wantErr(t, s.StartStep(ctx, "r1", 2, "s", "prompt", 1, time.Now()), nil)
