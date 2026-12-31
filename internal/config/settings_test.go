@@ -263,6 +263,31 @@ func TestChangedProjectTurnsAutonomyOff(t *testing.T) {
 	o.want(p, 4, true)
 }
 
+// Whoever names a file believes that it counts.
+func TestMissingSettingsFileIsReported(t *testing.T) {
+	o := newOwner(t, "", "")
+	p := o.load()
+	want := func(text string) {
+		t.Helper()
+		if w, err := p.SettingWarnings(); err != nil || len(w) != 1 || !strings.Contains(w[0], text) || !strings.Contains(w[0], "no daily cap") {
+			t.Error(w, err, "want", text)
+		}
+	}
+	o.write(filepath.Join(o.home, ".config", "mola", "x"), "")
+	if err := os.Symlink(filepath.Join(o.home, "dotfiles", "settings.yaml"), o.file()); err != nil {
+		t.Fatal(err)
+	}
+	want(o.file() + " is a link to a file that isn't there")
+	// A service file doesn't expand ~.
+	t.Chdir(o.home)
+	t.Setenv("MOLA_SETTINGS", "~/.config/mola/settings.yaml")
+	p = o.load()
+	want("$MOLA_SETTINGS names " + p.SettingsFile() + ", which isn't there")
+	if !strings.HasSuffix(p.SettingsFile(), "/~/.config/mola/settings.yaml") {
+		t.Error(p.SettingsFile())
+	}
+}
+
 func TestStricter(t *testing.T) {
 	usd := func(v float64) OwnerSettings { return OwnerSettings{USDPerDay: &v} }
 	for _, c := range []struct {

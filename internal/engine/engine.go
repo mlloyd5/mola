@@ -807,9 +807,14 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 	if bin, err := os.Executable(); err == nil {
 		env = append(env, "MOLA_BIN="+bin)
 	}
-	// A relative path would lead a mola that a step starts to another file.
-	if os.Getenv("MOLA_SETTINGS")+os.Getenv("MOLA_PROJECTS") != "" && e.Project.SettingsFile() != "" {
-		env = append(env, "MOLA_SETTINGS="+e.Project.SettingsFile())
+	// A relative path would lead a mola that a step starts to another file, and
+	// to no daily cap. The settings are next to the project list.
+	for _, name := range []string{"MOLA_SETTINGS", "MOLA_PROJECTS"} {
+		if v := os.Getenv(name); v != "" && !filepath.IsAbs(v) {
+			if abs, err := filepath.Abs(v); err == nil {
+				env = append(env, name+"="+abs)
+			}
+		}
 	}
 	if c.Last != nil {
 		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+c.Last.OutputFile)

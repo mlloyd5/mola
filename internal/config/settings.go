@@ -394,6 +394,14 @@ func (p *Project) loadOwner() {
 	p.owner.strict, _, _, _ = p.resolve()
 }
 
+// OwnerCap returns the daily cap that settings.yaml alone sets for a project
+// directory whose mola.yaml can't be loaded, or nil.
+func OwnerCap(dir string) *float64 {
+	p := &Project{Dir: dir}
+	p.loadOwner()
+	return p.owner.strict.USDPerDay
+}
+
 // SettingsFile is the absolute path of settings.yaml, whether or not it exists.
 // It is empty if there is no place to look.
 func (p *Project) SettingsFile() string {
@@ -470,6 +478,9 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	if p.SettingsFile() == "" {
 		out = append(out, "there is no home directory, so Mola reads no settings.yaml: set HOME or MOLA_SETTINGS")
 	}
+	if why := missing(p.SettingsFile()); why != "" {
+		out = append(out, fmt.Sprintf("%s, so nothing from your settings counts, and there is no daily cap from them", why))
+	}
 	for _, k := range ownerKeys {
 		if asks := k.value(p.Settings.Asks); reflect.ValueOf(asks).IsNil() || reflect.DeepEqual(asks, k.value(owner)) {
 			continue
@@ -493,6 +504,21 @@ func (p *Project) SettingWarnings() ([]string, error) {
 		out = append(append(out, p.hungryFlows(*s.USDPerDay)...), p.unlimitedAgents()...)
 	}
 	return out, nil
+}
+
+// missing says that there is no file at path although the owner named it. No
+// file in the usual place is no mistake.
+func missing(path string) string {
+	if _, err := os.Stat(path); path == "" || !errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return path + " is a link to a file that isn't there"
+	}
+	if os.Getenv("MOLA_SETTINGS") != "" {
+		return "$MOLA_SETTINGS names " + path + ", which isn't there"
+	}
+	return ""
 }
 
 // CapSource says where the daily cap is written.

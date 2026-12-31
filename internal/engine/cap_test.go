@@ -195,3 +195,25 @@ func TestSettingsFileIsAControlFile(t *testing.T) {
 		})
 	}
 }
+
+// A mola that a step starts from another directory has to find the same
+// settings, or it would have no cap.
+func TestStepsGetTheSettingsByAnAbsolutePath(t *testing.T) {
+	home := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(home, "settings.yaml"), []byte("project_usd_per_day: 5\n"), 0o600))
+	t.Chdir(home)
+	for _, c := range []struct{ name, value, other string }{
+		{"MOLA_SETTINGS", "settings.yaml", "MOLA_PROJECTS"},
+		{"MOLA_PROJECTS", "projects.yaml", "MOLA_SETTINGS"},
+	} {
+		t.Setenv(c.name, c.value)
+		t.Setenv(c.other, "")
+		e, fl := setup(t, "steps: {x: {shell: 'cd / && echo \"$"+c.name+"\"'}}\n")
+		_, steps := runFlow(t, e, fl, nil)
+		got := strings.TrimSpace(steps[0].Output)
+		t.Setenv(c.name, got)
+		if path, err := config.SettingsPath(); err != nil || !filepath.IsAbs(got) || path != e.Project.SettingsFile() || filepath.Base(got) != c.value {
+			t.Errorf("%s=%q leads to %s, want %s (%v)", c.name, got, path, e.Project.SettingsFile(), err)
+		}
+	}
+}
