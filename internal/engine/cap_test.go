@@ -199,12 +199,13 @@ func TestSettingsFileIsAControlFile(t *testing.T) {
 	}{
 		{"changed", "project_usd_per_day: 5\n", "access: edit", `echo "project_usd_per_day: 500" >"$MOLA_SETTINGS"`, true},
 		{"removed", "project_usd_per_day: 5\n", "access: edit", `rm "$MOLA_SETTINGS"`, true},
-		{"created", "", "access: full", `mkdir -p "$(dirname "$MOLA_SETTINGS")"; echo >"$MOLA_SETTINGS"`, true},
+		{"created", "", "access: full", `mkdir -p "$(dirname "$OWNERS_FILE")"; echo >"$OWNERS_FILE"`, true},
 		{"left alone", "project_usd_per_day: 5\n", "access: edit", `cat "$MOLA_SETTINGS" >/dev/null`, false},
 		{"without access", "project_usd_per_day: 5\n", "timeout: 1m", `echo >"$MOLA_SETTINGS"`, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			file := withSettings(t, c.settings)
+			t.Setenv("OWNERS_FILE", file) // MOLA_SETTINGS names an empty one if there is none
 			e, fl := limitedProject(t, c.agent, c.script, oneCall)
 			r, _ := runFlow(t, e, fl, nil)
 			if !c.violation {
@@ -232,7 +233,7 @@ func TestAgentEnvKeepsRunAndSettings(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", "")
 			t.Setenv("MOLA_PROJECTS", "")
-			file = "/nowhere/s.yaml" // no cap that this could get around
+			file = os.DevNull // not the project's own file
 		}
 		e, fl := setupProject(t, "agents: {a: {harness: claude-code, "+env+"}}\n", "steps: {x: {agent: a, prompt: hi}}\n")
 		r, steps := runFlow(t, e, fl, nil)
@@ -241,6 +242,19 @@ func TestAgentEnvKeepsRunAndSettings(t *testing.T) {
 			t.Errorf("%q\nwant %q", steps[0].Output, want)
 		}
 	}
+}
+
+// What an agent gets if the owner has no settings: a file that sets nothing. A
+// mola with it has to work, also with an agent whose control files it compares.
+func TestNoSettingsIsAnEmptyFile(t *testing.T) {
+	t.Setenv("MOLA_SETTINGS", os.DevNull)
+	e, fl := limitedProject(t, "access: edit", "echo x >>main.go", oneCall)
+	must(t, e.Project.CheckSettings())
+	if s, err := e.Project.SettingsNow(); err != nil || s.USDPerDay != nil {
+		t.Fatal(s, err)
+	}
+	r, _ := runFlow(t, e, fl, nil)
+	wantSucceeded(t, r)
 }
 
 // A mola that a step starts from another directory has to find the same

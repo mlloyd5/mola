@@ -60,7 +60,7 @@ Your settings approve 1 ticket now, and mola serve starts them: shop-ui9r
 
 Each key under `projects` is a directory that starts with `/` or `~/`. Its entry can have the same keys, but no `projects`. It holds for everything below the directory too, such as the project's worktrees. `mola validate` warns about an entry if the directory has no `mola.yaml` and no listed project is below it.
 
-`mola.yaml` can have them under [`settings`](configuration.md#settings). It can't point to another settings file: a `mola` that an agent starts reads yours, whatever the agent's `env` says.
+`mola.yaml` can have them under [`settings`](configuration.md#settings). An agent's `env` can't point to another settings file: a `mola` that the agent starts reads yours, or none if you have none. The project's own commands can, see [What it isn't](#what-it-isnt).
 
 ## Which value counts
 
@@ -103,6 +103,7 @@ What to know:
 - **A parallel step can need more than the whole cap.** With three branches and a cap of $2, Mola refuses the third call if the other two are still running, and the run ends. `mola validate` names such steps. Use fewer branches or a higher cap.
 - **Flows that run at the same time can still stop each other halfway.** Before a run starts, Mola looks at what is spent and reserved by then. It doesn't add what other runs may still need up to their `max_cost_usd`. Leave room for that in the cap.
 - **The cap is for one project directory.** Each directory has its own `.mola` and its own count. So if there is a cap, a run may not use `mola run`, `poll`, `serve` or `triage` in another project directory of the same Git repository. That can be the project's copy in a worktree, or another project if the repository has several. Start such work outside the run: you still can.
+- **A `TZ` in an agent's `env` moves midnight** for a `mola` that this agent starts. So near the day's end its runs can count from another hour than yours.
 - Mola sees only calls of agents in its flows. It doesn't count `mola doctor -live`, or what your scripts and your own sessions with an agent CLI spend.
 
 ## Mistakes in the file
@@ -119,4 +120,4 @@ A `mola serve` that is already running goes on with the last cap that it could r
 
 ## What it isn't
 
-This guides agents that mean well. It isn't a security boundary: an agent with a shell runs as you and can write this file, or the database that has the costs. The file is one of the [control files](agent-limits.md#what-mola-compares), so a call by an agent with `access` ends as `violation` if the file changed meanwhile, also if it was you who changed it. For a limit that holds in any case, set one with your provider. See [Security](security.md).
+This guides agents that mean well. It isn't a security boundary: an agent with a shell runs as you and can write this file, or the database that has the costs. The same holds for every command in the project's files: a step's `shell`, a harness, a hook, a check or a score command. Such a command can start a `mola` with other settings, or call an agent's CLI itself. So read the flows of a project that you didn't write before you run it. The file is one of the [control files](agent-limits.md#what-mola-compares), so a call by an agent with `access` ends as `violation` if the file changed meanwhile, also if it was you who changed it. For a limit that holds in any case, set one with your provider. See [Security](security.md).

@@ -817,15 +817,14 @@ const maxEnvEvent = 64 << 10
 // fixedEnv is what an agent's env in mola.yaml can't change. A mola that the
 // agent starts must know that it is inside this run, and must find the same
 // settings, also if the agent has a HOME of its own: with others it would have
-// no daily cap. Without a settings file there is nothing to find.
+// no daily cap. If the owner has no settings, it must not find any: the project
+// could have a file of its own there, which allows what the owner never did.
 func (e *Engine) fixedEnv(rs *runState) []string {
-	env := []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir}
-	if file := e.Project.SettingsFile(); file != "" {
-		if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-			env = append(env, "MOLA_SETTINGS="+file)
-		}
+	file := e.Project.SettingsFile()
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+		file = os.DevNull // an empty file, so nothing is set
 	}
-	return env
+	return []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir, "MOLA_SETTINGS=" + file}
 }
 
 // env exposes run state to scripts and agents.
