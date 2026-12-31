@@ -116,8 +116,8 @@ type stepResult struct {
 type runState struct {
 	timedOut  atomic.Bool
 	taskClass string
-	memory    string // the flow's memory setting
-	denied    atomic.Pointer[string]
+	memory    string                 // the flow's memory setting
+	denied    atomic.Pointer[error]  // why no call may start any more
 	changed   atomic.Pointer[string] // files behind the hooks, edited meanwhile
 	flow      *config.Flow
 	trust     workspace.Trust   // which Git filters may run
@@ -248,7 +248,8 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	}
 	run.Status = status
 	var rewards map[int64]float64
-	if !interrupted && !fl.Holdout {
+	// The daily cap says nothing about the agents of the run that it ends.
+	if !interrupted && !fl.Holdout && !errors.Is(runErr, store.ErrDailyCap) {
 		rewards = e.rewards(rs, status)
 	}
 	if runErr != nil {
@@ -356,7 +357,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 			return store.StatusFailed, fmt.Errorf("step %s: worker timed out; check effects before retrying", st.ID)
 		}
 		if reason := rs.denied.Load(); reason != nil {
-			return store.StatusLimit, errors.New(*reason)
+			return store.StatusLimit, *reason
 		}
 		if lim.MaxObjectiveCost > 0 {
 			b, berr := e.Store.Budget(recordCtx, run.ID)
@@ -565,7 +566,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		call.Prompt = prompt
 	}
 	if reason := rs.denied.Load(); reason != nil {
-		return harness.Result{}, agentName, errors.New(*reason)
+		return harness.Result{}, agentName, *reason
 	}
 	watched := agent
 	if reviewed != nil {
@@ -580,10 +581,10 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
-	if err = e.Store.StartInvocation(ctx, call); err != nil {
-		if errors.Is(err, store.ErrBudget) {
-			msg := err.Error()
-			rs.denied.Store(&msg)
+	if err = e.Store.StartInvocation(ctx, e.reservation(call, agent)); err != nil {
+		if errors.Is(err, store.ErrBudget) || errors.Is(err, store.ErrDailyCap) {
+			err = e.refused(err, rs)
+			rs.denied.Store(&err)
 		}
 		return harness.Result{}, agentName, err
 	}
@@ -805,6 +806,10 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 	// Lets scripts call "$MOLA_BIN" scan without mola on PATH.
 	if bin, err := os.Executable(); err == nil {
 		env = append(env, "MOLA_BIN="+bin)
+	}
+	// A relative path would lead a mola that a step starts to another file.
+	if os.Getenv("MOLA_SETTINGS")+os.Getenv("MOLA_PROJECTS") != "" && e.Project.SettingsFile() != "" {
+		env = append(env, "MOLA_SETTINGS="+e.Project.SettingsFile())
 	}
 	if c.Last != nil {
 		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+c.Last.OutputFile)

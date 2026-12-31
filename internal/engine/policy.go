@@ -22,6 +22,9 @@ func (e *Engine) watch(ctx context.Context, a config.Agent, workdir string, dirs
 	r := workspace.Rules{Project: e.Project.Dir, State: e.Project.Settings.StateDir, Workdir: workdir, Protect: a.Protect}
 	if a.Access != "" {
 		r.Control = e.Project.ControlFiles()
+		if file := e.Project.SettingsFile(); file != "" {
+			r.Files = []string{file}
+		}
 	}
 	if a.ReadOnly() {
 		r.Frozen = []workspace.Frozen{{Dir: workdir, Whole: true, Refs: true}}

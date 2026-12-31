@@ -91,6 +91,8 @@ func (e *Outage) Error() string {
 // store.CouncilDue it leaves a ticket whose council failed until the wait after
 // that is over.
 //
+// If the daily cap is used up, the sweep ends with a store.ErrDailyCap.
+//
 // Two tickets in a row that no agent answers look like an outage and end the
 // sweep with an *Outage, so as not to use up every ticket's tries. One doesn't,
 // because its own text may be the reason. Tickets with the fewest failures go
@@ -127,6 +129,9 @@ func (s *Server) Triage(ctx context.Context, src ticket.Source, when store.Counc
 			failed = append(failed, err)
 		} else if run != nil {
 			n++
+		}
+		if errors.Is(err, store.ErrDailyCap) {
+			break // for the other tickets as well
 		}
 		if left := len(waiting) - i - 1; down == 2 && left > 0 {
 			failed = append(failed, &Outage{left})
@@ -168,6 +173,9 @@ func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, 
 	if err := s.Engine.CheckConfig(p.Flows[c.Flow]); err != nil {
 		return nil, nil, err
 	}
+	if err := s.Engine.Room(ctx, p.Flows[c.Flow]); err != nil {
+		return nil, nil, err
+	}
 	council, err := p.CouncilHash()
 	if err != nil {
 		return nil, nil, err
@@ -192,6 +200,10 @@ func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, 
 		verdict, why = Verdict(c, fl.Step(c.Step).Parallel, state)
 	} else {
 		why = err.Error()
+	}
+	if verdict == nil && run != nil && run.HitDailyCap() {
+		// Tomorrow it can judge, so this isn't a failed attempt either.
+		return nil, run, errors.Join(&dailyCap{run.Error}, st.ReleaseCouncil(saveCtx, key, claim))
 	}
 	if verdict == nil {
 		none, retry := s.noVerdict(t.ID, run, state, why, attempts)
@@ -234,6 +246,12 @@ func (s *Server) noVerdict(id string, run *store.Run, state *engine.StepState, w
 	none.Reason = oneLine(s.Engine.Store.Secrets.Redact(why))
 	return none, retry
 }
+
+// dailyCap is the store.ErrDailyCap that ended a run.
+type dailyCap struct{ text string }
+
+func (e *dailyCap) Error() string { return e.text }
+func (e *dailyCap) Unwrap() error { return store.ErrDailyCap }
 
 var errNoCouncil = errors.New("no tickets.council in mola.yaml")
 
@@ -325,13 +343,22 @@ func allowedValue(allowed []string, vote any) (string, bool) {
 }
 
 func (s *Server) triageLoop(ctx context.Context, src ticket.Source) {
-	every := s.Engine.Project.Settings.PollInterval.D()
-	s.Log.Info("triaging tickets", "flow", s.Engine.Project.Tickets.Council.Flow, "every", every)
+	every, flow := s.Engine.Project.Settings.PollInterval.D(), s.Engine.Project.Tickets.Council.Flow
+	s.Log.Info("triaging tickets", "flow", flow, "every", every)
+	note := s.noter(ctx, flow, every)
+	defer note(nil)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		if _, err := s.Triage(ctx, src, store.CouncilDue); err != nil && ctx.Err() == nil {
+		_, err := s.Triage(ctx, src, store.CouncilDue)
+		if err != nil && ctx.Err() == nil {
 			s.Log.Error("triage failed", "err", err)
+		}
+		// Other failures belong to a ticket, which shows them.
+		if !errors.Is(err, store.ErrDailyCap) {
+			note(nil)
+		} else if ctx.Err() == nil {
+			note(err)
 		}
 		select {
 		case <-ctx.Done():

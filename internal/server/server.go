@@ -36,6 +36,10 @@ func (s *Server) poll(ctx context.Context, fl *config.Flow, p trigger.Poller, wo
 	if err != nil {
 		return runs, err
 	}
+	// Without room today, new events stay with the trigger instead of piling up.
+	if err := s.Engine.Room(ctx, fl); err != nil {
+		return runs, err
+	}
 	if err := s.enqueue(ctx, fl, p, nil); err != nil {
 		return runs, err
 	}
@@ -49,6 +53,9 @@ func (s *Server) poll(ctx context.Context, fl *config.Flow, p trigger.Poller, wo
 func (s *Server) PollTickets(ctx context.Context, fl *config.Flow, p *trigger.Tickets, ids []string) ([]*store.Run, error) {
 	if len(ids) == 0 {
 		return nil, nil // no filter would mean every ticket
+	}
+	if err := s.Engine.Room(ctx, fl); err != nil {
+		return nil, err
 	}
 	if err := s.enqueue(ctx, fl, p, ids); err != nil {
 		return nil, err
@@ -89,6 +96,9 @@ func (s *Server) drain(ctx context.Context, fl *config.Flow, p trigger.Poller, w
 			return runs, err
 		}
 		current, why, err := s.prepare(ctx, p, claim)
+		if err == nil && current {
+			err = s.Engine.Room(ctx, fl)
+		}
 		if err != nil || !current {
 			// Nothing has started, so give the delivery back. Use a
 			// live context: shutdown must not burn a claim attempt.
@@ -178,25 +188,30 @@ func (s *Server) Serve(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (s *Server) loop(ctx context.Context, fl *config.Flow, p trigger.Poller) {
-	log := s.Log.With("flow", fl.Name)
-	// The dashboard shows why a flow can't run, for those who don't read this log.
+// noter records whether flow can run, for the dashboard: not everybody reads
+// this log. A nil error takes back an earlier one.
+func (s *Server) noter(ctx context.Context, flow string, every time.Duration) func(error) {
 	st, live := s.Engine.Store, context.WithoutCancel(ctx)
 	noted := true // an earlier serve that was killed can have left something
-	note := func(err error) {
+	return func(err error) {
 		if err == nil && !noted {
 			return
 		}
 		noted = err != nil
 		if err != nil {
-			err = st.PollFailed(live, fl.Name, err.Error(), p.Interval())
+			err = st.PollFailed(live, flow, err.Error(), every)
 		} else {
-			err = st.PollWorked(live, fl.Name)
+			err = st.PollWorked(live, flow)
 		}
 		if err != nil {
-			log.Warn("could not record how the poll went", "err", err)
+			s.Log.Warn("could not record how the poll went", "flow", flow, "err", err)
 		}
 	}
+}
+
+func (s *Server) loop(ctx context.Context, fl *config.Flow, p trigger.Poller) {
+	log := s.Log.With("flow", fl.Name)
+	note := s.noter(ctx, fl.Name, p.Interval())
 	defer note(nil)
 	log.Info("watching", "trigger", fl.Trigger.Type, "every", p.Interval())
 	t := time.NewTicker(p.Interval())

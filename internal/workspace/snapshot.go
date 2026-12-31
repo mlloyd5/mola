@@ -28,6 +28,9 @@ type Rules struct {
 	// change. Empty also turns off the check of agent CLI settings, Git hooks
 	// and Git config.
 	Control []string
+	// Files are control files wherever they are, as absolute paths. They count
+	// only together with Control.
+	Files []string
 	// Protect are Git glob patterns, relative to Workdir and to each of Write.
 	Protect []string
 }
@@ -326,7 +329,7 @@ func (r Rules) plan(ctx context.Context) (plan, error) {
 		return p, err
 	}
 	if len(r.Control) > 0 {
-		p.addControl(project, r.controlPaths(project, r.Project, project))
+		p.addControl(project, append(r.controlPaths(project, r.Project, project), r.Files...))
 	}
 	for _, dir := range unique(append([]string{r.Workdir}, r.Write...)) {
 		repo, err := findCheckout(ctx, dir)

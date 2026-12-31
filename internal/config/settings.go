@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -30,10 +31,12 @@ type OwnerSettings struct {
 // Autonomy is what Mola may decide in the owner's place. It has no keys yet.
 type Autonomy struct{}
 
+const capKey = "project_usd_per_day"
+
 // ownerKeys are the keys of OwnerSettings. Every key of Autonomy needs a
 // default, the value that allows nothing.
 var ownerKeys = []ownerKey{
-	newOwnerKey("project_usd_per_day", "a number of dollars more than 0, such as 20",
+	newOwnerKey(capKey, "a number of dollars more than 0, such as 20",
 		func(s *OwnerSettings) **float64 { return &s.USDPerDay }, nil,
 		func(usd float64) bool { return usd > 0 && !math.IsInf(usd, 0) }, // NaN isn't more than 0
 		func(a, b float64) float64 { return min(a, b) },
@@ -468,15 +471,28 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	}
 	unused, err := f.unused(p.Dir)
 	if err != nil {
-		return nil, err
+		out = append(out, fmt.Sprintf("can't tell whether each entry of settings.yaml is about a project: %v", err))
 	}
 	for _, e := range unused {
 		out = append(out, fmt.Sprintf("%s:%d: projects: %s has no mola.yaml and no project of `mola projects` is below it; is the path right?", p.SettingsFile(), e.line, e.name))
 	}
 	if s.USDPerDay != nil {
-		out = append(out, p.unlimitedAgents()...)
+		out = append(append(out, p.hungryFlows(*s.USDPerDay)...), p.unlimitedAgents()...)
 	}
 	return out, nil
+}
+
+// CapSource says where the daily cap is written.
+func (p *Project) CapSource() string {
+	s, _, from, err := p.resolve()
+	if err != nil || s.USDPerDay == nil {
+		return p.SettingsFile()
+	}
+	origin := from[slices.IndexFunc(ownerKeys, func(k ownerKey) bool { return k.name == capKey })]
+	if origin == fromProject {
+		return origin
+	}
+	return p.SettingsFile() + strings.TrimPrefix(origin, fromSettings)
 }
 
 // unused returns the entries that seem to be about no project. It looks only at
@@ -504,6 +520,19 @@ func (f ownerFile) unused(dir string) ([]ownerEntry, error) {
 		}
 	}
 	return out, nil
+}
+
+// hungryFlows warns about flows that need the whole cap for one run. Then
+// nothing starts them on a day on which anything else was spent.
+func (p *Project) hungryFlows(cap float64) (out []string) {
+	for _, name := range slices.Sorted(maps.Keys(p.Flows)) {
+		fl := p.Flows[name]
+		paid := slices.ContainsFunc(p.FlowAgents(fl), func(a string) bool { return !p.Free(p.Agents[a]) })
+		if fl.Trigger.Type != "manual" && paid && fl.Limits.MaxCostUSD >= cap {
+			out = append(out, fmt.Sprintf("flow %s: max_cost_usd %v is all of the daily cap of $%.2f, so mola serve and mola poll start it only while nothing else was spent that day", name, fl.Limits.MaxCostUSD, cap))
+		}
+	}
+	return out
 }
 
 // unlimitedAgents warns about agents whose calls can cost any amount. With a

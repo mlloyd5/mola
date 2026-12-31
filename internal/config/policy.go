@@ -212,6 +212,20 @@ func (p *Project) members(name string) []string {
 	return []string{name}
 }
 
+// FlowAgents lists the concrete agents that a run of fl may call.
+func (p *Project) FlowAgents(fl *Flow) []string {
+	var out []string
+	named, _ := fl.uses()
+	for _, name := range named {
+		for _, m := range p.members(name) {
+			if !slices.Contains(out, m) {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
 // writes reports whether an agent could change files. Only one that Mola knows
 // to be read-only, or that does nothing, can't.
 func (p *Project) writes(name string) bool {
