@@ -202,7 +202,7 @@ func (c *ticketCmd) importTickets(ctx context.Context, args []string) error {
 		events += len(r.Events)
 	}
 	fmt.Fprintf(c.out, "imported %s with %s into %s\n", countTickets(len(recs)), count(events, "event"), c.path())
-	c.printReady(ready)
+	c.printReady(ctx, ready)
 	c.printAssigned(ticketdb.Assigned(recs))
 	// See "Decisions" in docs/ticket-store.md.
 	if _, err := os.Stat(c.molaDB()); err == nil {
@@ -297,9 +297,17 @@ func (c *ticketCmd) fill(ctx context.Context, recs []ticketdb.Record) (int, erro
 }
 
 // printReady says how many imported tickets serve may start on: labels,
-// assignees and actors are imported as written, approval included.
-func (c *ticketCmd) printReady(n int) {
+// assignees and actors are imported as written, approval included. The owner's
+// settings can approve more of them.
+func (c *ticketCmd) printReady(ctx context.Context, n int) {
 	fmt.Fprintf(c.out, "approved and ready: %d (mola route shows which of them serve starts on)\n", n)
+	ids, err := readApprovable(ctx, c.p)
+	if err != nil { // the import is done all the same
+		fmt.Fprintln(c.errOut, "warning: can't tell which tickets your settings approve:", err)
+	}
+	if len(ids) > 0 {
+		fmt.Fprintf(c.out, "your settings approve %d more by themselves, and mola serve starts them\n", len(ids))
+	}
 }
 
 // printAssigned names the imported open or deferred tickets that have an
@@ -339,7 +347,7 @@ func (c *ticketCmd) importBeads(ctx context.Context, defType string, from []stri
 		return err
 	}
 	fmt.Fprintf(c.out, "imported %s with %s from Beads into %s\n", countTickets(sum.Tickets), count(sum.Events, "event"), c.path())
-	c.printReady(ready)
+	c.printReady(ctx, ready)
 	fmt.Fprintln(c.out)
 	w := tabwriter.NewWriter(c.out, 0, 2, 2, ' ', 0)
 	for _, m := range sum.Mapped {

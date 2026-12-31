@@ -39,8 +39,8 @@ func autonomyLines(p *config.Project, ids []string) []string {
 	return append(out, p.AcceptLines()...)
 }
 
-// readAutonomy is autonomyLines for a command that reads nothing else.
-func readAutonomy(ctx context.Context, p *config.Project) ([]string, error) {
+// readApprovable is approvable for a command that reads nothing else.
+func readApprovable(ctx context.Context, p *config.Project) ([]string, error) {
 	st, err := openExisting(p)
 	if err != nil {
 		return nil, err
@@ -48,8 +48,15 @@ func readAutonomy(ctx context.Context, p *config.Project) ([]string, error) {
 	if st != nil {
 		defer st.Close()
 	}
-	ids, err := approvable(ctx, p, st)
-	return autonomyLines(p, ids), err
+	return approvable(ctx, p, st)
+}
+
+func readAutonomy(ctx context.Context, p *config.Project) ([]string, error) {
+	ids, err := readApprovable(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return autonomyLines(p, ids), nil
 }
 
 // accepted is what an accept step said, and what became of it since.
