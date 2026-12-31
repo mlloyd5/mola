@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -134,7 +135,8 @@ func TestFindingsAndViolations(t *testing.T) {
 			if c.from == "" {
 				return
 			}
-			if err != nil || v[1].Key != "autonomy.findings" || v[1].From != c.from {
+			i := slices.IndexFunc(v, func(v SettingValue) bool { return v.Key == "autonomy.findings" })
+			if err != nil || i < 0 || v[i].From != c.from {
 				t.Errorf("%+v %v", v, err)
 			}
 		})
