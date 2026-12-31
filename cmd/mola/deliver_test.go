@@ -69,6 +69,10 @@ func TestDeliverWarnings(t *testing.T) {
 	}
 	gitIn(t, dir, "remote", "remove", "origin")
 	both("autonomy.deliver: the project has no remote origin")
+	gitIn(t, dir, "remote", "add", "origin", t.TempDir())
+	ownSettings(t, "autonomy: {deliver: pr}\n")
+	both("autonomy.deliver: origin is a directory, and only GitHub has pull requests, so nothing can be pushed")
+	ownSettings(t, merges)
 
 	git, err := exec.LookPath("git")
 	if err != nil {

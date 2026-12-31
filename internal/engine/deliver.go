@@ -49,9 +49,11 @@ var oneDelivery = make(chan struct{}, 1)
 type atStart struct {
 	origin *workspace.Remote // nil if Mola could not read it
 	branch string            // that the project's checkout was on, or ""
+	at     time.Time
 }
 
-func (e *Engine) lookAtStart(ctx context.Context) (s atStart, err error) {
+func (e *Engine) lookAtStart(ctx context.Context, at time.Time) (s atStart, err error) {
+	s.at = at
 	origin, err := workspace.Origin(ctx, e.Project.Dir)
 	if err != nil {
 		return s, err
@@ -265,12 +267,12 @@ func (d *delivery) fetch(ctx context.Context) (err error) {
 			return errors.New(workspace.UnpushedText(d.rs.start.branch, d.Base, n, subjects))
 		}
 	}
-	n, subjects, err := workspace.Foreign(ctx, dir, d.tip, d.v.commit, d.rs.tips)
+	n, subjects, err := workspace.Foreign(ctx, dir, d.tip, d.v.commit, d.rs.tips, d.rs.start.at)
 	if err != nil {
 		return err
 	}
 	if n > 0 {
-		return fmt.Errorf("the work has %s, and Mola pushes only what its run made", workspace.Listed(n, "from another Git branch", subjects))
+		return fmt.Errorf("the work has %s, and Mola pushes only what its run made", workspace.Listed(n, "from before the run", subjects))
 	}
 	if there, err := workspace.Contains(ctx, dir, d.tip, d.v.commit); err != nil || there {
 		return cmp.Or(err, fmt.Errorf("%s on origin has the work already", d.Base))

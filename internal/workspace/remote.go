@@ -356,9 +356,11 @@ func MadeUp(ctx context.Context, dir, base, commit string, own []string) (bool, 
 	return false, err
 }
 
-// Foreign is Subjects for those of the commits that were in tips already.
-func Foreign(ctx context.Context, dir, base, commit string, tips []string) (n int, subjects []string, err error) {
-	all, err := git(ctx, dir, "rev-list", base+".."+commit)
+// Foreign is Subjects for those of the commits that were there before began: they
+// were in tips already, or are older. Of what was amended, reset away or stashed,
+// only the date tells.
+func Foreign(ctx context.Context, dir, base, commit string, tips []string, began time.Time) (n int, subjects []string, err error) {
+	all, err := git(ctx, dir, "log", "--no-show-signature", "--format=%H %ct", base+".."+commit, "--")
 	if err != nil {
 		return 0, nil, err
 	}
@@ -373,12 +375,21 @@ func Foreign(ctx context.Context, dir, base, commit string, tips []string) (n in
 	if err != nil {
 		return 0, nil, err
 	}
-	left := strings.Fields(all)
 	mine := map[string]bool{}
 	for _, c := range strings.Fields(made) {
 		mine[c] = true
 	}
-	left = slices.DeleteFunc(left, func(c string) bool { return mine[c] })
+	var left []string
+	for line := range strings.Lines(all) {
+		c, date, _ := strings.Cut(strings.TrimSpace(line), " ")
+		at, err := strconv.ParseInt(date, 10, 64)
+		if err != nil {
+			return 0, nil, fmt.Errorf("the date of commit %.12s: %w", c, err)
+		}
+		if !mine[c] || at < began.Unix() {
+			left = append(left, c)
+		}
+	}
 	if len(left) == 0 {
 		return 0, nil, nil
 	}

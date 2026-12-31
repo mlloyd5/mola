@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
@@ -190,6 +191,23 @@ func TestSettlerWaitsForAMergeThatNobodySaw(t *testing.T) {
 	a.check(err)
 	a.check(a.settler.Settle(t.Context()))
 	a.want(ticketdb.StatusOpen, store.AcceptanceLeft, "the run no longer holds it")
+	// Without a ticket, nothing the owner does would end it.
+	a, commit = cut()
+	a.exec("UPDATE acceptances SET ticket=?", "")
+	for _, c := range []struct {
+		ago   time.Duration
+		state string
+	}{{23 * time.Hour, store.AcceptancePending}, {25 * time.Hour, store.AcceptanceLeft}} {
+		a.exec("UPDATE acceptances SET at=?", time.Now().Add(-c.ago).UTC().Format("2006-01-02T15:04:05.000Z"))
+		a.check(a.settler.Settle(t.Context()))
+		got, err := a.srv.Engine.Store.Acceptance(t.Context(), a.run)
+		if err != nil || got.State != c.state {
+			t.Fatal(c.ago, got, err)
+		}
+		if c.state == store.AcceptanceLeft && got.Reason != "nobody has seen commit "+commit[:12]+" on main of origin within a day" {
+			t.Error(got.Reason)
+		}
+	}
 }
 
 // The repository can be a new clone, while the state directory was kept.

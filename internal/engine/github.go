@@ -29,6 +29,12 @@ func (p place) same(o place) bool {
 	return err == nil && err2 == nil && os.SameFile(a, b)
 }
 
+// IsDirectory reports whether an address of origin is one on this computer.
+func IsDirectory(ctx context.Context, project, address string) bool {
+	at, err := placeOf(ctx, project, address)
+	return err == nil && at.dir != ""
+}
+
 // placeOf reads an address as Git does. top is where Git starts from for a
 // relative path. Errors don't repeat the address, which can have a password.
 func placeOf(ctx context.Context, top, address string) (place, error) {

@@ -251,7 +251,7 @@ func (s *Store) Deliverable(ctx context.Context, id string, a Accepted) error {
 	case err != nil:
 		return left("%v", err)
 	}
-	return left("its work isn't done: the next stage is %s", stage)
+	return left("its work isn't done: the next stage is %s. Once you have merged this one, push it too, or Mola can't deliver the last one", stage)
 }
 
 // Accept closes the ticket of accepted work, or moves it to its next stage. The

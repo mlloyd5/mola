@@ -332,7 +332,8 @@ If you merged a pull request of Mola's, pull. If you merged it with a squash or 
 |---|---|
 | `main has 2 commits that origin doesn't (...); push them first` | Look at your own commits and push them. Mola pushes only what its run made |
 | `the project's checkout is on parser and has 1 commit that main on origin doesn't (...)` | Switch the checkout back to `main`. Mola starts each worktree from the commit that the checkout is on, so pushing `parser` changes nothing |
-| `the work has 1 commit from another Git branch (...)` | The agent merged a branch of yours. Look at the work, and merge it yourself |
+| `the work has 1 commit from before the run (...)` | The agent merged something that was there already, such as a branch of yours or a stash entry. Look at the work, and merge it yourself |
+| `the next stage is review. Once you have merged this one, push it too` | Mola delivers a ticket only after its last stage. Merge the work of this one and run `git push`, so that the next stage starts from what `origin` has |
 | `the work isn't in a worktree that this run made` | Let the flow build in a [parallel step with `worktree: true`](autonomy.md#deliver-the-work), and name that as `workdir` in `accept` |
 | `a commit changes a file that is in Git LFS`, or `the submodule` | Look at the content yourself. Push the submodule first, and then the work |
 | `it needs user.name and user.email in your Git config` | Set both with `git config --global`. An address that GitHub gives you is fine |
@@ -354,7 +355,9 @@ If somebody else changed `mola.yaml` or a flow in what came with it, restart `mo
 
 ### `perhaps merged into main on origin`
 
-Mola was stopped while it pushed, or `origin` didn't answer in time. Run `git pull`. If the merge comes with it, the ticket goes on as usual. If it doesn't, nothing was merged: `mola ticket release <id>` lets the ticket start again.
+Mola was stopped while it pushed, or `origin` didn't answer in time. Run `git pull`. If the merge comes with it, the ticket goes on as usual. If it doesn't, nothing was merged: `mola ticket release <id>` lets the ticket start again. For work without a ticket, Mola stops looking after a day.
+
+If Mola was killed, or the computer went down, its run still counts as running, and the ticket waits for that. `mola plan status` has the command that ends it: `mola inbox ack <delivery-id>`, a minute after the end of Mola.
 
 ### `at limit`
 

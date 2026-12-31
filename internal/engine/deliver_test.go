@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,6 +74,19 @@ func newDelivering(t *testing.T, deliver, flow string) *delivering {
 func (d *delivering) git(args ...string) string {
 	d.Helper()
 	return strings.TrimSpace(gitT(d.T, d.dir, args...))
+}
+
+// before runs shell code in the project's checkout as if it were an hour ago.
+func (d *delivering) before(code string) string {
+	d.Helper()
+	cmd := exec.Command("sh", "-ec", code)
+	cmd.Dir = d.dir
+	cmd.Env = append(os.Environ(), fmt.Sprintf("GIT_COMMITTER_DATE=%d +0000", time.Now().Add(-time.Hour).Unix()))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		d.Fatalf("%v\n%s", err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func (d *delivering) refs() string {
@@ -184,7 +199,20 @@ func TestNothingIsPushed(t *testing.T) {
 			d.git("checkout", "-q", "-b", "wip")
 			d.git("commit", "-q", "--allow-empty", "-m", "my secret plan")
 			d.git("checkout", "-q", "main")
-		}, build: "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y wip", want: "the work has 1 commit from another Git branch (my secret plan)"},
+		}, build: "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y wip", want: "the work has 1 commit from before the run (my secret plan)"},
+		// No ref and no worktree is at these any more.
+		"a commit that was taken back": {prepare: func(d *delivering, ev map[string]any) {
+			id := d.before("git commit -q --allow-empty -m 'my secret plan'; git rev-parse HEAD; git reset -q --hard HEAD~1")
+			ev["build"] = "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y " + id
+		}, want: "the work has 1 commit from before the run (my secret plan)"},
+		"an older stash entry": {prepare: func(d *delivering, ev map[string]any) {
+			d.before("echo 1 >one; git add one; git stash -q; echo 2 >two; git add two; git stash -q")
+			ev["build"] = "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y 'stash@{1}'"
+		}, want: "the work has 2 commits from before the run ("},
+		"a dropped stash entry": {prepare: func(d *delivering, ev map[string]any) {
+			id := d.before("echo 1 >one; git add one; git stash -q; git rev-parse stash; git stash drop -q")
+			ev["build"] = "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y " + id
+		}, want: "the work has 2 commits from before the run ("},
 		"this computer's name": {build: `echo 4 >>a.go; git -c user.email="me@$(hostname)" commit -qam x`, want: "an address with the name of this computer"},
 		"submodule":            {build: "git update-index --add --cacheinfo 160000,1234567890123456789012345678901234567890,sub; git commit -qm x; mkdir sub", want: `the submodule "sub"`},
 		"a file in LFS":        {build: `printf 'version https://git-lfs.github.com/spec/v1\noid sha256:aa\nsize 1\n' >x.bin; git add .; git commit -qm x`, want: "in Git LFS (a/x.bin b/x.bin)"},
@@ -577,7 +605,12 @@ func TestPushThatMayArrive(t *testing.T) {
 // What is known about a push before it is made is all that remains if Mola is
 // killed then. A push that origin refuses leaves nothing.
 func TestPushIsWrittenDownFirst(t *testing.T) {
-	d := newDelivering(t, "merge", ticketTrigger+deliverFlow)
+	t.Run("ticket", func(t *testing.T) { writtenDownFirst(t, ticketTrigger+deliverFlow, "t-1") })
+	t.Run("no ticket", func(t *testing.T) { writtenDownFirst(t, deliverFlow, "") })
+}
+
+func writtenDownFirst(t *testing.T, flow, ticket string) {
+	d := newDelivering(t, "merge", flow)
 	d.e.Settler = &settler{e: d.e}
 	copied := filepath.Join(d.other, "db")
 	db := filepath.Join(d.e.Project.Settings.StateDir, "mola.db")
@@ -587,13 +620,13 @@ func TestPushIsWrittenDownFirst(t *testing.T) {
 	must(t, err)
 	defer then.Close()
 	got, err := then.Acceptance(t.Context(), r.ID)
-	if err != nil || got == nil || got.Merged == "" || got.Base != "main" || got.Ticket != "t-1" {
+	if err != nil || got == nil || got.Merged == "" || got.Base != "main" || got.Ticket != ticket {
 		t.Fatal(got, err)
 	}
 	if pending, err := then.PendingAcceptances(t.Context()); err != nil || len(pending) != 0 {
 		t.Error("the run still goes on:", pending, err)
 	}
-	if got, err = d.e.Store.Acceptance(t.Context(), r.ID); err != nil || got == nil || got.Merged != "" {
+	if got, err = d.e.Store.Acceptance(t.Context(), r.ID); err != nil || (got == nil) != (ticket == "") || got != nil && got.Merged != "" {
 		t.Error(got, err)
 	}
 }

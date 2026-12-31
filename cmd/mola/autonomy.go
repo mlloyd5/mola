@@ -64,6 +64,9 @@ func deliverWarnings(ctx context.Context, p *config.Project) []string {
 	case origin.Push == "":
 		return append(out, key+"the project has no remote origin, so nothing can be pushed")
 	}
+	if how == config.DeliverPR && engine.IsDirectory(ctx, p.Dir, origin.Push) {
+		return append(out, key+"origin is a directory, and only GitHub has pull requests, so nothing can be pushed")
+	}
 	switch text, err := workspace.Unpushed(ctx, p.Dir); {
 	case err != nil:
 		out = append(out, key+"Mola can't compare the project with origin: "+err.Error())
@@ -145,6 +148,8 @@ func (a *accepted) why() string {
 	switch {
 	case !a.Accepted:
 		return "not accepted: " + strings.Join(a.Reasons, "; ")
+	case a.after != nil && a.after.State == store.AcceptanceLeft && a.after.Ticket == "":
+		return "accepted, but perhaps not merged: " + a.after.Reason
 	case a.after != nil && a.after.State == store.AcceptanceLeft:
 		return "accepted, but Mola leaves the ticket to you: " + a.after.Reason
 	case a.after != nil && a.after.State == store.AcceptanceDone && a.after.Ticket == "":

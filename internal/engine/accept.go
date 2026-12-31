@@ -366,7 +366,7 @@ func (e *Engine) ticketOf(rs *runState) string {
 // ticket waiting for good.
 func (e *Engine) acceptance(ctx context.Context, rs *runState, v *verdict, d *Delivery) *store.Acceptance {
 	id := e.ticketOf(rs)
-	if id == "" && !d.merged() {
+	if id == "" && (d == nil || d.Commit == "") {
 		return nil
 	}
 	head, err := workspace.Head(context.WithoutCancel(ctx), e.Project.Dir)

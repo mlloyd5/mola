@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/engine"
@@ -186,6 +187,10 @@ func (s *Settler) Settle(ctx context.Context) error {
 // Mola was stopped then, or gave up waiting.
 const Unseen = "nobody has seen it there yet, so run git pull"
 
+// giveUp is for an Unseen merge without a ticket. With one, the owner ends it by
+// closing or releasing the ticket.
+const giveUp = 24 * time.Hour
+
 // mayUpdate is what stands in the way once the owner has turned deliver off.
 const mayUpdate = "your settings don't let Mola update it, so run git pull --ff-only"
 
@@ -301,6 +306,8 @@ func (s *Settler) follow(ctx context.Context, pending, behind []store.Acceptance
 		switch was := of(behind, a.RunID); {
 		case there && a.Ticket == "":
 			_, err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceDone, "")
+		case a.Ticket == "" && was != nil && was.Reason == Unseen && a.Older(giveUp):
+			_, err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceLeft, fmt.Sprintf("nobody has seen commit %.12s on %s of origin within a day", a.Merged, a.Base))
 		case a.Ticket == "" || db == nil:
 		case there && s.allowed() == nil:
 			err = s.settle(ctx, db, a)

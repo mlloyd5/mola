@@ -92,7 +92,7 @@ The number `i` is the branch's index and starts at 0. If the run visits the step
 
 ## Use the winner's work
 
-Mola commits nothing, and merges or pushes only what an accept step has accepted, if [your settings](autonomy.md#deliver-the-work) allow it. Otherwise the winner's work stays in its worktree until a later step or you take it from there.
+Mola commits none of the work itself, and merges or pushes only what an accept step has accepted, if [your settings](autonomy.md#deliver-the-work) allow it. Otherwise the winner's work stays in its worktree until a later step or you take it from there.
 
 - **A shell, gate or score step** runs in the project directory. Go to the worktree first, as in the example at the top.
 - **A prompt step** can work there: `workdir: "{{ .Steps.attempts.WinnerWorkdir }}"`.

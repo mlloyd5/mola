@@ -191,9 +191,9 @@ steps:
 
 A push can't be taken back. So Mola pushes nothing, and says why, unless all of this is true:
 
-- **The work was accepted, and the accept step names a `review`.** The ticket, if there is one, is as the run claimed it and has no [next stage](plans.md#stages).
+- **The work was accepted, and the accept step names a `review`.** The ticket, if there is one, is as the run claimed it and has no [next stage](plans.md#stages). The work of the stages before is yours to merge and to push, or the last stage starts from commits that `origin` doesn't have, and isn't delivered.
 - **It is in a worktree that this run made**, on the Git branch that Mola gave it.
-- **The default branch of `origin` has the commit that the worktree started from**, and the run didn't merge another of your Git branches into its work. Then all that gets out was made in this run and was reviewed. If you have commits of your own on that branch that aren't pushed, push them first: Mola never does. If your checkout is on another branch, switch back. `mola validate` and `mola settings` warn about both.
+- **The default branch of `origin` has the commit that the worktree started from**, and the run's work has no commit that was there before the run: not from another of your Git branches, and not one that you stashed, amended or took back. Then all that gets out was made in this run and was reviewed. If you have commits of your own on that branch that aren't pushed, push them first: Mola never does. If your checkout is on another branch, switch back. `mola validate` and `mola settings` warn about both.
 - **There is no likely secret** in the commits, their messages, the ticket's title or the text of the pull request. Each commit counts by itself, so what one adds and the next one removes stops it too. So does a path such as `.env`, and more than 16 MiB of changes.
 - **No commit touches `.github/workflows` or `.github/actions`**, because GitHub runs a workflow as soon as it is pushed.
 - **No commit changes a file in Git LFS or moves a submodule.** The commits only point to what is in them, so neither Mola nor the reviewers have seen it.
@@ -227,7 +227,7 @@ It opens a pull request instead, and says why, in these cases:
 
 It needs Git 2.38 or newer. `mola doctor` checks that.
 
-**If Mola is stopped during the push**, or `origin` doesn't answer in time, the merge may be there or not. `mola plan status` and `mola show <run-id>` say so, with the merge commit. Run `git pull`. If it brings the merge, the ticket closes as usual. Only if it doesn't, let the ticket start again with `mola ticket release`.
+**If Mola is stopped during the push**, or `origin` doesn't answer in time, the merge may be there or not. `mola plan status` and `mola show <run-id>` say so, with the merge commit. Run `git pull`. If it brings the merge, the ticket closes as usual. After a crash or `kill -9`, end the run first, with the `mola inbox ack` that `mola plan status` shows. Only if it doesn't, let the ticket start again with `mola ticket release`.
 
 **Then your checkout follows.** Tickets that wait for this one start from there. Mola fast-forwards it, with all that is new on `origin`, before it closes the ticket. It does so only if the checkout is on that branch, no run of the project is going on, and there are no submodules. It never overwrites a file that you changed, or one that Git ignores. If something is in the way, `mola status` says so, and the next poll of `mola serve` tries again:
 

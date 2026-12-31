@@ -218,7 +218,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 			log.Warn("find the project's commits", "err", err)
 		}
 		if e.allowed().Delivers() != config.Never {
-			if rs.start, err = e.lookAtStart(ctx); err != nil {
+			if rs.start, err = e.lookAtStart(ctx, run.StartedAt); err != nil {
 				log.Warn("look at origin", "err", err) // the accept step delivers nothing then
 			}
 		}

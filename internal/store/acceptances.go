@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // An acceptance is work of a run that an accept step found good. It waits there
@@ -43,6 +44,12 @@ type Acceptance struct {
 	Reason      string `json:"reason,omitempty"` // of a pending one: why the checkout can't have the merge yet
 	At          string `json:"at"`
 	SettledAt   string `json:"settled_at,omitempty"`
+}
+
+// Older reports whether the work was accepted longer ago than d.
+func (a Acceptance) Older(d time.Duration) bool {
+	at, err := time.Parse(ts, a.At)
+	return err == nil && time.Since(at) > d
 }
 
 // ExpectMerge saves an acceptance just before its merge is pushed. If Mola ends
