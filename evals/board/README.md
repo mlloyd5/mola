@@ -14,7 +14,7 @@ If `split` does as well as `board`, there is no need for a board. `claims` shows
 
 The workers rebuild a program of nine commands. They have the binary, but no description of its special cases, so they have to try it. Each command is one piece, a Python program.
 
-- **`ledger`**: the commands share most of their special cases. What one worker finds helps the others.
+- **`ledger`**: the commands share up to 14 special cases, such as a line that turns the sign of the next records. What one worker finds helps the others.
 - **`tools`**: each command has special cases of its own. A board has little to offer.
 
 A piece is run on 24 hidden inputs, and the score is the share of all 216 that come out exactly right. No model judges anything.

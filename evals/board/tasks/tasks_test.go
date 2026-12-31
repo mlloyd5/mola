@@ -24,7 +24,7 @@ func TestEachRuleShowsAndCounts(t *testing.T) {
 				for name, in := range samples {
 					shown = shown || (task.Name == "ledger" || strings.HasPrefix(name, c.Name+"-")) && c.Run(in, off) != c.Run(in, nil)
 				}
-				if scored == 0 || scored > 20 || !shown {
+				if scored == 0 || scored > 22 || !shown {
 					t.Errorf("%s %s: without rule %s, %d of 24 tests fail; shown in a sample: %v", task.Name, c.Name, rule, scored, shown)
 				}
 			}

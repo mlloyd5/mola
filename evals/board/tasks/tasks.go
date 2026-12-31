@@ -43,16 +43,22 @@ func Find(name string) (Task, error) {
 type Case struct{ Command, In, Want string }
 
 // Cases are inputs for each command with what the program prints. The first has
-// no special rule in it, and later ones have up to three, so that a piece that
+// no special rule in it, and later ones have up to five, so that a piece that
 // misses a rule still passes some.
 func (t Task) Cases(seed uint64, n int) []Case {
 	var out []Case
 	for i, c := range t.Commands {
 		r := rand.New(rand.NewPCG(seed, uint64(i)))
+		var left []string // each rule comes up once before any comes up again
 		for k := range n {
 			rules := map[string]bool{}
-			for range min(k, 1+r.IntN(3)) {
-				rules[c.Rules[r.IntN(len(c.Rules))]] = true
+			for range min(k, 1+r.IntN(5)) {
+				if len(left) == 0 {
+					left = slices.Clone(c.Rules)
+					r.Shuffle(len(left), func(i, j int) { left[i], left[j] = left[j], left[i] })
+				}
+				rules[left[0]] = true
+				left = left[1:]
 			}
 			in := c.Input(r, rules)
 			out = append(out, Case{c.Name, in, c.Run(in, nil)})

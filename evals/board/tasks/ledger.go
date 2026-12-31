@@ -26,13 +26,21 @@ type record struct {
 //	pivot      years up to 59 are 20xx, others 19xx
 //	dup        of two records with one ID the later counts, in the place of the first
 //	void       a record with the tag X is left out
+//	flip       a line % turns the sign of all records up to the next %
+//	alias      a line =A>B makes later records of A records of B
+//	ditto      the name " is that of the record before
+//	add        a record with the tag + only adds its amount to the one before
+//	percent    an amount with % is that share of the amount before
+//	rate       an amount that starts with E is worth a quarter more
+//	monthend   day 00 is the last day of the month
 //	fold       names that differ in case are one, spelled as first seen
 //	the        The at the start doesn't count when names are sorted
 
 func readLedger(in string, off Off) []record {
 	var recs []record
 	at := map[string]int{}
-	joined := ""
+	joined, flipped, alias := "", false, map[string]string{}
+	var before record // the last one read, whatever became of it
 	for _, l := range lines(in) {
 		l = joined + l
 		joined = ""
@@ -41,6 +49,16 @@ func readLedger(in string, off Off) []record {
 			continue
 		}
 		if !off["comment"] && strings.HasPrefix(l, "*") {
+			continue
+		}
+		if l == "%" {
+			flipped = !flipped && !off["flip"]
+			continue
+		}
+		if from, to, ok := strings.Cut(strings.TrimPrefix(l, "="), ">"); ok && strings.HasPrefix(l, "=") {
+			if !off["alias"] {
+				alias[from] = to
+			}
 			continue
 		}
 		f := strings.Split(l, "|")
@@ -56,17 +74,46 @@ func readLedger(in string, off Off) []record {
 		} else {
 			y += 1900
 		}
-		r.date = time.Date(y, time.Month(n/100%100), n%100, 0, 0, 0, 0, time.UTC)
+		month, day := n/100%100, n%100
+		if day == 0 {
+			day = 1
+			if !off["monthend"] {
+				month, day = month+1, 0
+			}
+		}
+		r.date = time.Date(y, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+		if to, ok := alias[r.name]; ok {
+			r.name = to
+		}
+		if r.name == `"` && !off["ditto"] {
+			r.name = before.name
+		}
 		a, neg := strings.CutSuffix(f[2], "-")
+		a, rate := strings.CutPrefix(a, "E")
+		a, percent := strings.CutSuffix(a, "%")
 		a, kilo := strings.CutSuffix(a, "K")
 		v, _ := strconv.ParseFloat(a, 64)
 		r.cents = int(v*100 + 0.5)
 		if kilo && !off["kilo"] {
 			r.cents *= 1000
 		}
+		if rate && !off["rate"] {
+			r.cents = r.cents * 5 / 4
+		}
+		if percent && !off["percent"] {
+			r.cents = abs(before.cents) * r.cents / 10000 // rounded down
+		}
 		if neg && !off["minus"] {
 			r.cents = -r.cents
 		}
+		if flipped {
+			r.cents = -r.cents
+		}
+		if r.tag == "+" && len(recs) > 0 && !off["add"] {
+			recs[len(recs)-1].cents += r.cents
+			continue
+		}
+		before = r
 		if i, ok := at[r.id]; ok && !off["dup"] {
 			recs[i] = r
 			continue
@@ -150,20 +197,38 @@ func ledgerInput(r *rand.Rand, rules map[string]bool, refunds bool) string {
 	}
 	amount := func() string { return fmt.Sprintf("%d.%02d", 1+r.IntN(900), r.IntN(100)) + sign() }
 	year := func() int { return 98 }
+	edge := func() int { return pick(r, 95, 98, 99) } // for records that don't count
 	plain := func() string { return rec(year(), amount(), pick(r, names...), pick(r, "food", "rent", "fuel")) }
 	for range 6 {
 		out = append(out, plain())
 	}
 	special := map[string]func() string{
-		"comment": func() string { return "*" + plain() },
+		"comment": func() string { return "*" + rec(edge(), amount(), pick(r, names...), "food") },
 		"join":    func() string { l := plain(); i := 8 + r.IntN(6); return l[:i] + "\\\n" + l[i:] },
 		"minus":   func() string { return rec(year(), strings.TrimSuffix(amount(), "-")+"-", pick(r, names...), "food") },
 		"kilo": func() string {
-			return rec(year(), fmt.Sprintf("%d.%dK", 1+r.IntN(9), r.IntN(10))+sign(), pick(r, names...), "rent")
+			return rec(year(), fmt.Sprintf("%d.%dK", r.IntN(2), 1+r.IntN(9))+sign(), pick(r, names...), "rent")
 		},
-		"pivot":    func() string { return rec(1+r.IntN(20), amount(), pick(r, names...), "fuel") },
-		"void":     func() string { return rec(year(), amount(), pick(r, names...), "X") },
-		"dup":      func() string { l := plain(); return pick(r, out[:3]...)[:3] + l[3:] },
+		"pivot": func() string { return rec(1+r.IntN(20), amount(), pick(r, names...), "fuel") },
+		"void":  func() string { return rec(edge(), amount(), pick(r, names...), "X") },
+		"dup":   func() string { l := plain(); return pick(r, out[:3]...)[:3] + l[3:] },
+		"flip":  func() string { return "%\n" + plain() + "\n" + plain() + "\n%" },
+		"alias": func() string {
+			a, b := pick(r, names...), pick(r, "Ames", "Boyd")
+			return "=" + a + ">" + b + "\n" + rec(year(), amount(), a, "fuel") + "\n" + plain()
+		},
+		"ditto": func() string { return plain() + "\n" + rec(year(), amount(), `"`, "rent") },
+		"add": func() string {
+			return rec(year(), amount(), pick(r, names...), "food") + "\n" + rec(edge(), amount(), pick(r, names...), "+")
+		},
+		"percent": func() string {
+			return plain() + "\n" + rec(year(), strconv.Itoa(5+r.IntN(60))+"%"+sign(), pick(r, names...), "rent")
+		},
+		"rate": func() string { return rec(year(), "E"+amount(), pick(r, names...), "food") },
+		"monthend": func() string {
+			l := rec(pick(r, 96, 99), amount(), pick(r, names...), "fuel")
+			return l[:8] + "00" + l[10:]
+		},
 		"fold":     func() string { return rec(year(), amount(), strings.ToUpper(pick(r, names...)), "fuel") },
 		"the":      func() string { return rec(year(), amount(), "The "+pick(r, "Aunt", "Club", "Dean"), "food") },
 		"newyear":  func() string { return rec(pick(r, 97, 99), amount(), pick(r, names...), "fuel") },
@@ -194,21 +259,21 @@ var ledger = Task{
 	Name:  "ledger",
 	About: "Reports about a ledger. Each record is a line `ID|DATE|AMOUNT|NAME|TAG`.",
 	Commands: []Command{
-		ledgerCommand("total", "The sum of all amounts.", "comment join minus kilo dup void", func(recs []record, _ Off, p func(string, ...any)) {
+		ledgerCommand("total", "The sum of all amounts.", "comment join minus kilo dup void flip percent rate", func(recs []record, _ Off, p func(string, ...any)) {
 			sum := 0
 			for _, r := range recs {
 				sum += r.cents
 			}
 			p("%s", money(sum))
 		}),
-		ledgerCommand("names", "How many records each name has, by name.", "comment join dup void fold the", func(recs []record, off Off, p func(string, ...any)) {
+		ledgerCommand("names", "How many records each name has, by name.", "comment join dup void fold the alias ditto add", func(recs []record, off Off, p func(string, ...any)) {
 			g := byName(recs, off)
 			slices.SortStableFunc(g, func(a, b group) int { return cmp.Compare(sortName(a.name, off), sortName(b.name, off)) })
 			for _, x := range g {
 				p("%s: %d", x.name, x.n)
 			}
 		}),
-		ledgerCommand("running", "The balance after each record.", "comment join minus kilo dup void newyear", func(recs []record, off Off, p func(string, ...any)) {
+		ledgerCommand("running", "The balance after each record.", "comment join minus kilo dup void newyear flip add percent rate", func(recs []record, off Off, p func(string, ...any)) {
 			sum := 0
 			for i, r := range recs {
 				// It starts from zero when the year changes.
@@ -219,14 +284,14 @@ var ledger = Task{
 				p("%s %s", r.id, money(sum))
 			}
 		}),
-		ledgerCommand("top", "The three names with the largest sums.", "comment join minus kilo dup void fold", func(recs []record, off Off, p func(string, ...any)) {
+		ledgerCommand("top", "The three names with the largest sums.", "comment join minus kilo dup void fold flip alias ditto add percent rate", func(recs []record, off Off, p func(string, ...any)) {
 			g := byName(recs, off)
 			slices.SortStableFunc(g, func(a, b group) int { return cmp.Or(b.cents-a.cents, cmp.Compare(a.name, b.name)) })
 			for i, x := range g[:min(3, len(g))] {
 				p("%d. %s %s", i+1, x.name, money(x.cents))
 			}
 		}),
-		ledgerCommand("monthly", "The sum of each month.", "comment join minus kilo pivot dup void zeromonth", func(recs []record, off Off, p func(string, ...any)) {
+		ledgerCommand("monthly", "The sum of each month.", "comment join minus kilo pivot dup void zeromonth flip add percent rate", func(recs []record, off Off, p func(string, ...any)) {
 			sums := map[string]int{}
 			for _, r := range recs {
 				sums[r.date.Format("2006-01")] += r.cents
@@ -238,14 +303,14 @@ var ledger = Task{
 				}
 			}
 		}),
-		ledgerCommand("refunds", "The records with a negative amount, the largest refund first.", "comment join kilo dup void", func(recs []record, _ Off, p func(string, ...any)) {
+		ledgerCommand("refunds", "The records with a negative amount, the largest refund first.", "comment join kilo dup void flip alias ditto add percent rate", func(recs []record, _ Off, p func(string, ...any)) {
 			recs = slices.DeleteFunc(recs, func(r record) bool { return r.cents >= 0 })
 			slices.SortStableFunc(recs, func(a, b record) int { return a.cents - b.cents })
 			for _, r := range recs {
 				p("%s %s %s", r.id, r.name, money(r.cents))
 			}
 		}),
-		ledgerCommand("span", "The first and the last date, and the days from one to the other.", "comment join pivot void", func(recs []record, _ Off, p func(string, ...any)) {
+		ledgerCommand("span", "The first and the last date, and the days from one to the other.", "comment join pivot void add monthend", func(recs []record, _ Off, p func(string, ...any)) {
 			if len(recs) == 0 {
 				p("empty")
 				return
@@ -254,7 +319,7 @@ var ledger = Task{
 			first, last := slices.MinFunc(recs, by).date, slices.MaxFunc(recs, by).date
 			p("%s %s %d", first.Format("2006-01-02"), last.Format("2006-01-02"), int(last.Sub(first).Hours()/24)+1) // both ends count
 		}),
-		ledgerCommand("tags", "How often each tag is used, the most used first.", "comment join dup void blanktag casetag", func(recs []record, off Off, p func(string, ...any)) {
+		ledgerCommand("tags", "How often each tag is used, the most used first.", "comment join dup void blanktag casetag add", func(recs []record, off Off, p func(string, ...any)) {
 			n := map[string]int{}
 			for _, r := range recs {
 				t := r.tag
@@ -272,13 +337,13 @@ var ledger = Task{
 				p("%d %s", n[t], t)
 			}
 		}),
-		ledgerCommand("largest", "The three records that moved the most money.", "comment join minus kilo pivot dup void", func(recs []record, _ Off, p func(string, ...any)) {
+		ledgerCommand("largest", "All records, those that moved the most money first.", "comment join minus kilo pivot dup void flip alias ditto add percent rate monthend", func(recs []record, _ Off, p func(string, ...any)) {
 			if len(recs) == 0 {
 				p("empty")
 				return
 			}
 			slices.SortStableFunc(recs, func(a, b record) int { return cmp.Or(abs(b.cents)-abs(a.cents), b.date.Compare(a.date)) })
-			for _, r := range recs[:min(3, len(recs))] {
+			for _, r := range recs {
 				p("%s %s %s %s", r.id, r.date.Format("2006-01-02"), r.name, money(r.cents))
 			}
 		}),
