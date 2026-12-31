@@ -325,38 +325,39 @@ func (e *Engine) settle(ctx context.Context, a *store.Acceptance) {
 
 // writeReviewDiff writes what the commits since st.ReviewBase change in the
 // checkout that st's reviewers work in, for them to review.
-func (e *Engine) writeReviewDiff(ctx context.Context, st *config.Step, rs *runState) (path, base string, err error) {
+func (e *Engine) writeReviewDiff(ctx context.Context, st *config.Step, rs *runState) (path, base, head string, err error) {
 	name, err := render(st.ID+".review_base", st.ReviewBase, rs.ctx)
 	if err != nil {
-		return "", "", fmt.Errorf("review_base: %w", err)
+		return "", "", "", fmt.Errorf("review_base: %w", err)
 	}
 	if name = strings.TrimSpace(name); name == "" {
-		return "", "", errors.New("review_base is empty")
+		return "", "", "", errors.New("review_base is empty")
 	}
 	dir, err := e.resolveWorkdir(st.ID, e.Project.ReviewDir(st), rs.ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	ctx = rs.trust.Begin(ctx, false, dir)
-	head, dirty, err := workspace.Revision(ctx, dir, e.Project.Settings.StateDir)
+	var dirty bool
+	head, dirty, err = workspace.StrictRevision(ctx, dir, e.Project.Settings.StateDir)
 	switch {
 	case err != nil:
-		return "", "", fmt.Errorf("review_base: %w", err)
+		return "", "", "", fmt.Errorf("review_base: %w", err)
 	case head == "":
-		return "", "", fmt.Errorf("review_base needs a Git checkout with a commit, and %s is none", dir)
+		return "", "", "", fmt.Errorf("review_base needs a Git checkout with a commit, and %s is none", dir)
 	case dirty:
-		return "", "", fmt.Errorf("review_base: %s has changes that aren't committed, which the reviewers would not see; commit them in an earlier step", dir)
+		return "", "", "", fmt.Errorf("review_base: %s has changes that aren't committed, which the reviewers would not see; commit them in an earlier step", dir)
 	}
 	if base, err = workspace.MergeBase(ctx, dir, name, head); err != nil {
-		return "", "", fmt.Errorf("review_base: %w", err)
+		return "", "", "", fmt.Errorf("review_base: %w", err)
 	}
 	diff, err := workspace.DiffBetween(ctx, dir, base, head)
 	switch {
 	case err != nil:
-		return "", "", fmt.Errorf("review_base: %w", err)
+		return "", "", "", fmt.Errorf("review_base: %w", err)
 	case diff == "":
-		return "", "", fmt.Errorf("review_base: no commit since %s changes anything, so there is nothing to review", name)
+		return "", "", "", fmt.Errorf("review_base: no commit since %s changes anything, so there is nothing to review", name)
 	}
 	path = filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.diff", rs.ctx.Iteration, st.ID))
-	return path, base, writeArtifact(path, e.Store.Secrets.Redact(diff+"\n"))
+	return path, base, head, writeArtifact(path, e.Store.Secrets.Redact(diff+"\n"))
 }

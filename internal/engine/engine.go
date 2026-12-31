@@ -597,8 +597,12 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		if !agent.ReadOnly() {
 			watched.Access = harness.AccessRead
 		}
-		reviewed.report = e.startReport(ctx, callBranch(tctx), agentName, workdir)
-		reviewed.report.Base = reviewed.base
+		if err := e.startReport(ctx, reviewed, callBranch(tctx), agentName, workdir); err != nil {
+			if selected != nil {
+				selected.void, selected.known = true, true // no call, so no cost
+			}
+			return harness.Result{}, agentName, err
+		}
 	}
 	snap, err := e.watch(ctx, watched, workdir, dirs, writeDirs)
 	if err != nil {

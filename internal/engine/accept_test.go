@@ -196,6 +196,23 @@ func TestReviewBaseNeedsCommits(t *testing.T) {
 	}
 }
 
+// What appears after Mola wrote the diff was reviewed by nobody.
+func TestReviewIsOfWhatMolaWrote(t *testing.T) {
+	for hook, want := range map[string]string{
+		"echo 5 >>a.go; git commit -qam format": "after Mola wrote the diff, so the reviewer would not see all of it",
+		"touch new":                             "got changes that aren't committed",
+	} {
+		e, fl := commits(t, acceptedYAML, strings.Replace(acceptedFlow, "    review_base:", "    before: [{name: format, run: '"+hook+"'}]\n    review_base:", 1))
+		r, _ := runFlow(t, e, fl, work("", "", "", ""))
+		if r.Status != store.StatusFailed || !strings.Contains(r.Error, want) {
+			t.Error(hook, r.Status, r.Error)
+		}
+		if calls, err := e.Store.Invocations(t.Context(), r.ID); err != nil || len(calls) != 0 {
+			t.Error("the reviewer was asked", calls, err)
+		}
+	}
+}
+
 // A branch as the base means where the work left it, whatever came to it since,
 // and Git's config and attributes can't hide a part of the change.
 func TestReviewBaseIsTheMergeBase(t *testing.T) {
