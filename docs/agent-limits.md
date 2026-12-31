@@ -150,7 +150,7 @@ Mola can't see who changed a file, which is why the message says "by the agent o
 
 Run agents that write in worktrees (`parallel` with `worktree: true`), and give a long call a checkout that nobody else is using. In a parallel step without worktrees, `validate` refuses to combine a checked agent with another one that can write in the same place: anywhere in the checkout for `none` and `read`, otherwise in the same workdir or one inside the other.
 
-`mola ticket` and `mola memory` change nothing that is compared. `mola plan new` does: in a worktree it still writes to `plans/` in the project's own checkout, so if a checked agent runs it there, its call ends as `violation`. Let the agent [write a draft](plans.md#the-file) that a later step saves.
+`mola ticket`, `mola memory` and `mola board` change nothing that is compared. `mola plan new` does: in a worktree it still writes to `plans/` in the project's own checkout, so if a checked agent runs it there, its call ends as `violation`. Let the agent [write a draft](plans.md#the-file) that a later step saves.
 
 Mola's state directory, `.claude/worktrees/` and other worktrees of the same repository, the stash, branches named `mola/…` and remote-tracking branches are left out, since Mola, other sessions and background fetches change those.
 
@@ -182,7 +182,7 @@ An agent with `access` doesn't inherit other vendors' API keys from Mola. For `c
 
 ## Memory
 
-`memory: off` on an agent or a flow sets `MOLA_MEMORY=off` for it and turns off Claude Code's own auto memory. Mola doesn't change Codex's memories, which are off unless you turned them on, or anything that Antigravity keeps. On a flow it covers every agent, and its scripts get `MOLA_MEMORY=off` too. If either says `off`, memory is off. Use it where an earlier answer would spoil a comparison.
+`memory: off` on an agent or a flow sets `MOLA_MEMORY=off` for it and turns off Claude Code's own auto memory. Mola doesn't change Codex's memories, which are off unless you turned them on, or anything that Antigravity keeps. On a flow it covers every agent, and its scripts get `MOLA_MEMORY=off` too. If either says `off`, memory is off. On the [message board](board.md) such an agent sees only messages of its own run. Use it where an earlier answer would spoil a comparison.
 
 ## Special cases in Git
 

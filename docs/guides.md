@@ -13,6 +13,7 @@ Each guide covers one job, from the shortest example to the details. If Mola is 
 - [Flows and steps](flows.md): write a flow with its steps, edges and loops.
 - [Agents and harnesses](agents.md): set up an agent for each CLI, or for a command of your own.
 - [Parallel steps and votes](parallel.md): make several attempts at once, and keep all, the best or the one most agree on.
+- [Message board](board.md): let agents talk to each other and divide work among themselves.
 
 ## Control agents
 

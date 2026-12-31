@@ -137,6 +137,7 @@ The [decisions](docs/decisions/2026-12-24-agent-flows.md) behind this round are 
 - [x] Keep what reviewers find as findings that a command can prove, and never count an incomplete review as a clean one. See [docs/reviews.md](docs/reviews.md).
 - [x] Carry a plan from file to closed tickets in the dashboard. See [docs/tui.md](docs/tui.md).
 - [x] Documentation as one set of pages in `docs/`, for github.com and GitHub Pages: a first run, a tutorial, guides, a reference and troubleshooting. Tests check its links, that the reference has every command and YAML key, and that the project files shown in full load.
+- [x] A message board on which agents talk to each other, claim pieces of a job and reopen them. See [docs/board.md](docs/board.md).
 - [x] An example for each main use that runs offline, and a block in its README for real agents. Tests run the commands of the README and load both versions.
 - [ ] Check the Claude Code, Codex and Antigravity limits with real calls (`mola doctor -live`). The Codex and Antigravity adapters have only run against stand-ins.
 - [ ] Isolate an agent from the settings of an attached outside repository when its workdir is in there.

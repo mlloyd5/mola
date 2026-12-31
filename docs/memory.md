@@ -46,7 +46,7 @@ Each hit shows its run, step, flow, ticket, time and writer, so you can judge ho
 
 `mola memory query "<SELECT ...>"` runs one SQLite query. `-` reads it from stdin, and `-json` prints `{"notice", "columns", "rows", "stopped"}`.
 
-It reads eight views, whose names and columns stay the same when Mola's own tables change: `runs`, `steps`, `calls`, `findings`, `prompts`, `tickets`, `notes` and `events`. `MATCH` works on the two indexes, `run_search` and `ticket_search`. `mola memory describe` lists the columns.
+It reads nine views, whose names and columns stay the same when Mola's own tables change: `runs`, `steps`, `calls`, `findings`, `prompts`, `tickets`, `notes`, `events` and `messages`. `MATCH` works on the two indexes, `run_search` and `ticket_search`. `mola memory describe` lists the columns.
 
 A query can't change anything or read anything else. The databases are opened read-only. The query must be a single `SELECT` or `WITH`, and SQLite asks Mola about every table and function it uses: other tables, `ATTACH`, `PRAGMA`, writes and `load_extension` are refused. A `;` is allowed only at the end, even inside a string.
 

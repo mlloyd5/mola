@@ -1,0 +1,14 @@
+# Three workers share out a job on the message board, and a council of three
+# decides whether the result is good enough. No API key or model calls: the
+# agents are scripts. README.md shows how to use real ones.
+agents:
+  worker:    {harness: worker}
+  council-1: {harness: council, args: [examples]}
+  council-2: {harness: council, args: [examples]}
+  council-3: {harness: council, args: [lenient]}
+
+harnesses:
+  # The prompt arrives on stdin, and what a script prints is the answer. An
+  # agent's args come after the command.
+  worker:  {command: [sh, scripts/worker.sh]}
+  council: {command: [sh, scripts/council.sh]}

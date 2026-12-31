@@ -80,6 +80,8 @@ Commands:
   calls -hooks <run-id>  results of the hooks around the calls (JSON)
   memory <command>       search and query what was recorded: describe, search,
                          query (mola memory help)
+  board <command>        messages between agents, and who works on what: post,
+                         read, claim, done, reopen, claims, topics (mola board help)
   findings [-run ID] [-status S] [-n N] [-json]  what reviewers found
   finding <command>      show, reproduce, confirm or dismiss one (mola finding help)
   purge -prompts [-before YYYY-MM-DD] [-yes]  delete saved prompt text, keep hashes
@@ -94,9 +96,9 @@ Commands:
 -v, before the command, logs more. -h right after a command prints its flags.
 
 The project dir defaults to $MOLA_DIR or the current directory; mola ticket,
-plan, advance, memory, findings and finding use $MOLA_PROJECT first, which runs
-set for their steps, and refuse a directory with no mola.yaml. $MOLA_PROJECTS, with an S, is
-the path of the projects.yaml that projects reads.
+plan, advance, memory, board, findings and finding use $MOLA_PROJECT first, which
+runs set for their steps, and refuse a directory with no mola.yaml.
+$MOLA_PROJECTS, with an S, is the path of the projects.yaml that projects reads.
 `
 
 // noEvents is what poll prints when there was nothing to run. The dashboard
@@ -198,7 +200,7 @@ func run(args []string) (result error) {
 	// mola.yaml.
 	help := map[string]func([]string, io.Writer) (bool, error){
 		"ticket": ticketHelp, "plan": planHelp, "advance": advanceHelp, "memory": memoryHelp,
-		"findings": noHelp, "finding": findingHelp,
+		"board": boardHelp, "findings": noHelp, "finding": findingHelp,
 	}[cmd]
 	if p := os.Getenv("MOLA_PROJECT"); help != nil && p != "" && !flagSet(global, "C") {
 		*dir = p
@@ -300,6 +302,11 @@ func run(args []string) (result error) {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return cmdMemory(ctx, proj, scan, cargs, os.Stdin, os.Stdout, os.Stderr)
+	}
+	if cmd == "board" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return cmdBoard(ctx, proj, scan, cargs, os.Stdin, os.Stdout)
 	}
 	if cmd == "findings" || cmd == "finding" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

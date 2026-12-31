@@ -86,6 +86,8 @@ happens: narrow the query, since what you have is only a part.
 - `prompts`: what agents were asked. Join `calls` on `prompt_sha256`.
 - `tickets`, `notes`, `events`: the backlog, what was written on it, and its
   history. Join on `ticket_id`.
+- `messages`: what agents told each other on the message board. The search
+  doesn't cover it, so filter by `ticket_id`, `topic` or `body LIKE '%word%'`.
 
 `writer` says who wrote a row: `operator`, `run`, or `mixed` for both. Times
 are UTC text and compare as text: `started_at >= '2026-12-01'`.
