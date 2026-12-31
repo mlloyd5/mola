@@ -378,7 +378,8 @@ kind or table was added for either.
 
 With [`autonomy`](autonomy.md) in the owner's settings, Mola writes as the
 actor `settings`. It is neither a run nor the operator, and may only add the
-approval label, close, advance and release. An approval by it counts only
+approval label, close, advance, release, and note why the daily cap ended a run.
+An approval by it counts only
 while the ticket still matches the settings, which `ticket.Decide` and `claim`
 both check; the operator's approval replaces it. `mola.db` keeps what an accept
 step accepted in the table `acceptances`, as `pending`, `done` or `left` with a
