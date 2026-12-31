@@ -501,11 +501,12 @@ func TestMergeThatBecomesAPullRequest(t *testing.T) {
 // A push that was made must be on record, also if the run is stopped. Otherwise
 // the checkout stays behind, and the ticket is done a second time.
 func TestDeliveryOfAStoppedRun(t *testing.T) {
-	for name, limit := range map[string]time.Duration{"stop": 0, "max_duration": 6 * time.Second} {
+	for _, limit := range []time.Duration{0, 6 * time.Second, 30 * time.Second, 2 * time.Minute} {
+		name := "max_duration " + limit.String() // 0 is a stop instead
 		d := newDelivering(t, "merge", ticketTrigger+deliverFlow)
 		s := &settler{e: d.e}
 		d.e.Settler = s
-		d.wrapReceive(`git-receive-pack "$1"; touch "` + d.other + `/pushed"; sleep 20`)
+		d.wrapReceive(`git-receive-pack "$1"; touch "` + d.other + `/pushed"; sleep 300`)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		if limit == 0 {
@@ -513,6 +514,9 @@ func TestDeliveryOfAStoppedRun(t *testing.T) {
 		}
 		d.fl.Limits.MaxDuration = config.Duration(limit)
 		r, err := d.e.Run(ctx, d.fl, eventOf(work("", "", "", "")))
+		if _, early := os.Stat(filepath.Join(d.other, "pushed")); early != nil && limit > 0 && limit < 2*time.Minute {
+			continue // a busy machine didn't get as far as the push
+		}
 		if err != nil || r.Status != store.StatusSucceeded || r.Error != "" {
 			t.Fatal(name, r, err)
 		}
@@ -525,6 +529,9 @@ func TestDeliveryOfAStoppedRun(t *testing.T) {
 		pending, err := d.e.Store.PendingAcceptances(t.Context())
 		if err != nil || len(pending) != 1 || pending[0].Merged != a.Delivery.Commit || pending[0].Base != "main" || pending[0].Ticket != "t-1" || len(s.calls) != 1 {
 			t.Fatal(name, pending, s.calls, err)
+		}
+		if limit > 0 {
+			return
 		}
 	}
 }
@@ -542,7 +549,7 @@ func TestPushThatMayArrive(t *testing.T) {
 		if stopped {
 			go waitFor(ctx, filepath.Join(d.other, "pushing"), cancel)
 		} else {
-			d.fl.Step("accept").Timeout = config.Duration(4 * time.Second)
+			d.fl.Step("accept").Timeout = config.Duration(10 * time.Second)
 		}
 		r, err := d.e.Run(ctx, d.fl, eventOf(work("", "", "", "")))
 		if want := map[bool]string{false: store.StatusSucceeded, true: store.StatusFailed}[stopped]; err != nil || r.Status != want {

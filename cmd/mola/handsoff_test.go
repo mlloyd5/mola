@@ -79,13 +79,12 @@ func TestHandsOff(t *testing.T) {
 	if err := serve.Start(); err != nil {
 		t.Fatal(err)
 	}
-	ended := make(chan error, 1)
-	go func() { ended <- serve.Wait() }()
+	ended := make(chan struct{})
+	var exit error // once ended is closed
+	go func() { exit = serve.Wait(); close(ended) }()
 	stop := func() {
-		if serve.ProcessState == nil {
-			serve.Process.Signal(syscall.SIGINT)
-			<-ended
-		}
+		serve.Process.Signal(syscall.SIGINT)
+		<-ended
 	}
 	said := func() string {
 		b, _ := os.ReadFile(log.Name())
@@ -98,8 +97,8 @@ func TestHandsOff(t *testing.T) {
 	open := func(id string) bool { return show(t, dir, id).Status != ticketdb.StatusClosed }
 	for deadline := time.Now().Add(4 * time.Minute); slices.ContainsFunc(tasks, open); time.Sleep(200 * time.Millisecond) {
 		select {
-		case err := <-ended:
-			t.Fatalf("serve ended: %v\n%s", err, said())
+		case <-ended:
+			t.Fatalf("serve ended: %v\n%s", exit, said())
 		default:
 		}
 		if time.Now().After(deadline) {
