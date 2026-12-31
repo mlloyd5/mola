@@ -427,7 +427,7 @@ func TestSettlerGoesOnAfterAnError(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(a.dir, "db"))
 	a.check(err)
 	defer db.Close()
-	_, err = db.Exec(`INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,at) VALUES('0','t','0000000000000000000000000000000000000000','',1,'')`)
+	_, err = db.Exec(`INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,at) VALUES('0','t',?,'',1,'')`, a.was) // there is no such run
 	a.check(err)
 	a.git("merge", "-q", "--ff-only", "work")
 	if err := a.settler.Settle(t.Context()); err == nil || !strings.Contains(err.Error(), "accepted work of run 0") {

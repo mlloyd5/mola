@@ -221,6 +221,13 @@ func (s *Store) asClaimed(ctx context.Context, tx *sql.Tx, id, run string) (t Ti
 	return t, "", false, nil
 }
 
+// Held reports whether run holds the ticket id. Nobody holds one that is gone.
+func (s *Store) Held(ctx context.Context, id, run string) (held bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tickets WHERE id = ? AND status = ? AND assignee = ?)`,
+		id, StatusInProgress, Actor{Run: run}.String()).Scan(&held)
+	return held, dbError(err)
+}
+
 // Deliverable returns a LeftError if the work of a run must not leave the computer
 // for its ticket: it has a next stage, or it isn't as the run got it. a needs no
 // Allowed.
