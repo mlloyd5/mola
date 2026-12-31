@@ -8,9 +8,9 @@ nav_order: 19
 
 <!-- {% raw %} -->
 
-Agents that work at the same time can talk to each other on a message board, and divide the work among themselves. Use it when the pieces of a job aren't known in advance, when one agent's discovery helps the others, or when you don't want one agent to assign everything.
+Agents that work at the same time can talk to each other on a message board, and divide the work among themselves. Use it when the pieces of a job aren't known in advance, or when you don't want one agent to assign everything.
 
-If the flow already knows who does what, you don't need it: give each [branch](parallel.md#branches) its own prompt, and pass results on with [templates](templates.md).
+**If the flow already knows who does what, don't use it.** In a small trial with three cheap agents, a fixed split got more done than claims on the board in every run, with or without messages, even where one agent's discovery could have helped the others. Give each [branch](parallel.md#branches) its own prompt, and pass results on with [templates](templates.md).
 
 [examples/swarm](https://github.com/mlloyd5/mola/tree/main/examples/swarm) runs offline: three workers share out a job, and a council of three accepts it or sends a piece back.
 
