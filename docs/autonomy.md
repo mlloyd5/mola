@@ -193,12 +193,16 @@ A push can't be taken back. So Mola pushes nothing, and says why, unless all of 
 
 - **The work was accepted, and the accept step names a `review`.** The ticket, if there is one, is as the run claimed it and has no [next stage](plans.md#stages).
 - **It is in a worktree that this run made**, on the Git branch that Mola gave it.
-- **`origin` has the commit that the run started from.** Then all that gets out was made in this run and was reviewed. If you have commits of your own that aren't pushed, push them first: Mola never does. `mola validate` and `mola settings` warn about that.
+- **The default branch of `origin` has the commit that the worktree started from**, and the run didn't merge another of your Git branches into its work. Then all that gets out was made in this run and was reviewed. If you have commits of your own on that branch that aren't pushed, push them first: Mola never does. If your checkout is on another branch, switch back. `mola validate` and `mola settings` warn about both.
 - **There is no likely secret** in the commits, their messages, the ticket's title or the text of the pull request. Each commit counts by itself, so what one adds and the next one removes stops it too. So does a path such as `.env`, and more than 16 MiB of changes.
 - **No commit touches `.github/workflows` or `.github/actions`**, because GitHub runs a workflow as soon as it is pushed.
+- **No commit changes a file in Git LFS or moves a submodule.** The commits only point to what is in them, so neither Mola nor the reviewers have seen it.
+- **Git knows who you are.** Without `user.name` and `user.email` in its config, it makes up an address from the name of your computer, and that would become public.
 - **`origin` is the same as when the run started**, and it pushes to the repository that it fetches from. It is a directory on your computer, or a repository on a GitHub server that [`gh`](https://cli.github.com) is signed in to. Mola pushes to no other server.
 
-Your Git hooks run, your Git logins are used, and nothing is ever forced. No tags are pushed.
+Mola looks at your settings, the ticket and `origin` once more just before it pushes, since the checks can take a while.
+
+Your Git hooks run, your Git logins are used, and nothing is ever forced. No tags are pushed. Nothing can ask you for a password or a passphrase on the terminal, so your logins have to work without that, for example with `ssh-agent`.
 
 ### Pull requests
 
@@ -216,17 +220,19 @@ It opens a pull request instead, and says why, in these cases:
 
 - The default branch is protected or has rules, or GitHub doesn't say clearly that it has none. That is also so if you could pass over the rules.
 - The repository doesn't allow merge commits.
-- The work conflicts with what is on `origin`, or somebody pushed at the same moment. Mola tries only once.
+- The work conflicts with what is on `origin`, or its default branch moved while Mola checked the merge. Mola tries only once.
 - The programs that merge files, `merge.*.driver` in Git's config, changed during the run.
 
 **Mola doesn't wait for your CI.** If that must pass first, protect the branch: you then get pull requests.
 
-It needs Git 2.38 or newer, and `user.name` and `user.email` in your Git config. `mola doctor` checks the version.
+It needs Git 2.38 or newer. `mola doctor` checks that.
+
+**If Mola is stopped during the push**, or `origin` doesn't answer in time, the merge may be there or not. `mola plan status` and `mola show <run-id>` say so, with the merge commit. Run `git pull`. If it brings the merge, the ticket closes as usual. Only if it doesn't, let the ticket start again with `mola ticket release`.
 
 **Then your checkout follows.** Tickets that wait for this one start from there. Mola fast-forwards it, with all that is new on `origin`, before it closes the ticket. It does so only if the checkout is on that branch, no run of the project is going on, and there are no submodules. It never overwrites a file that you changed, or one that Git ignores. If something is in the way, `mola status` says so, and the next poll of `mola serve` tries again:
 
 ```text
-run 20261231-074922-2b1724: merged, waiting for your checkout: it is on parser, not on main
+run 20261231-074922-2b1724: merged, waiting for your checkout: it is on parser, not on main; then mola serve updates it, or run git pull --ff-only
 ```
 
 The worktree and the Git branch of each delivered run stay on your computer. `mola cleanup` keeps winners, so [remove them yourself](worktrees.md#clean-up) from time to time.

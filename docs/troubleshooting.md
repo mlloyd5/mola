@@ -331,7 +331,12 @@ If you merged a pull request of Mola's, pull. If you merged it with a squash or 
 | Reason | What to do |
 |---|---|
 | `main has 2 commits that origin doesn't (...); push them first` | Look at your own commits and push them. Mola pushes only what its run made |
+| `the project's checkout is on parser and has 1 commit that main on origin doesn't (...)` | Switch the checkout back to `main`. Mola starts each worktree from the commit that the checkout is on, so pushing `parser` changes nothing |
+| `the work has 1 commit from another Git branch (...)` | The agent merged a branch of yours. Look at the work, and merge it yourself |
 | `the work isn't in a worktree that this run made` | Let the flow build in a [parallel step with `worktree: true`](autonomy.md#deliver-the-work), and name that as `workdir` in `accept` |
+| `a commit changes a file that is in Git LFS`, or `the submodule` | Look at the content yourself. Push the submodule first, and then the work |
+| `it needs user.name and user.email in your Git config` | Set both with `git config --global`. An address that GitHub gives you is fine |
+| `... can still arrive: look at main on origin` | `origin` didn't answer in time. Run `git pull`: if the merge is there, all is well |
 | `main is protected on GitHub, or GitHub doesn't say` | Nothing: merge the pull request yourself |
 | `in a fresh worktree of the work merged with main ...: check tests failed` | The check needs files that Git ignores, or the work doesn't go with what others have pushed. Merge it into a checkout of yours and look |
 | `a commit has the sensitive path ".env"`, or a likely secret | Nothing was published. Take it out of the commits. If it is a real credential that an agent has read, replace it |
@@ -341,9 +346,15 @@ The work is in the run's worktree, on the Git branch `mola/<run-id>/<step>-<i>`.
 
 ### `merged, waiting for your checkout`
 
-Mola merged the work on `origin` and couldn't bring the project's checkout up to date. `mola status` says why. Switch back to the default branch, or move the file that is in the way. The next poll of `mola serve` tries again, or do it yourself with `git pull --ff-only`. While a run of the project is going on, Mola waits for its end.
+Mola merged the work on `origin` and couldn't bring the project's checkout up to date. `mola status` says why, as of the last poll. Switch back to the default branch, or move the file that is in the way. The next poll of `mola serve` tries again, or do it yourself with `git pull --ff-only`. While a run of the project is going on, Mola waits for its end. Don't close the ticket before that: the next one would start without this work.
+
+If it says `main has 1 commit that origin doesn't`, you have committed on `main` meanwhile. Run `git pull` to merge the two, and then `git push`, or Mola can't deliver the next ticket either.
 
 If somebody else changed `mola.yaml` or a flow in what came with it, restart `mola serve`.
+
+### `perhaps merged into main on origin`
+
+Mola was stopped while it pushed, or `origin` didn't answer in time. Run `git pull`. If the merge comes with it, the ticket goes on as usual. If it doesn't, nothing was merged: `mola ticket release <id>` lets the ticket start again.
 
 ### `at limit`
 
