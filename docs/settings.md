@@ -154,7 +154,7 @@ So there is one round at most for a review. Its second visit goes to `next`, wha
 
 With `record`, or without the setting, `fix` is ignored. The setting is only about this key. A fix round that you wrote yourself, with a gate, works as before.
 
-`fix` must be a prompt step, and there must be a way back from it to the review. If several reviews have a `fix` step of their own, each has its own round, which can lead through the other reviews again. `mola validate` warns if `max_visits` or `max_steps` leaves no room for the rounds of all of them, with the retries of [hooks](hooks.md#retries) on the `fix` step. It looks at the shortest way through the flow, so leave more room if yours can take longer. It also warns if the run always comes through the `fix` step before the review: then it has always run already.
+`fix` must be a prompt step, and there must be a way back from it to the review. If several reviews have a `fix` step of their own, each has its own round, which can lead through the other reviews again. `mola validate` warns if `max_visits` or `max_steps` leaves no room for the rounds of all of them, with the retries of [hooks](hooks.md#retries) on the `fix` step. It looks at the shortest way through the flow, so leave more room if yours can take longer. It also warns if the run always comes through the `fix` step before the review: then it has always run already. It doesn't check that in a flow with more than 10 such steps.
 
 ## Another try after a forbidden change
 

@@ -88,6 +88,23 @@ func TestFixWarnings(t *testing.T) {
 	}
 }
 
+// The search takes almost three times as long with every fix, and mola validate must not hang.
+func TestFixWarningsOfManyReviews(t *testing.T) {
+	for n, want := range map[int]int{maxOnce: 1, 2 * maxOnce: 0} {
+		flow := "limits: {max_steps: 3}\nsteps:\n"
+		for i := range n {
+			flow += fmt.Sprintf("  g%d: {gate: x, then: r%[1]d, else: g%d}\n  r%[1]d: {agent: a, prompt: x, output: review, review_input: d, fix: m%[1]d, next: g%[2]d}\n  m%[1]d: {agent: a, prompt: x, next: g0}\n", i, i+1)
+		}
+		p, err := project(t, fixAgents, map[string]string{"f": flow + fmt.Sprintf("  g%d: {shell: x}\n", n)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.FixWarnings(); len(got) != want {
+			t.Errorf("%d reviews: %q", n, got)
+		}
+	}
+}
+
 func TestFindingsAndViolations(t *testing.T) {
 	const both = "autonomy: {findings: fix, violations: retry}"
 	for _, c := range []struct {

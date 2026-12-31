@@ -37,6 +37,10 @@ func one(id string) int {
 	return 1
 }
 
+// maxOnce is how many steps the search for the shortest run can tell apart. Each
+// one more takes it almost three times as long: 10 take a second, 20 hours.
+const maxOnce = 10
+
 // FixWarnings lists reviews whose fix can never run, and limits that end a run
 // before a fix is reviewed.
 func (p *Project) FixWarnings() []string {
@@ -70,6 +74,9 @@ func (p *Project) FixWarnings() []string {
 			if around[st.ID] == 0 {
 				warn(st, "fix: %s has no effect, because the run always comes through step %[1]s before this one, and a fix runs only if its step hasn't yet; add a prompt step of its own for the fix", st.Fix)
 			}
+		}
+		if len(r.once) > maxOnce {
+			continue // without the warnings about limits; the run itself still keeps them
 		}
 		if st, need := r.most(one); need > fl.Limits.MaxSteps {
 			warn(st, "max_steps %d leaves no room for the fix: the shortest run takes %d steps if the reviews find something; set at least %[2]d", fl.Limits.MaxSteps, need)
