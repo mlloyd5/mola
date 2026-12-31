@@ -153,7 +153,7 @@ func TestRoom(t *testing.T) {
 				return
 			}
 			var capped *store.CapError
-			if !errors.As(err, &capped) || capped.Need != c.need || !strings.Contains(err.Error(), "goes on after midnight") {
+			if !errors.As(err, &capped) || capped.Need != c.need || !strings.Contains(err.Error(), "A running mola serve goes on after midnight; otherwise run this again") {
 				t.Fatal(err)
 			}
 		})

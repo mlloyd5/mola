@@ -56,14 +56,14 @@ func (e *Engine) Room(ctx context.Context, fl *config.Flow) error {
 		return err
 	}
 	if err := spent.Allow(cap, min(cap, max(need, fl.Limits.MaxCostUSD))); err != nil {
-		return fmt.Errorf("%w. Nothing is lost: queued work goes on after midnight. %s", err, e.raise())
+		return fmt.Errorf("%w. So no new run starts now. A running mola serve goes on after midnight; otherwise run this again then. %s", err, e.raise())
 	}
 	return nil
 }
 
 // raise says how to go on today.
 func (e *Engine) raise() string {
-	return fmt.Sprintf("To go on today, raise project_usd_per_day in %s and restart mola serve", e.Project.CapSource())
+	return fmt.Sprintf("To go on today, raise project_usd_per_day in %s, and restart mola serve if it is running", e.Project.CapSource())
 }
 
 // refused is what a run ends with when its call was refused.

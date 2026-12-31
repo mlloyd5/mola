@@ -81,7 +81,7 @@ func TestNoNewEventsWithoutRoom(t *testing.T) {
 	}
 	for range 3 {
 		runs, err := s.PollOnce(ctx, agent, p)
-		if len(runs) != 0 || !errors.Is(err, store.ErrDailyCap) || !strings.Contains(err.Error(), "queued work goes on after midnight") {
+		if len(runs) != 0 || !errors.Is(err, store.ErrDailyCap) || !strings.Contains(err.Error(), "goes on after midnight") {
 			t.Fatal(runs, err)
 		}
 	}
@@ -169,8 +169,8 @@ func TestPollTicketsWithoutRoom(t *testing.T) {
 	if runs, err := c.srv.PollTickets(t.Context(), fl, p, []string{first}); err != nil || len(runs) != 1 {
 		t.Fatal(runs, err)
 	}
-	if runs, err := c.srv.PollTickets(t.Context(), fl, p, []string{second}); len(runs) != 0 || !errors.Is(err, store.ErrDailyCap) {
-		t.Fatal(runs, err)
+	if runs, err := c.srv.PollTickets(t.Context(), fl, p, []string{second}); len(runs) != 0 || !errors.Is(err, store.ErrDailyCap) || strings.Contains(err.Error(), "queued") {
+		t.Fatal(runs, err) // nothing is queued, so it must not promise that
 	}
 	c.inboxEmpty()
 }

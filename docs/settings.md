@@ -75,7 +75,7 @@ The reservation counts until the real cost is known. If a call never reports one
 **When there is no room:**
 
 - A run that needs another call ends as `limit`. The error says how much was counted and where the cap is set. Members of a [pool](pools.md#runs-without-a-result) get no result from it.
-- `mola serve` and `mola poll` start no more runs of flows that call agents. They need room for the flow's `max_cost_usd`, or for its dearest step if that is more. A parallel step needs room for all its branches and its judge. What is queued stays there, and new events stay with the trigger. After midnight `serve` goes on by itself. Until then the dashboard and `mola route` say why.
+- `mola serve` and `mola poll` start no more runs of flows that call agents. They need room for the flow's `max_cost_usd`, or for its dearest step if that is more. A parallel step needs room for all its branches and its judge. What is queued stays there, and new events stay with the trigger. After midnight a running `serve` goes on by itself. Until then the dashboard, `mola status` and `mola route` say why. Without `serve` nothing starts by itself: `mola ticket start`, `plan start`, `poll` and `triage` fail with an error, so run them again the next day.
 - A [council](councils.md) judges no more tickets. That doesn't count as a failed try. If the cap stops it in the middle of a ticket, `serve` leaves that ticket until the next day.
 - Flows without agents go on.
 
