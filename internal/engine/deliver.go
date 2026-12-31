@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -49,11 +50,9 @@ var oneDelivery = make(chan struct{}, 1)
 type atStart struct {
 	origin *workspace.Remote // nil if Mola could not read it
 	branch string            // that the project's checkout was on, or ""
-	at     time.Time
 }
 
-func (e *Engine) lookAtStart(ctx context.Context, at time.Time) (s atStart, err error) {
-	s.at = at
+func (e *Engine) lookAtStart(ctx context.Context) (s atStart, err error) {
 	origin, err := workspace.Origin(ctx, e.Project.Dir)
 	if err != nil {
 		return s, err
@@ -178,6 +177,21 @@ func (d *delivery) made(root string) *workspace.Checkout {
 	return nil
 }
 
+// worktrees are those that the run made and that are still there.
+func (d *delivery) worktrees() (roots []string) {
+	for _, state := range d.rs.ctx.Steps {
+		for _, b := range state.Branches {
+			if b.checkout == nil {
+				continue
+			}
+			if _, err := os.Stat(b.checkout.Root); err == nil {
+				roots = append(roots, b.checkout.Root)
+			}
+		}
+	}
+	return roots
+}
+
 // findTree finds the worktree of this run that the work is in. In the project's own
 // checkout there can be anything.
 func (d *delivery) findTree(ctx context.Context) error {
@@ -239,8 +253,8 @@ func (d *delivery) findOrigin(ctx context.Context) error {
 }
 
 // fetch asks origin where its default branch is. What the work and its review
-// started from must be in there, and the rest must have been nowhere before the
-// run: then all that would be pushed is work of this run, and reviewed.
+// started from must be in there, and the rest must have been made in
+// the run's worktrees: then all that would be pushed is its work, and reviewed.
 func (d *delivery) fetch(ctx context.Context) (err error) {
 	if d.Base == "" {
 		if d.Base, err = d.net.DefaultBranch(ctx); err != nil {
@@ -267,12 +281,12 @@ func (d *delivery) fetch(ctx context.Context) (err error) {
 			return errors.New(workspace.UnpushedText(d.rs.start.branch, d.Base, n, subjects))
 		}
 	}
-	n, subjects, err := workspace.Foreign(ctx, dir, d.tip, d.v.commit, d.rs.tips, d.rs.start.at)
+	n, subjects, err := workspace.Foreign(ctx, dir, d.tip, d.v.commit, d.worktrees())
 	if err != nil {
 		return err
 	}
 	if n > 0 {
-		return fmt.Errorf("the work has %s, and Mola pushes only what its run made", workspace.Listed(n, "from before the run", subjects))
+		return fmt.Errorf("the work has %s, so Mola doesn't push it", workspace.Listed(n, "that its run didn't make in its own worktree", subjects))
 	}
 	if there, err := workspace.Contains(ctx, dir, d.tip, d.v.commit); err != nil || there {
 		return cmp.Or(err, fmt.Errorf("%s on origin has the work already", d.Base))

@@ -204,7 +204,7 @@ func TestSettlerWaitsForAMergeThatNobodySaw(t *testing.T) {
 		if err != nil || got.State != c.state {
 			t.Fatal(c.ago, got, err)
 		}
-		if c.state == store.AcceptanceLeft && got.Reason != "nobody has seen commit "+commit[:12]+" on main of origin within a day" {
+		if c.state == store.AcceptanceLeft && got.Reason != "nobody has seen commit "+commit[:12]+" on main of origin within a day, so run git pull to see whether it is there" {
 			t.Error(got.Reason)
 		}
 	}

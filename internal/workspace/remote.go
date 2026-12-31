@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -356,44 +357,35 @@ func MadeUp(ctx context.Context, dir, base, commit string, own []string) (bool, 
 	return false, err
 }
 
-// Foreign is Subjects for those of the commits that were there before began: they
-// were in tips already, or are older. Of what was amended, reset away or stashed,
-// only the date tells.
-func Foreign(ctx context.Context, dir, base, commit string, tips []string, began time.Time) (n int, subjects []string, err error) {
-	all, err := git(ctx, dir, "log", "--no-show-signature", "--format=%H %ct", base+".."+commit, "--")
-	if err != nil {
-		return 0, nil, err
-	}
-	in := commit + "\n^" + base + "\n"
-	for _, tip := range tips {
-		in += "^" + tip + "\n"
-	}
-	made, message, err := runGit(ctx, dir, in, "rev-list", "--ignore-missing", "--stdin")
-	if err == nil && message != "" {
-		err = errors.New("git rev-list: " + oneLine(message))
-	}
-	if err != nil {
-		return 0, nil, err
-	}
-	mine := map[string]bool{}
-	for _, c := range strings.Fields(made) {
-		mine[c] = true
-	}
-	var left []string
-	for line := range strings.Lines(all) {
-		c, date, _ := strings.Cut(strings.TrimSpace(line), " ")
-		at, err := strconv.ParseInt(date, 10, 64)
+// madeHere matches what Git's log of HEAD says where a command made a commit. All
+// others only move HEAD to one that was there, also a fast-forward.
+var madeHere = regexp.MustCompile(`^(commit|commit \([a-z]+\)|cherry-pick|revert|am|rebase( -i)? \((pick|reword|edit|squash|fixup|continue|merge)\)): |^(merge|pull) .*: (Merge made by |In-index merge)`)
+
+// Foreign is Subjects for those of the commits that weren't made in one of the
+// worktrees. Who else made them, where and when, makes no difference.
+func Foreign(ctx context.Context, dir, base, commit string, worktrees []string) (n int, subjects []string, err error) {
+	made := map[string]bool{}
+	for _, tree := range worktrees {
+		out, err := git(ctx, tree, "log", "-g", "--no-show-signature", "--format=%H %gs", "HEAD", "--")
 		if err != nil {
-			return 0, nil, fmt.Errorf("the date of commit %.12s: %w", c, err)
+			return 0, nil, err
 		}
-		if !mine[c] || at < began.Unix() {
-			left = append(left, c)
+		for line := range strings.Lines(out) {
+			c, how, _ := strings.Cut(strings.TrimSpace(line), " ")
+			if _, what, _ := strings.Cut(how, ": "); madeHere.MatchString(how) && what != "fast-forward" {
+				made[c] = true
+			}
 		}
 	}
+	all, err := git(ctx, dir, "rev-list", base+".."+commit, "--")
+	if err != nil {
+		return 0, nil, err
+	}
+	left := slices.DeleteFunc(strings.Fields(all), func(c string) bool { return made[c] })
 	if len(left) == 0 {
 		return 0, nil, nil
 	}
-	out, err := git(ctx, dir, append([]string{"log", "--no-walk=unsorted", "--format=%s"}, left[:min(len(left), 5)]...)...)
+	out, err := git(ctx, dir, append([]string{"log", "--no-show-signature", "--no-walk=unsorted", "--format=%s"}, left[:min(len(left), 5)]...)...)
 	return len(left), strings.Split(out, "\n"), err
 }
 

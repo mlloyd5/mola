@@ -307,7 +307,7 @@ func (s *Settler) follow(ctx context.Context, pending, behind []store.Acceptance
 		case there && a.Ticket == "":
 			_, err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceDone, "")
 		case a.Ticket == "" && was != nil && was.Reason == Unseen && a.Older(giveUp):
-			_, err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceLeft, fmt.Sprintf("nobody has seen commit %.12s on %s of origin within a day", a.Merged, a.Base))
+			_, err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceLeft, fmt.Sprintf("nobody has seen commit %.12s on %s of origin within a day, so run git pull to see whether it is there", a.Merged, a.Base))
 		case a.Ticket == "" || db == nil:
 		case there && s.allowed() == nil:
 			err = s.settle(ctx, db, a)

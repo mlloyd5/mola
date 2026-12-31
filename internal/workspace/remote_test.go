@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -38,6 +39,57 @@ func TestInHistory(t *testing.T) {
 	}
 	if old, err := InHistory(ctx, repo, head, []string{gone}); err != nil || old {
 		t.Error(old, err)
+	}
+}
+
+// All that is on the branch in the end was made in the worktree, in every way that
+// Git has. What others made is not, whatever brought it here.
+func TestForeign(t *testing.T) {
+	const c = `c() { echo "$1" >>"$2"; git add .; git commit -qm "$1"; }; `
+	const mine = c + "(cd ../p; echo x >mine; git add mine; git commit -qm mine); "
+	for name, tc := range map[string]struct{ code, want string }{
+		"commit and amend":  {code: c + "c 1 a; git commit -q --amend -m 2; c 3 b"},
+		"another branch":    {code: c + "git checkout -q -b side; c 1 a; c 2 b; git checkout -q -; git merge -q side"},
+		"a merge":           {code: c + "git checkout -q -b side; c 1 a; git checkout -q -; c 2 b; git merge -q --no-ff -m m side"},
+		"a solved conflict": {code: c + "git checkout -q -b side; c 1 a; git checkout -q -; c 2 a; git merge -q side || c 3 a"},
+		"an octopus":        {code: c + "git branch s; git branch r; c 1 a; git checkout -q s; c 2 b; git checkout -q r; c 3 c; git merge -q -m m s work"},
+		"revert":            {code: c + "c 1 a; git revert --no-edit HEAD"},
+		"cherry-pick":       {code: c + "git checkout -q -b side; c 1 a; c 2 a; git checkout -q -; c 3 b; git cherry-pick side~1 side"},
+		"am":                {code: c + "c 1 a; c 2 a; git format-patch -q -2 --stdout >../x; git reset -q --hard HEAD~2; c 3 b; git am -q ../x"},
+		"rebase":            {code: c + "git checkout -q -b side; c 1 a; c 2 a; git checkout -q work; c 3 b; git checkout -q side; git rebase -q work"},
+		"rebase by patches": {code: c + "git checkout -q -b side; c 1 a; c 2 a; git checkout -q work; c 3 b; git checkout -q side; git rebase -q --apply work"},
+		"squash and reword": {code: c + "c 1 a; c 2 a; c 3 a; GIT_EDITOR=true GIT_SEQUENCE_EDITOR='f() { printf \"reword %s\\nsquash %s\\nfixup %s\\n\" $(git rev-list --reverse HEAD~3..HEAD@{0}) >$1; }; f' git rebase -q -i HEAD~3"},
+
+		"merged":           {code: mine + "c 1 a; git merge -q --no-ff -m m main", want: "mine"},
+		"fast-forward":     {code: mine + "git merge -q main; c 1 a", want: "mine"},
+		"pulled":           {code: mine + "git pull -q --ff-only ../p main; c 1 a", want: "mine"},
+		"rebased onto":     {code: "c() { :; }; " + mine + "echo 1 >a; git add a; git commit -qm 1; git rebase -q main", want: "mine"},
+		"picked with --ff": {code: mine + "git cherry-pick --ff main; c 1 a", want: "mine"},
+		"reset to":         {code: mine + "git reset -q --hard main; c 1 a", want: "mine"},
+		"branch moved":     {code: mine + "git update-ref HEAD main; git reset -q --hard; c 1 a", want: "mine"},
+		"stashed there":    {code: c + "(cd ../p; echo x >mine; git add mine; git stash -q); c 1 a; git merge -q --no-ff -m m stash", want: "WIP on main: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			sh := func(at, code string) string {
+				t.Helper()
+				cmd := exec.Command("sh", "-ec", code)
+				cmd.Dir, cmd.Env = filepath.Join(dir, at), append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+				return strings.TrimSpace(string(out))
+			}
+			sh("", "git init -q -b main p; cd p; git config user.name t; git config user.email t@t; echo 0 >0; git add .; git commit -qm base; git worktree add -q -b work ../w")
+			base := sh("p", "git rev-parse HEAD")
+			sh("w", tc.code)
+			n, subjects, err := Foreign(t.Context(), filepath.Join(dir, "p"), base, sh("w", "git rev-parse HEAD"), []string{filepath.Join(dir, "w")})
+			if got := strings.Join(subjects, "; "); err != nil || (n > 0) != (tc.want != "") || !strings.Contains(got, tc.want) {
+				t.Errorf("%d %q %v, want %q\n%s", n, got, err, tc.want, sh("w", "git log -g --format='%h %gs'"))
+			}
+		})
 	}
 }
 

@@ -332,7 +332,7 @@ If you merged a pull request of Mola's, pull. If you merged it with a squash or 
 |---|---|
 | `main has 2 commits that origin doesn't (...); push them first` | Look at your own commits and push them. Mola pushes only what its run made |
 | `the project's checkout is on parser and has 1 commit that main on origin doesn't (...)` | Switch the checkout back to `main`. Mola starts each worktree from the commit that the checkout is on, so pushing `parser` changes nothing |
-| `the work has 1 commit from before the run (...)` | The agent merged something that was there already, such as a branch of yours or a stash entry. Look at the work, and merge it yourself |
+| `the work has 1 commit that its run didn't make in its own worktree (...)` | The agent merged something else, such as a branch or a stash entry of yours, or it worked in a worktree that it made itself. Look at the work, and merge it yourself. If this names each commit, `core.logAllRefUpdates` is off in your Git config, and then Mola can't tell |
 | `the next stage is review. Once you have merged this one, push it too` | Mola delivers a ticket only after its last stage. Merge the work of this one and run `git push`, so that the next stage starts from what `origin` has |
 | `the work isn't in a worktree that this run made` | Let the flow build in a [parallel step with `worktree: true`](autonomy.md#deliver-the-work), and name that as `workdir` in `accept` |
 | `a commit changes a file that is in Git LFS`, or `the submodule` | Look at the content yourself. Push the submodule first, and then the work |

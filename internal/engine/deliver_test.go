@@ -199,20 +199,32 @@ func TestNothingIsPushed(t *testing.T) {
 			d.git("checkout", "-q", "-b", "wip")
 			d.git("commit", "-q", "--allow-empty", "-m", "my secret plan")
 			d.git("checkout", "-q", "main")
-		}, build: "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y wip", want: "the work has 1 commit from before the run (my secret plan)"},
+		}, build: "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y wip", want: "the work has 1 commit that its run didn't make in its own worktree (my secret plan)"},
 		// No ref and no worktree is at these any more.
+		// Somebody works on while the run goes on.
+		"a commit during the run": {prepare: func(d *delivering, ev map[string]any) {
+			ev["build"] = "echo 4 >>a.go; git commit -qam x; (cd " + d.dir + "; git commit -q --allow-empty -m 'my secret plan'); git merge -q --no-ff -m y main"
+		}, want: "the work has 1 commit that its run didn't make in its own worktree (my secret plan)"},
+		"a fast-forward to it": {prepare: func(d *delivering, ev map[string]any) {
+			ev["build"] = "(cd " + d.dir + "; git commit -q --allow-empty -m 'my secret plan'); git merge -q main; echo 4 >>a.go; git commit -qam x"
+		}, want: "the work has 1 commit that its run didn't make in its own worktree (my secret plan)"},
+		"a rebase onto it": {prepare: func(d *delivering, ev map[string]any) {
+			ev["build"] = "echo 4 >>a.go; git commit -qam x; (cd " + d.dir + "; git commit -q --allow-empty -m 'my secret plan'); git rebase -q main"
+		}, want: "the work has 1 commit that its run didn't make in its own worktree (my secret plan)"},
+		"no log": {prepare: func(d *delivering, _ map[string]any) { d.git("config", "core.logAllRefUpdates", "false") },
+			want: "the work has 1 commit that its run didn't make in its own worktree (work)"},
 		"a commit that was taken back": {prepare: func(d *delivering, ev map[string]any) {
 			id := d.before("git commit -q --allow-empty -m 'my secret plan'; git rev-parse HEAD; git reset -q --hard HEAD~1")
 			ev["build"] = "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y " + id
-		}, want: "the work has 1 commit from before the run (my secret plan)"},
+		}, want: "the work has 1 commit that its run didn't make in its own worktree (my secret plan)"},
 		"an older stash entry": {prepare: func(d *delivering, ev map[string]any) {
 			d.before("echo 1 >one; git add one; git stash -q; echo 2 >two; git add two; git stash -q")
 			ev["build"] = "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y 'stash@{1}'"
-		}, want: "the work has 2 commits from before the run ("},
+		}, want: "the work has 2 commits that its run didn't make in its own worktree ("},
 		"a dropped stash entry": {prepare: func(d *delivering, ev map[string]any) {
 			id := d.before("echo 1 >one; git add one; git stash -q; git rev-parse stash; git stash drop -q")
 			ev["build"] = "echo 4 >>a.go; git commit -qam x; git merge -q --no-ff -m y " + id
-		}, want: "the work has 2 commits from before the run ("},
+		}, want: "the work has 2 commits that its run didn't make in its own worktree ("},
 		"this computer's name": {build: `echo 4 >>a.go; git -c user.email="me@$(hostname)" commit -qam x`, want: "an address with the name of this computer"},
 		"submodule":            {build: "git update-index --add --cacheinfo 160000,1234567890123456789012345678901234567890,sub; git commit -qm x; mkdir sub", want: `the submodule "sub"`},
 		"a file in LFS":        {build: `printf 'version https://git-lfs.github.com/spec/v1\noid sha256:aa\nsize 1\n' >x.bin; git add .; git commit -qm x`, want: "in Git LFS (a/x.bin b/x.bin)"},
@@ -641,14 +653,13 @@ func TestMergeBringsNothingBack(t *testing.T) {
 	if a.Delivery.As != "" || !strings.Contains(a.Delivery.Reason, "main moved on origin while Mola checked the merge") || d.refs() != before {
 		t.Fatalf("%+v\n%s", a.Delivery, d.refs())
 	}
-	// So would a pull request, if the work has it. Mola looks through all that
-	// origin doesn't have any more.
+	// So would a pull request, if the work has it.
 	d = newDelivering(t, "merge", deliverFlow)
 	d.onGitHub(nil)
 	d.onMerge("git -C " + d.origin + " update-ref refs/heads/main refs/heads/main~2")
 	build := "(" + d.elsewhere("b.go", "ghp_"+strings.Repeat("aB3d", 9)) + "); git fetch -q " + d.origin + " main; git merge -q FETCH_HEAD; echo 4 >>a.go; git commit -qam x"
 	_, a = d.run(work(build, "", d.elsewhere("c.go", "x"), ""))
-	if a.Delivery.As != "" || !strings.Contains(a.Delivery.Reason, "github-token") || strings.Contains(d.refs(), "mola/") {
+	if a.Delivery.As != "" || !strings.Contains(a.Delivery.Reason, "1 commit that its run didn't make in its own worktree (theirs)") || strings.Contains(d.refs(), "mola/") {
 		t.Fatalf("%+v\n%s", a.Delivery, d.refs())
 	}
 }
