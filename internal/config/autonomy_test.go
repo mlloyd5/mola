@@ -173,8 +173,8 @@ func TestAcceptStep(t *testing.T) {
 		{"review_base: main", "review_base: main, review_input: x", "one of review_input and review_base"},
 		{", output: review, review_base: main", ", review_base: main", "review_base needs output: review"},
 		{", review_base: main", "", "needs review_input"},
-		{"{agent: r,", "{agent: p,", "all reviewers need the same workdir"},
-		{"review: {agent: r, prompt: hi,", "review: {parallel: {worktree: true, prompt: hi, select: all, branches: [{agent: r, workdir: 'x{{.Branch.Index}}'}, {agent: r}]},", "all reviewers need the same workdir"},
+		{"{agent: r,", "{agent: p,", "the same workdir; set workdir in the step"},
+		{"review: {agent: r, prompt: hi,", "review: {parallel: {worktree: true, prompt: hi, select: all, branches: [{agent: r, workdir: 'x{{.Branch.Index}}'}, {agent: r}]},", "the same workdir; set workdir inside parallel"},
 	} {
 		flow := strings.Replace(acceptFlow, c.was, c.is, 1)
 		if flow == acceptFlow {

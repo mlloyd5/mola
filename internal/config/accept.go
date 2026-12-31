@@ -108,7 +108,11 @@ func (p *Project) AcceptLines() []string {
 func (p *Project) checkReviewBase(st *Step) error {
 	dirs := p.reviewDirs(st)
 	if len(dirs) > 1 || strings.Contains(dirs[0], ".Branch") {
-		return fmt.Errorf("step %s: with review_base all reviewers need the same workdir; set workdir in the step", st.ID)
+		where := "in the step"
+		if st.Parallel != nil {
+			where = "inside parallel, and in none of its branches"
+		}
+		return fmt.Errorf("step %s: with review_base all reviewers need the same workdir; set workdir %s", st.ID, where)
 	}
 	return nil
 }
