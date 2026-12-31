@@ -1,0 +1,15 @@
+#!/bin/sh
+# try COMMAND FILE: runs the program and out/COMMAND.py on FILE, and says
+# whether they print the same.
+if [ $# -ne 2 ]; then
+	echo "usage: ./try COMMAND FILE" >&2
+	exit 2
+fi
+want=$(./legacy "$1" "$2"; echo .)
+got=$(python3 "out/$1.py" <"$2" 2>&1; echo .)
+if [ "$want" = "$got" ]; then
+	echo same
+else
+	printf 'different\n--- the program prints\n%s\n--- yours prints\n%s\n' "${want%.}" "${got%.}"
+	exit 1
+fi
