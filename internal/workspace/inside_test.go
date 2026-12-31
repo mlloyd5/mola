@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -50,6 +51,20 @@ func TestChangesInsideAWorktree(t *testing.T) {
 			write(t, own, "settings.yaml", "x")
 		}, ""},
 		{"a file behind a link", func(t *testing.T, dir, tree, lib, own string) { write(t, tree, "linked/check.sh", "no\n") }, ""},
+		{"a link that is a directory now", func(t *testing.T, dir, tree, lib, own string) {
+			write(t, tree, "linked/check.sh", "no\n")
+			if err := os.Remove(filepath.Join(tree, "linked")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, tree, "linked/check.sh", "new\n")
+		}, ""},
+		{"the owner's settings behind a new link", func(t *testing.T, dir, tree, lib, own string) {
+			if err := os.Rename(own, own+".old"); err != nil {
+				t.Fatal(err)
+			}
+			write(t, tree, "cfg/settings.yaml", "x")
+			link(t, filepath.Join(tree, "cfg"), filepath.Dir(own), filepath.Base(own))
+		}, ""},
 		{"which repository it is", func(t *testing.T, dir, tree, lib, own string) {
 			write(t, tree, ".git", "gitdir: "+filepath.Join(dir, ".git", "worktrees", "a")+"/\n")
 		}, ""},
