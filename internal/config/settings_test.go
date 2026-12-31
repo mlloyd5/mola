@@ -173,7 +173,7 @@ func TestWorktreesBelowAProjectShareItsEntry(t *testing.T) {
 func TestBadSettings(t *testing.T) {
 	for _, c := range []struct{ text, want string }{
 		{"autonomy: {}\nusd_per_day: 5\n", ":2: unknown key usd_per_day"},
-		{"autonomy:\n  approve: never\n", ":2: unknown key autonomy.approve"},
+		{"autonomy:\n  aprove: never\n", ":2: unknown key autonomy.aprove"},
 		{"autonomy.approve: never\n", ":1: unknown key autonomy.approve"},
 		{"\nproject_usd_per_day: lots\n", ":2: project_usd_per_day: want a number of dollars more than 0, such as 20"},
 		{"project_usd_per_day: 0\n", ":1: project_usd_per_day: want"},
@@ -200,12 +200,12 @@ func TestBadSettings(t *testing.T) {
 	}
 	for _, c := range []struct{ text, want string }{
 		{"agents: {}\nsettings:\n  project_usd_per_day: x\n", "mola.yaml:3: project_usd_per_day: want a number"},
-		{"settings:\n  autonomy:\n\n    approve: never\n", "mola.yaml:4: unknown key autonomy.approve"},
+		{"settings:\n  autonomy:\n\n    aprove: never\n", "mola.yaml:4: unknown key autonomy.aprove"},
 		// 0 would switch the owner's cap off.
 		{"settings:\n  <<: {project_usd_per_day: 0}\n", "mola.yaml: settings.project_usd_per_day: want a number"},
 		{"settings:\n  <<: {project_usd_per_day: -3}\n", "mola.yaml: settings.project_usd_per_day: want a number"},
 		{"<<: {settings: {project_usd_per_day: 0}}\n", "mola.yaml: settings.project_usd_per_day: want a number"},
-		{"settings:\n  <<: {autonomy: {approve: never}}\n", "mola.yaml: "},
+		{"settings:\n  <<: {autonomy: {aprove: never}}\n", "mola.yaml: "},
 	} {
 		o := newOwner(t, "", c.text)
 		if _, err := Load(o.dir); err == nil || !strings.HasPrefix(err.Error(), c.want) {

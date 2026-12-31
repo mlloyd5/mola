@@ -36,6 +36,13 @@ func (s *Server) PollOnce(ctx context.Context, fl *config.Flow, p trigger.Poller
 // poll is PollOnce. It calls works, which can be nil, each time a run of fl has
 // started, which can be hours before that has ended.
 func (s *Server) poll(ctx context.Context, fl *config.Flow, p trigger.Poller, works func()) ([]*store.Run, error) {
+	tickets := fl.Trigger.Type == config.TriggerTicket
+	if tickets && s.Engine.Settler != nil {
+		// The owner may have merged accepted work since.
+		if err := s.Engine.Settler.Settle(ctx); err != nil {
+			s.Log.Warn("follow up on accepted work", "err", err)
+		}
+	}
 	// Drain saved work even if today's trigger is unavailable.
 	runs, err := s.drain(ctx, fl, p, works)
 	if err != nil {
@@ -44,6 +51,11 @@ func (s *Server) poll(ctx context.Context, fl *config.Flow, p trigger.Poller, wo
 	// Without room today, new events stay with the trigger instead of piling up.
 	if err := s.Engine.Room(ctx, fl); err != nil {
 		return runs, err
+	}
+	if tickets {
+		if err := s.approve(ctx, fl); err != nil {
+			s.Log.Warn("approve what the settings approve", "flow", fl.Name, "err", err)
+		}
 	}
 	if err := s.enqueue(ctx, fl, p, nil); err != nil {
 		return runs, err
@@ -121,6 +133,10 @@ func (s *Server) drain(ctx context.Context, fl *config.Flow, p trigger.Poller, w
 			return runs, err
 		}
 		runs = append(runs, r)
+		id, _ := claim.Event.Data[config.TicketField].(string)
+		if err := s.takeBack(context.WithoutCancel(ctx), fl, r, id); err != nil {
+			s.Log.Warn("release the ticket of a run that the daily cap ended", "ticket", id, "err", err)
+		}
 	}
 }
 

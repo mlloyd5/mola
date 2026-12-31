@@ -153,6 +153,8 @@ func (st *Step) targets() []string {
 			out = append(out, cmp.Or(st.Plateau, Done))
 		}
 		return out
+	case KindAccept:
+		return []string{Done}
 	case KindParallel:
 		if st.Else != "" {
 			return []string{cmp.Or(st.Next, Done), st.Else}

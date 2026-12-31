@@ -32,8 +32,10 @@ type OwnerSettings struct {
 
 // Autonomy is what Mola may decide in the owner's place.
 type Autonomy struct {
-	Findings   *string `yaml:"findings"`   // record | fix
-	Violations *string `yaml:"violations"` // stop | retry
+	Approve    *Approve `yaml:"approve"`
+	Close      *string  `yaml:"close"`      // never | accepted
+	Findings   *string  `yaml:"findings"`   // record | fix
+	Violations *string  `yaml:"violations"` // stop | retry
 }
 
 // Fixes reports whether a review with findings may lead to its step's fix.
@@ -57,6 +59,10 @@ var ownerKeys = []ownerKey{
 			}
 			return fmt.Sprintf("$%.2f", *usd)
 		}),
+	newOwnerKey(approveKey, "never, or which tickets, such as {type: [bug], labels: [auto-ok]}",
+		func(s *OwnerSettings) **Approve { return &s.Autonomy.Approve }, &Approve{},
+		func(Approve) bool { return true }, both, (*Approve).String),
+	wordKey(closeKey, func(s *OwnerSettings) **string { return &s.Autonomy.Close }, Never, CloseAccepted),
 	wordKey("autonomy.findings", func(s *OwnerSettings) **string { return &s.Autonomy.Findings }, "record", "fix"),
 	wordKey("autonomy.violations", func(s *OwnerSettings) **string { return &s.Autonomy.Violations }, "stop", "retry"),
 }
@@ -400,6 +406,9 @@ func (p *Project) resolve() (s, owner OwnerSettings, from []string, err error) {
 			from[i] = fromProject
 		}
 	}
+	if err := s.needsCap(); err != nil {
+		return Stricter(allOff(), p.Settings.Asks), allOff(), nil, fmt.Errorf("%s: %w", p.SettingsFile(), err)
+	}
 	return s, owner, from, nil
 }
 
@@ -432,9 +441,10 @@ func (p *Project) SettingsFile() string {
 	return p.owner.path
 }
 
-// CheckSettings reads settings.yaml and returns what is wrong with it.
+// CheckSettings reads settings.yaml and returns what is wrong with it, or with
+// what it says about p.
 func (p *Project) CheckSettings() error {
-	_, err := readOwnerFile(p.SettingsFile())
+	_, _, _, err := p.resolve()
 	return err
 }
 
@@ -521,6 +531,7 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	for _, e := range unused {
 		out = append(out, fmt.Sprintf("%s:%d: projects: %s has no mola.yaml and no project of `mola projects` is below it; is the path right?", p.SettingsFile(), e.line, e.name))
 	}
+	out = append(out, p.approveWarnings(s.Autonomy.Approve)...)
 	if s.Autonomy.Retries() {
 		out = append(out, p.notRetried()...)
 	}

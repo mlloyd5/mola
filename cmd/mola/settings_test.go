@@ -129,7 +129,7 @@ func TestSettingsCommand(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatal(out, err)
 	}
-	if got.File != path || len(got.Settings) == 0 || got.Settings[0].Key != "project_usd_per_day" || got.Settings[0].Value != 5.0 || got.Settings[1].Value != "record" || !strings.HasPrefix(got.Settings[0].From, "settings.yaml, ") ||
+	if got.File != path || len(got.Settings) == 0 || got.Settings[0].Key != "project_usd_per_day" || got.Settings[0].Value != 5.0 || got.Settings[3].Value != "record" || !strings.HasPrefix(got.Settings[0].From, "settings.yaml, ") ||
 		got.Today.Spent != 1.25 || got.Today.Reserved != 1 || *got.Today.Left != 2.75 || got.Listed.Capped != 2 || got.Listed.USD != 8 || len(got.Listed.Open) != 0 || len(got.Listed.Broken) != 1 {
 		t.Fatal(out)
 	}

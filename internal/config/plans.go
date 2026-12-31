@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -33,11 +34,18 @@ func (t *Tickets) validateStages() error {
 	return nil
 }
 
+// Why NextStage has no next stage for a ticket: its work is done, unlike with
+// any other error.
+var (
+	ErrNoStages  = errors.New("mola.yaml has no stages to advance through; add tickets: {stages: [build, review]}, and routes that match labels: [stage:build] and so on")
+	ErrLastStage = errors.New("the last stage; accept the work with mola ticket close")
+)
+
 // NextStage reads the stage from a ticket's labels, and says which comes
 // next. For a ticket with no stage that is the first one.
 func (t *Tickets) NextStage(labels []string) (from, to string, err error) {
 	if len(t.Stages) == 0 {
-		return "", "", fmt.Errorf("mola.yaml has no stages to advance through; add tickets: {stages: [build, review]}, and routes that match labels: [stage:build] and so on")
+		return "", "", ErrNoStages
 	}
 	var on []string
 	for _, l := range labels {
@@ -57,7 +65,7 @@ func (t *Tickets) NextStage(labels []string) (from, to string, err error) {
 	case -1:
 		return "", "", fmt.Errorf("its stage %q isn't in tickets.stages (%s); change its stage label with mola ticket label", from, strings.Join(t.Stages, ", "))
 	case len(t.Stages) - 1:
-		return "", "", fmt.Errorf("%s is the last stage; accept the work with mola ticket close", from)
+		return "", "", fmt.Errorf("%s is %w", from, ErrLastStage)
 	default:
 		return from, t.Stages[i+1], nil
 	}
@@ -72,6 +80,6 @@ func (p *Project) ReadsCheck(fl *Flow, name string) bool {
 		}
 	}
 	return slices.ContainsFunc(fl.Steps, func(st *Step) bool {
-		return strings.Contains(st.Shell+st.Gate+st.Prompt, ".check")
+		return st.Kind == KindAccept || strings.Contains(st.Shell+st.Gate+st.Prompt, ".check")
 	})
 }

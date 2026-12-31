@@ -118,6 +118,36 @@ func TestFixThatAlreadyRan(t *testing.T) {
 	}
 }
 
+// What the first review found is out of the way once the second one, of all the
+// work, is clean. Without the fix, or if the fix doesn't help, it stays.
+func TestFixedWorkIsAccepted(t *testing.T) {
+	flow := strings.Replace(acceptedFlow, "    next: late\n", "    fix: mend\n    next: late\n  mend: {agent: a, prompt: 'RUN: {{ .Event.mend }}', next: review}\n", 1)
+	const usual, fixed = "begin ok, build ok, review ok, late ok, accept ok", "begin ok, build ok, review ok, mend ok, review ok, late ok, accept ok"
+	for _, c := range []struct {
+		name, settings, mend, path string
+		accepted                   bool
+		reason                     string
+	}{
+		{"fixed", fixOn, `printf '1\n2\n3\ngood\n' >a.go; git commit -qam mend`, fixed, true, ""},
+		{"off", "", "false", usual, false, "high problem"},
+		{"no help", fixOn, "echo 5 >>a.go; git commit -qam mend", fixed, false, "high problem"},
+		{"control file", fixOn, `printf '1\n2\n3\ngood\n' >a.go; echo '# x' >>mola.yaml; git commit -qam mend`, fixed, false, "control files: mola.yaml"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withSettings(t, c.settings)
+			e, fl := commits(t, acceptedYAML, flow)
+			ev := work("echo bad >>a.go; git commit -qam work", `if grep -q bad a.go; then reply "$(finding high a.go 4 4)"; else reply ""; fi`, "", "")
+			ev["mend"] = c.mend
+			r, a := accepting(t, e, fl, ev)
+			_, steps, err := e.Store.GetRun(t.Context(), r.ID)
+			must(t, err)
+			if got := path(steps); got != c.path || a.Accepted != c.accepted || !strings.Contains(strings.Join(a.Reasons, "\n"), c.reason) {
+				t.Errorf("%s\n%+v", got, a)
+			}
+		})
+	}
+}
+
 func TestFixAsksTheSettingsAtTheReview(t *testing.T) {
 	for name, change := range map[string]string{
 		"tightened": `echo 'autonomy: {findings: record}' >"$MOLA_SETTINGS"`,

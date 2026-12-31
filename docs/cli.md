@@ -215,7 +215,7 @@ Prints the agent calls of a run as JSON: agent, model, outcome, time, tokens and
 mola validate [-v]
 ```
 
-Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it finds](flow-reference.md#what-validate-finds), and what it can't.
+Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to standard error and don't change the exit code. `-v` also lists the hooks around each agent call. See [what it finds](flow-reference.md#what-validate-finds), and what it can't. It also says what Mola would [approve or close by itself](autonomy.md#see-what-it-does), if anything.
 
 ```text
 ok: 6 agents, 1 flow
@@ -227,7 +227,7 @@ ok: 6 agents, 1 flow
 mola settings [-json]
 ```
 
-Shows each of [your settings](settings.md) as it holds for this project, and where it comes from: `default`, `settings.yaml`, the project's entry there, or `mola.yaml`. Then it shows what today's calls have cost and what is left of the daily cap, and what your [listed projects](#mola-projects) may spend together. It doesn't create `.mola/`.
+Shows each of [your settings](settings.md) as it holds for this project, and where it comes from: `default`, `settings.yaml`, the project's entry there, or `mola.yaml`. Then it shows what today's calls have cost and what is left of the daily cap, and what your [listed projects](#mola-projects) may spend together. At the end it names up to ten tickets that Mola would [approve by itself](autonomy.md#see-what-it-does) now, and says what happens to the tickets of each flow with an accept step. It doesn't create `.mola/`.
 
 ```text
 Settings file: /home/me/.config/mola/settings.yaml

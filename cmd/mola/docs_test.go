@@ -406,6 +406,7 @@ var configDocs = map[string][]string{
 	"Settings":      {"configuration", "settings"},
 	"OwnerSettings": {"settings", "Keys"},
 	"Autonomy":      {"settings", "Keys"},
+	"Approve":       {"settings", "Keys"},
 	"Log":           {"configuration", "settings"},
 	"Agent":         {"configuration", "agents", "Pools"},
 	"Policy":        {"configuration", "agents"},
@@ -430,6 +431,7 @@ var configDocs = map[string][]string{
 	"Hook":          {"flow-reference", "before and after"},
 	"Parallel":      {"flow-reference", "Parallel steps", "Keys for experiments"},
 	"Branch":        {"flow-reference", "Parallel steps"},
+	"Accept":        {"flow-reference", "Accept steps"},
 	// Nobody writes these by hand.
 	"written":     nil, // parts of mola.yaml, read again
 	"ProjectRef":  nil, // the list of mola projects

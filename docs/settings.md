@@ -6,7 +6,7 @@ nav_order: 8
 
 # Your settings
 
-`settings.yaml` is your own file, outside every project. It says what Mola may spend in a day and what it may do by itself, for all your projects or for some of them. Without this file there is no daily cap, and Mola decides nothing in your place.
+`settings.yaml` is your own file, outside every project. It says what Mola may spend in a day, and what it may [decide without asking you](autonomy.md), for all your projects or for some of them. Without this file there is no daily cap, and Mola approves and closes nothing by itself, starts no fix rounds and repeats no refused step.
 
 **Sections:** [the file](#the-file) · [keys](#keys) · [which value counts](#which-value-counts) · [the daily cap](#the-daily-cap) · [fix rounds](#fix-rounds-after-a-review) · [another try](#another-try-after-a-forbidden-change) · [mistakes in the file](#mistakes-in-the-file) · [what it isn't](#what-it-isnt)
 
@@ -18,6 +18,7 @@ It is `~/.config/mola/settings.yaml`, next to the list of [`mola projects`](cli.
 # ~/.config/mola/settings.yaml
 project_usd_per_day: 20        # for each project
 autonomy:
+  approve: {type: [bug, chore], labels: [auto-ok]}
   findings: fix                # a review that found something leads to a fix
   violations: retry            # a forbidden change in a worktree gets one more try
 projects:
@@ -32,13 +33,16 @@ mola settings
 ```
 
 ```text
-KEY                  VALUE  FROM
-project_usd_per_day  $5.00  settings.yaml, ~/repositories/shop
-autonomy.findings    fix    settings.yaml
-autonomy.violations  retry  settings.yaml
+KEY                  VALUE                             FROM
+project_usd_per_day  $5.00                             settings.yaml, ~/repositories/shop
+autonomy.approve     type bug or chore, label auto-ok  settings.yaml
+autonomy.close       never                             default
+autonomy.findings    fix                               settings.yaml
+autonomy.violations  retry                             settings.yaml
 
 Today: $1.25 spent, $1.00 reserved for calls that run, or whose cost is unknown or estimated, $2.75 left
 2 listed projects may spend up to $25.00 a day together
+Your settings approve 1 ticket now, and mola serve starts them: shop-ui9r
 ```
 
 ## Keys
@@ -46,14 +50,23 @@ Today: $1.25 spent, $1.00 reserved for calls that run, or whose cost is unknown 
 | Key | Default | Meaning |
 |---|---|---|
 | `project_usd_per_day` | no cap | The most dollars that the agent calls of one project may cost in a day. More than 0 |
-| `autonomy` | empty | What Mola may decide in your place, with the keys below |
-| `findings` | `record` | `fix` lets a review step with a [`fix`](#fix-rounds-after-a-review) go there once. With `record`, findings are only saved |
-| `violations` | `stop` | `retry` lets a parallel step [run once more](#another-try-after-a-forbidden-change) if all its branches made a forbidden change, only in their own worktrees. With `stop`, the step fails |
+| `autonomy.approve` | `never` | Which tickets Mola [approves](autonomy.md#approve-tickets), see below. Needs a daily cap |
+| `autonomy.close` | `never` | `accepted` lets Mola [close tickets](autonomy.md#close-tickets) whose work an accept step has accepted, or send them to their next stage |
+| `autonomy.findings` | `record` | `fix` lets a review step with a [`fix`](#fix-rounds-after-a-review) go there once. With `record`, findings are only saved |
+| `autonomy.violations` | `stop` | `retry` lets a parallel step [run once more](#another-try-after-a-forbidden-change) if all its branches made a forbidden change, only in their own worktrees. With `stop`, the step fails |
 | `projects` | none | Other values for some directories. Only in `settings.yaml` |
 
-Each key under `projects` is a directory that starts with `/` or `~/`. Its entry can have `project_usd_per_day` and `autonomy`. It holds for everything below the directory too, such as the project's worktrees. `mola validate` warns about an entry if the directory has no `mola.yaml` and no listed project is below it.
+`autonomy.approve` is `never` or a block with these keys. `type` or `labels` is needed:
 
-`mola.yaml` can have the same two under [`settings`](configuration.md#settings). It can't point to another settings file: a `mola` that an agent starts reads yours, whatever the agent's `env` says.
+| Key | Default | Meaning |
+|---|---|---|
+| `type` | any | One ticket type, or a list of which any will do |
+| `labels` | none | Labels that the ticket needs, all of them |
+| `filed_by_runs` | `false` | Also tickets that a run filed, if it worked on one that no run filed |
+
+Each key under `projects` is a directory that starts with `/` or `~/`. Its entry can have the same keys, but no `projects`. It holds for everything below the directory too, such as the project's worktrees. `mola validate` warns about an entry if the directory has no `mola.yaml` and no listed project is below it.
+
+`mola.yaml` can have them under [`settings`](configuration.md#settings). It can't point to another settings file: a `mola` that an agent starts reads yours, whatever the agent's `env` says.
 
 ## Which value counts
 
@@ -61,7 +74,7 @@ Each key under `projects` is a directory that starts with `/` or `~/`. Its entry
 2. Otherwise the value at the top of `settings.yaml`.
 3. A value in `mola.yaml` counts only if it is stricter. A project can lower your cap and never raise it, and it can say `record` or `stop` where you allow more, but not the other way round. `mola validate` warns about a value that has no effect.
 
-A key that isn't there says nothing: the next place decides.
+A key that isn't there says nothing: the next place decides. `never` is a value like any other, so an entry can use it to turn off what the top of the file allows. An `approve` block replaces the one from the next place as a whole. If `mola.yaml` has one too, a ticket has to match both.
 
 **Mola reads the file again before each call and each decision.** What you make stricter counts at once, also for a `mola serve` that is running. What you make looser counts only after you restart it, also if you only take back what you made stricter a moment ago. So a change that something else makes to the file can't give a running Mola more room.
 

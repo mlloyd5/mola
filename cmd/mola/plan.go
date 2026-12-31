@@ -262,6 +262,11 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 	if c.Empty() {
 		o.printf("no ticket has to change\n")
 	}
+	alone := ""
+	if n := c.Approves(); n > 0 {
+		alone = fmt.Sprintf("your settings approve %d of the plan's tickets by themselves, and mola serve starts them\n", n)
+	}
+	o.printf("%s", alone)
 	if *dry {
 		o.printf("dry run: nothing changed\n")
 		return nil
@@ -279,7 +284,7 @@ func (o operator) planApply(ctx context.Context, args []string) error {
 		return nil
 	}
 	created, changed := c.Counts()
-	o.printf("applied to epic %s: %d created, %d changed\nnext: mola plan start %s\n", epic, created, changed, name)
+	o.printf("applied to epic %s: %d created, %d changed\n%snext: mola plan start %s\n", epic, created, changed, alone, name)
 	return nil
 }
 
@@ -704,7 +709,7 @@ func (o operator) pick(pd *planned, keys []string, all bool) (now, later []route
 			what, now = "→ "+r.Decision.Flow, append(now, r)
 		default:
 			what = o.held(r, pd.blocked[key])
-			if all && r.state() == workWaiting && r.approvable(o.p.Tickets.ApproveLabel) {
+			if all && r.state() == workWaiting && r.approvable(o.p) {
 				what, later = "→ "+r.Decision.Flow+" later, "+what, append(later, r)
 			}
 		}

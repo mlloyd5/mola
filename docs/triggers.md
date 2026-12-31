@@ -59,7 +59,7 @@ no new events
 | `script` | For each new item that a command prints | `command` (required), `every` |
 | `cron` | At each scheduled time | `schedule` (required) |
 | `github_pr` | When a pull request is new or changes | `repos` (required), `state`, `every`, `backfill` |
-| `ticket` | For an approved, ready ticket that a route sends here | `every` |
+| `ticket` | For an approved, ready ticket that a route sends here. [Your settings](autonomy.md) can approve some just before | `every` |
 | `council` | When Mola needs a verdict on a ticket | |
 
 `every` is the time between two checks under `mola serve`, such as `30s` or `5m`. The default is `settings.poll_interval`, which is 1 minute unless you set it.

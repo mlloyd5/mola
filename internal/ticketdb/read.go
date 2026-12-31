@@ -41,13 +41,13 @@ func (s *Store) Ready(ctx context.Context) ([]Ticket, error) {
 }
 
 // FiledBy returns the open or deferred, unclaimed tickets that run created.
-// An empty run is refused: Actor{""} is the operator, and an unset variable
+// An empty run is refused: an Actor with none is the operator, and an unset variable
 // must not select the operator's backlog.
 func (s *Store) FiledBy(ctx context.Context, run string) ([]Ticket, error) {
 	if run == "" {
 		return nil, errors.New("a run ID is needed; an empty one would select the operator's tickets")
 	}
-	return list(ctx, s.db, filedBy, Actor{run}.String())
+	return list(ctx, s.db, filedBy, Actor{Run: run}.String())
 }
 
 const filedBy = `SELECT ` + columns + ` FROM tickets t

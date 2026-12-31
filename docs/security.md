@@ -22,11 +22,12 @@ So Mola catches mistakes by agents that mean well, and shows you what happened. 
 | [`access` and `commands`](agent-limits.md) | An agent that edits files it should only read, or runs commands you didn't list. The CLI enforces it, and Mola compares the workspace after the call | A listed command that starts another program: `go test` runs any code in a test. Only Claude Code, Codex and Antigravity can take `access` |
 | [`protect`](agent-limits.md#fields) and control files | Changed tests, checks, flows, Git hooks or agent settings: the call ends as `violation` | Changes outside the directories that Mola compares, and changes made after the call. Nothing is reverted |
 | [Hooks and checks](hooks.md) | Results that don't pass your tests | An agent that gets round the test, for example through a `Makefile` that isn't protected |
-| [Approval](tickets.md) | Tickets that start by themselves: an agent can file one, but only you approve it | An agent with an unrestricted shell. The approval is a row in a file it can write |
+| [Approval](tickets.md) | Tickets that start by themselves: an agent can file one, but only you approve it | An agent with an unrestricted shell. The approval is a row in a file it can write. Tickets that match your [`autonomy.approve`](autonomy.md#approve-tickets) |
 | [Worktrees](worktrees.md) | Agents that disturb each other or your checkout | Access to the rest of the disk, your logins and your processes |
 | [`vendors`](vendors.md#vendors) | Sending code to a company by adding the wrong agent | Scripts, plugins, and settings that point a CLI at another address |
 | [Redaction](#secrets-in-saved-data) | Credentials that end up in saved prompts, outputs and logs | Sending them to a model. Agents get the original text |
-| [Your settings](settings.md) | A project, or an agent that means well, that would spend more in a day than you allow | An agent with a shell: it can write that file and Mola's databases |
+| [Accept steps](autonomy.md#the-accept-step) | Closing a ticket although its work fails a check, was found wrong by a reviewer, or changes what judges it | Bad work that passes your checks and your reviewers, also because the change weakened a test |
+| [Your settings](settings.md) | A project, or an agent that means well, that would spend more in a day or decide more than you allow | An agent with a shell: it can write that file and Mola's databases |
 | [Limits](cost.md) | Endless loops and most overspending | A hard cap on your bill |
 
 `mola agents` prints for each agent what its CLI is told, what Mola checks and what nobody enforces:

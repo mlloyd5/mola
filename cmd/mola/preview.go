@@ -105,7 +105,11 @@ func stepText(p *config.Project, st *config.Step) []string {
 	}
 	switch {
 	case st.Output == config.OutputReview:
-		out := []string{"review of " + truncate(strings.Join(strings.Fields(st.ReviewInput), " "), 60) + ", by:"}
+		what := st.ReviewInput
+		if st.ReviewBase != "" {
+			what = "the commits since " + st.ReviewBase
+		}
+		out := []string{"review of " + truncate(strings.Join(strings.Fields(what), " "), 60) + ", by:"}
 		same := *st
 		same.Output = ""
 		for _, line := range stepText(p, &same) {
@@ -120,6 +124,12 @@ func stepText(p *config.Project, st *config.Step) []string {
 		return command("shell", st.Shell)
 	case st.Gate != "":
 		return command("gate", st.Gate)
+	case st.Accept != nil:
+		text := "accept: checks " + strings.Join(st.Accept.Checks, ", ") + " and the ticket's own"
+		if st.Accept.Review != "" {
+			text += ", and the review of step " + st.Accept.Review
+		}
+		return []string{text}
 	}
 	return command("score", st.Score)
 }

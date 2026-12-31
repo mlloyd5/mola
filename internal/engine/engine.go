@@ -16,6 +16,7 @@ import (
 	mrand "math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,6 +39,7 @@ type Engine struct {
 	Store   *store.Store
 	Log     *slog.Logger
 	Rand    *mrand.Rand // agent pool sampling; nil = seeded from time
+	Settler Settler     // for the tickets of accepted work; can be nil
 }
 
 // StepState is what templates see under .Steps.<id> and .Last.
@@ -128,6 +130,9 @@ type runState struct {
 	noImprov  map[string]int // per score step
 	pools     poolRun        // agent pool choices (pool.go)
 	review    *review        // while a step with output: review runs
+
+	projectHead string   // the project's commit at the start, for a flow with an accept step
+	accepted    *verdict // what the accept step found good, see accept.go
 }
 
 // Run executes flow for ev and returns the finished run record.
@@ -173,7 +178,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 		return nil, nil, err
 	}
 	run := &store.Run{Profile: store.Profile{TaskClass: fl.TaskClass, Constraints: fl.Constraints, Description: fl.Description, Holdout: fl.Holdout}, ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: savedEvent,
-		Status: store.StatusRunning, StartedAt: time.Now()}
+		Outer: os.Getenv("MOLA_RUN_ID"), Status: store.StatusRunning, StartedAt: time.Now()}
 	runDir := filepath.Join(e.Project.Settings.StateDir, "runs", run.ID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return nil, nil, err
@@ -194,6 +199,12 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: readable(ev.Data).(map[string]any), EventID: ev.ID,
 			Vars: fl.Vars, Steps: map[string]*StepState{}, Repos: e.repoPaths()},
 		noImprov: map[string]int{},
+	}
+
+	if slices.ContainsFunc(fl.Steps, func(st *config.Step) bool { return st.Kind == config.KindAccept }) {
+		if rs.projectHead, err = workspace.Head(ctx, e.Project.Dir); err != nil {
+			log.Warn("find the project's commit", "err", err) // the accept step fails if it needs it
+		}
 	}
 
 	runCtx, stopRun := context.WithCancelCause(ctx)
@@ -261,11 +272,20 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	fin := time.Now()
 	run.FinishedAt = &fin
 	// Record the outcome even if the parent context was cancelled.
-	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted); err != nil {
+	var accepted *store.Acceptance
+	if status == store.StatusSucceeded {
+		accepted = e.acceptance(ctx, rs)
+	}
+	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted, accepted); err != nil {
 		return run, rs.ctx, err
 	}
-	if status == store.StatusSucceeded && ctx.Err() == nil {
-		e.autoPromote(ctx, fl, rs)
+	if status == store.StatusSucceeded {
+		if accepted != nil {
+			e.settle(ctx, accepted)
+		}
+		if ctx.Err() == nil {
+			e.autoPromote(ctx, fl, rs)
+		}
 	}
 	log.Info("run finished", "status", run.Status, "steps", run.Steps, "cost_usd", run.CostUSD, "error", run.Error)
 	return run, rs.ctx, nil
@@ -420,6 +440,8 @@ func (e *Engine) exec(ctx context.Context, fl *config.Flow, st *config.Step, rs 
 		return e.execScore(ctx, st, rs, timeout)
 	case config.KindParallel:
 		return e.execParallel(ctx, st, rs, timeout)
+	case config.KindAccept:
+		return e.execAccept(ctx, st, rs)
 	}
 	return stepResult{}, fmt.Errorf("step %s: unknown kind %q", st.ID, st.Kind)
 }
@@ -577,7 +599,12 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		if !agent.ReadOnly() {
 			watched.Access = harness.AccessRead
 		}
-		reviewed.report = e.startReport(ctx, callBranch(tctx), agentName, workdir)
+		if err := e.startReport(ctx, reviewed, callBranch(tctx), agentName, workdir); err != nil {
+			if selected != nil {
+				selected.void, selected.known = true, true // no call, so no cost
+			}
+			return harness.Result{}, agentName, err
+		}
 	}
 	snap, err := e.watch(ctx, watched, workdir, dirs, writeDirs)
 	if err != nil {
@@ -691,6 +718,9 @@ func (e *Engine) workdirs(rs *runState) []string {
 	}
 	for _, st := range rs.flow.Steps {
 		add(st, st.Agent, st.Workdir, rs.ctx)
+		if st.Accept != nil {
+			add(st, "", st.Accept.Workdir, rs.ctx)
+		}
 		if pa := st.Parallel; pa != nil {
 			add(st, pa.Judge, "", rs.ctx)
 			for i, b := range pa.Resolved() {

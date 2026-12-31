@@ -367,7 +367,7 @@ A failed run says how it ended if that isn't an ordinary error: `stopped by you`
 | `stale` | An unfinished run hasn't sent a heartbeat for more than 30 seconds | `m` mark failed, a minute after the last heartbeat; for a triggered run also `r` retry |
 | `failed` | A run failed or hit a limit in the last seven days | `x` dismiss. For a ticket, as for `review` |
 | `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
-| `review` | A run finished a ticket and its result needs checking | `a` advance, `c` complete, `r` release, `f` close filed, `x` close |
+| `review` | A run finished a ticket and its result needs checking. After an [accept step](autonomy.md#the-accept-step), its verdict and the reasons are there too | `a` advance, `c` complete, `r` release, `f` close filed, `x` close |
 | `unrouted` | An approved ticket that no route matches | `h` hold, `x` close |
 | `council` | A ticket whose [council](councils.md) gave no verdict, and that Mola stopped trying. The detail line says why and what to do: `mola triage`, or `n` on the council's flow in [Flows](#5-flows), tries again, unless the ticket is at the council's run limit. | `h` hold if approved, `x` close |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |

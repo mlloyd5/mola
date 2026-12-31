@@ -87,6 +87,7 @@ func stepTemplates(p *config.Project, fl *config.Flow, st *config.Step) ([]stepT
 		}
 	}
 	add("review_input", st.ReviewInput)
+	add("review_base", st.ReviewBase)
 	switch st.Kind {
 	case config.KindPrompt:
 		if st.Workdir == "" {
@@ -100,6 +101,8 @@ func stepTemplates(p *config.Project, fl *config.Flow, st *config.Step) ([]stepT
 		add("gate", st.Gate)
 	case config.KindScore:
 		add("score", st.Score)
+	case config.KindAccept:
+		add("workdir", st.Accept.Workdir)
 	case config.KindParallel:
 		pa := st.Parallel
 		add("score", pa.Score)

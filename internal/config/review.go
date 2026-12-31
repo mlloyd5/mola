@@ -194,8 +194,10 @@ func (p *parser) line(field string, v jsontext.Value) *int {
 // checkReview validates output: review and its input.
 func (p *Project) checkReview(st *Step) error {
 	if st.Output != OutputReview {
-		if st.ReviewInput != "" {
-			return fmt.Errorf("step %s: review_input needs output: review", st.ID)
+		for key, value := range map[string]string{"review_input": st.ReviewInput, "review_base": st.ReviewBase} {
+			if value != "" {
+				return fmt.Errorf("step %s: %s needs output: review", st.ID, key)
+			}
 		}
 		if st.Fix != "" {
 			return fmt.Errorf("step %s: fix needs output: review", st.ID)
@@ -205,13 +207,20 @@ func (p *Project) checkReview(st *Step) error {
 	if st.Kind != KindPrompt && (st.Kind != KindParallel || st.Parallel.SelectMode() != SelectAll) {
 		return fmt.Errorf("step %s: output: review is for prompt steps, and for parallel ones with select: all", st.ID)
 	}
-	if strings.TrimSpace(st.ReviewInput) == "" {
-		return fmt.Errorf("step %s: output: review needs review_input, the file to review, such as a diff that an earlier step wrote", st.ID)
+	base := strings.TrimSpace(st.ReviewBase) != ""
+	if base && st.ReviewInput != "" {
+		return fmt.Errorf("step %s: set one of review_input and review_base", st.ID)
+	}
+	if !base && strings.TrimSpace(st.ReviewInput) == "" {
+		return fmt.Errorf("step %s: output: review needs review_input, the file to review, such as a diff that an earlier step wrote, or review_base, the commit or branch since which the commits are reviewed", st.ID)
 	}
 	for _, name := range p.reviewers(st) {
 		if p.Agents[name].Access == harness.AccessNone {
 			return fmt.Errorf("step %s: agent %s has access: none, so it can't read the file it should review; use access: read", st.ID, name)
 		}
+	}
+	if base {
+		return p.checkReviewBase(st)
 	}
 	return nil
 }
@@ -239,7 +248,7 @@ func (p *Project) ReviewWarnings() []string {
 			if st.Output != OutputReview {
 				continue
 			}
-			if st.Parallel != nil && st.Parallel.Worktree {
+			if st.Parallel != nil && st.Parallel.Worktree && st.ReviewBase == "" {
 				out = append(out, fmt.Sprintf("%s: step %s: with worktree: true the reviewers see only what is committed; if the change under review isn't, leave worktree out", name, st.ID))
 			}
 			for _, r := range p.reviewers(st) {

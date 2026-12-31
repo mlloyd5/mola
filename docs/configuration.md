@@ -125,7 +125,7 @@ ok: 6 agents, 1 flow
 | `workspace.retention` | `keep-dirty` | `keep-dirty` removes clean worktrees that lost; `all` keeps every one |
 | `workspace.project_vars` | `false` | Write a short result to the Git branch's variables. Only with `worktrunk` |
 | `project_usd_per_day` | none | The most that this project may cost in a day. Counts only if [your own settings](settings.md) don't have a lower one |
-| `autonomy` | empty | Makes [your own settings](settings.md#keys) stricter: `findings: record`, `violations: stop` |
+| `autonomy` | empty | Makes [your own settings](settings.md#keys) stricter, with the same keys `approve`, `close`, `findings` and `violations`. It can't allow anything |
 | `measurement_lock` | in `state_dir` | Absolute path of a lock file, to share between projects that [measure on one machine](experiments.md#share-a-machine) |
 
 `settings.limits` takes the same keys as a flow. A flow that doesn't set one, or sets it to 0, gets the value from here. A negative number is an error. `max_steps` is 50 if neither sets it. The other limits have no default: **without `max_cost_usd`, a run may spend any amount.**
