@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/store"
 )
 
 // This file has what Mola does by itself after a review or a forbidden change,
@@ -43,8 +45,9 @@ func (e *Engine) fixes(st *config.Step, rs *runState, s ReviewState) bool {
 // redo reports why a parallel step without a usable branch runs once more, or
 // "" if it doesn't. It does if every branch only made a forbidden change, and
 // only in its own worktrees. Those stay as they are, and the next visit gets new
-// ones.
-func (e *Engine) redo(st *config.Step, rs *runState, results []BranchResult) string {
+// ones. Pieces of the message board that were finished in this visit are free
+// again, or the next one would find nothing to do.
+func (e *Engine) redo(ctx context.Context, st *config.Step, rs *runState, results []BranchResult) string {
 	var files []string
 	cost := rs.ctx.Cost
 	for _, r := range results {
@@ -60,6 +63,11 @@ func (e *Engine) redo(st *config.Step, rs *runState, results []BranchResult) str
 	full := st.MaxVisits > 0 && visits >= st.MaxVisits || lim.MaxSteps > 0 && rs.ctx.Iteration >= lim.MaxSteps || lim.MaxCostUSD > 0 && cost >= lim.MaxCostUSD
 	// After a timeout nobody knows what else the agent was in the middle of.
 	if rs.redone[st.ID] || rs.timedOut.Load() || full || !e.allowed().Retries() {
+		return ""
+	}
+	by := store.Author{RunID: rs.ctx.RunID, Seq: rs.ctx.Iteration, Branch: -1, Step: st.ID}
+	if err := e.Store.ReopenVisit(ctx, by, "Mola left the work on this aside, since the agent also changed files that are off limits. It has to be done again."); err != nil {
+		e.Log.Warn("the step doesn't run again, since pieces that it finished on the message board can't be reopened", "step", st.ID, "err", err)
 		return ""
 	}
 	rs.redone[st.ID] = true

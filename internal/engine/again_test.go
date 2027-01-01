@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/store"
@@ -387,5 +389,70 @@ func TestRetryHidesTheRefusedVisit(t *testing.T) {
 	first := read(t, dir, "prompt-2-0")
 	if got := read(t, dir, "prompt-3-0"); !strings.Contains(first, "ok") || !strings.HasPrefix(got, first+"\n\n# An earlier attempt") {
 		t.Errorf("%q, then %q", first, got)
+	}
+}
+
+// A piece that was finished in the refused visit has to be done again, since its
+// work isn't there any more.
+func TestRetryReopensPiecesOfTheBoard(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("topic full %v", full), func(t *testing.T) {
+			withSettings(t, retryOn)
+			// The agent waits, so that the test can use the board in its place.
+			e, fl := limitedProject(t, guard, `touch "$MOLA_RUN_DIR/at-$MOLA_ITERATION"
+while [ ! -e "$MOLA_RUN_DIR/go-$MOLA_ITERATION" ]; do sleep 0.02; done
+echo x >>main.go; `+first+`echo x >>main_test.go`, inTree)
+			ctx := t.Context()
+			must(t, e.Store.ClaimPiece(ctx, store.Author{Branch: -1}, "t", "before", time.Minute))
+			_, err := e.Store.FinishPiece(ctx, store.Author{Branch: -1}, "t", "before", "ok")
+			must(t, err)
+			failed := make(chan error, 1)
+			go func() {
+				failed <- func() error {
+					for visit := 1; visit <= 2; visit++ {
+						var at []string
+						for end := time.Now().Add(time.Minute); len(at) == 0; time.Sleep(20 * time.Millisecond) {
+							if at, _ = filepath.Glob(filepath.Join(e.Project.Settings.StateDir, "runs", "*", fmt.Sprintf("at-%d", visit))); time.Now().After(end) {
+								return fmt.Errorf("no visit %d", visit)
+							}
+						}
+						dir := filepath.Dir(at[0])
+						by := store.Author{RunID: filepath.Base(dir), Seq: visit, Step: "x", Agent: "a"}
+						err := e.Store.ClaimPiece(ctx, by, "t", "page", time.Minute)
+						if err == nil {
+							_, err = e.Store.FinishPiece(ctx, by, "t", "page", "wrote it")
+						}
+						for i := 2; full && err == nil && i < store.MaxTopicMessages; i++ {
+							_, err = e.Store.Post(ctx, by, store.Message{Topic: "t", Kind: "note", Body: "hm"})
+						}
+						if werr := os.WriteFile(filepath.Join(dir, fmt.Sprintf("go-%d", visit)), nil, 0o600); err != nil || werr != nil || full {
+							return errors.Join(err, werr)
+						}
+					}
+					return nil
+				}()
+			}()
+			r, steps := runFlow(t, e, fl, nil)
+			must(t, <-failed)
+			want, pieceSeq := "x refused, x ok, y ok", 2
+			if full {
+				want, pieceSeq = "x error", 1
+			}
+			if got := path(steps); got != want {
+				t.Fatalf("got %s, want %s (%s)", got, want, r.Error)
+			}
+			pieces, err := e.Store.Pieces(ctx, store.Reader{}, "t")
+			must(t, err)
+			for _, p := range pieces {
+				if p.State != "done" || p.Key == "page" && p.Seq != pieceSeq || p.Key == "before" && p.RunID != "" {
+					t.Errorf("%+v", p)
+				}
+			}
+			list, _, err := e.Store.Messages(ctx, store.Reader{}, store.MessageFilter{Topic: "t", Kind: "objection", Limit: 10})
+			must(t, err)
+			if full && len(list) != 0 || !full && (len(list) != 1 || list[0].Piece != "page" || list[0].ReplyTo != 2) {
+				t.Errorf("objections %+v", list)
+			}
+		})
 	}
 }

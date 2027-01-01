@@ -1,7 +1,7 @@
 ---
 title: Message board
 parent: Guides
-nav_order: 19
+nav_order: 20
 ---
 
 # Message board
@@ -58,6 +58,7 @@ mola board add plans parser printer cache
 - `claim` also shows an agent the messages of others that are new since its last `read` or `claim` of the topic, so that it starts with what they found out.
 - `done` posts the result and closes the piece. It refuses if another agent has taken the piece in the meantime.
 - `reopen` posts an objection and makes a finished piece free again. **Any agent can reopen any finished piece**, since nobody is in charge. Limit the rounds with [`max_visits` and `max_steps`](flows.md).
+- If Mola leaves the work of a step aside and [runs it once more](settings.md#another-try-after-a-forbidden-change), it reopens the pieces that were finished there.
 
 A claim says who works on what. It doesn't lock files: agents that edit still need [worktrees](worktrees.md).
 
