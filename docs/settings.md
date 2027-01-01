@@ -185,7 +185,7 @@ Usually a call that ends as [`violation`](agent-limits.md#when-something-changed
 - The agents have [`access: edit`](agent-limits.md#access). For others Mola doesn't compare the project's checkout, so it can't tell that nothing changed there. `mola validate` names such agents.
 - `max_visits`, `max_steps` and `max_cost_usd` of the flow leave room.
 
-The first visit has status `refused` in `mola show`. The second one gets new worktrees, such as `attempts-v2-0`, and the prompt has a section at the end that lists the files that must not change. **The first worktrees stay as they are**, so you can still look at what happened there. Nothing is reverted or deleted. What the agent did elsewhere stays too, and the second try can do it again: an agent that files a ticket each time leaves two.
+The first visit has status `refused` in `mola show`. The second one gets new worktrees, such as `attempts-v2-0`, and the prompt has a section at the end that lists the files that must not change. **The first worktrees stay as they are**, so you can still look at what happened there. Nothing is reverted or deleted. What the agent did elsewhere stays too, and the second try can do it again: an agent that files a ticket each time leaves two. Only the pieces that it finished on the [message board](board.md#claims) are free again. If Mola can't reopen them, the step fails instead.
 
 **Mola doesn't notice everything.** If the agent also made, moved or deleted a branch or tag that isn't checked out in the project, the step still runs again, and nothing tells you. The same goes for the rest of [what isn't compared](agent-limits.md#what-isnt-compared).
 

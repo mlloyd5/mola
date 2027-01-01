@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -429,16 +430,54 @@ func (s *Store) ReopenPiece(ctx context.Context, by Author, topic, key, why stri
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE board_claims SET done=0,at='' WHERE topic=? AND key=?", topic, key); err != nil {
-			return err
-		}
-		id, err = addMessage(ctx, tx, by, Message{Topic: topic, Kind: "objection", Piece: key, ReplyTo: done, Body: why})
+		id, err = reopen(ctx, tx, by, topic, key, done, why)
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
 	return id, nil
+}
+
+// reopen frees a piece that the message done finished, and posts why.
+func reopen(ctx context.Context, tx *sql.Tx, by Author, topic, key string, done int64, why string) (int64, error) {
+	if _, err := tx.ExecContext(ctx, "UPDATE board_claims SET expires=0,done=0,at='' WHERE topic=? AND key=?", topic, key); err != nil {
+		return 0, err
+	}
+	return addMessage(ctx, tx, by, Message{Topic: topic, Kind: "objection", Piece: key, ReplyTo: done, Body: why})
+}
+
+// ReopenVisit reopens every piece, in any topic, that was finished in the step
+// visit of by, whose work isn't used. It reopens all of them or none.
+func (s *Store) ReopenVisit(ctx context.Context, by Author, why string) error {
+	if err := s.checkBody(why); err != nil {
+		return err
+	}
+	return s.boardWrite(ctx, by, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "UPDATE board_claims SET expires=0 WHERE run_id=? AND seq=? AND done!=0 RETURNING topic,key,done", by.RunID, by.Seq)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var pieces []Message
+		for rows.Next() {
+			var m Message
+			if err := rows.Scan(&m.Topic, &m.Piece, &m.ID); err != nil {
+				return err
+			}
+			pieces = append(pieces, m)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		slices.SortFunc(pieces, func(a, b Message) int { return cmp.Compare(a.ID, b.ID) })
+		for _, p := range pieces {
+			if _, err := reopen(ctx, tx, by, p.Topic, p.Piece, p.ID, why); err != nil {
+				return fmt.Errorf("reopen %q in topic %s: %w", p.Piece, p.Topic, err)
+			}
+		}
+		return nil
+	})
 }
 
 // MessageFilter selects messages of one topic, about one ticket, or both. With Since, it is the first
