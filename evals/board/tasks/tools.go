@@ -324,7 +324,7 @@ var tools = Task{
 						}
 						return strconv.Itoa(len(vars[name]))
 					}
-					if name, n, ok := strings.Cut(strings.Trim(m, "${}"), "/"); ok {
+					if name, n, ok := strings.Cut(strings.Trim(m, "${}"), "/"); ok && !strings.Contains(name, ":") {
 						v, n := vars[name], int(n[0]-'0')
 						if off["slice"] {
 							return v

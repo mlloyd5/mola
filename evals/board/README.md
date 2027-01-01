@@ -25,7 +25,7 @@ If `split` does as well as `board`, there is no need for a board. `claims` shows
 
 An earlier round, with easier tasks and agents that could claim several pieces at once, had the same winner: each `split` run was better than each run of the other two versions of its task.
 
-- Workers that claim pieces stopped with a third of their budget left on average, and some pieces weren't written at all. Those with fixed pieces went on until the budget was gone.
+- Workers that claim pieces stopped with a third of their budget left on average, and some pieces weren't written at all. Those with fixed pieces left 6%, and wrote all of them.
 - `split` also got more for each dollar.
 - Messages were often right, but came late, and some were wrong.
 
@@ -50,7 +50,11 @@ go run . -dir /path/for/results -repeats 2 -max-usd 6
 go run . -dir /path/for/results -report
 ```
 
-Run the first command again to go on after a stop. `-dir` has `results.jsonl`, with one line for each run, and the project of each run, where `mola show`, `mola calls` and `mola board read` work.
+Run the first command again to go on after a stop. `-dir` has `results.jsonl`, with a line for each run, and the project of each run, where `mola show`, `mola calls` and `mola board read` work.
+
+A run is in `results.jsonl` at $0.15 from the moment it starts, and a second line for the same project replaces that when it ends. So a run that you interrupt, or that breaks, still counts towards `-max-usd`, at the most it can have cost. Ctrl-C stops the workers too.
+
+Your own [settings](../../docs/settings.md) don't apply here, so neither does a daily cap: `-max-usd` is the only limit.
 
 A run in which the CLI itself failed is marked `invalid` and stops everything, because the next one would probably fail as well. A worker that reached its limit is an ordinary result: what it saved counts.
 

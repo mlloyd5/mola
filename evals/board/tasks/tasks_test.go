@@ -47,7 +47,7 @@ func TestCasesAreTheSameEachTime(t *testing.T) {
 // Workers try whatever they like, so no input may make a command hang, fail or
 // print without end.
 func TestOddInputsEnd(t *testing.T) {
-	odd := []string{"", "\n", "\n\n\n", "0", "1", "-1", "2", "99999999999999999999", "-9223372036854775808", "999999999", "%", "=>", "=A>A", `\`, `"`, "|", "||||", "1|980132|1K|A|+", "1|000000|E%-|\"|", "$", "${", "$$$", "1 ", "-9 ,", "a b", "é", "1e999h", "v", "1.-", ","}
+	odd := []string{"", "\n", "\n\n\n", "0", "1", "-1", "2", "99999999999999999999", "-9223372036854775808", "999999999", "%", "=>", "=A>A", `\`, `"`, "|", "||||", "1|980132|1K|A|+", "1|000000|E%-|\"|", "$", "${", "$$$", "1 ", "-9 ,", "a b", "é", "1e999h", "v", "1.-", ",", "${city:/}", "${zone:a/b}", "${city/0}"}
 	for _, task := range All {
 		for i, c := range task.Commands {
 			r := rand.New(rand.NewPCG(3, uint64(i)))

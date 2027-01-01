@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mlloyd5/mola/evals/board/tasks"
 )
@@ -56,7 +61,12 @@ func TestWholeRunOfEachVersion(t *testing.T) {
 	for _, a := range arms {
 		t.Run(a, func(t *testing.T) {
 			t.Parallel()
-			res, err := r.one(t.Context(), Result{Task: "tools", Arm: a, Repeat: 1})
+			p := Result{Task: "tools", Arm: a, Repeat: 1}
+			var err error
+			if p.Project, err = r.project(t.Context(), p); err != nil {
+				t.Fatal(err)
+			}
+			res, err := r.one(t.Context(), p)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,6 +93,76 @@ func TestWholeRunOfEachVersion(t *testing.T) {
 				t.Error(len(files), "samples")
 			}
 		})
+	}
+}
+
+// Interrupted, a run stops its workers, and counts at its limit from then on.
+func TestInterruptedRunCounts(t *testing.T) {
+	r := &runner{dir: t.TempDir(), source: "project"}
+	r.bin = filepath.Join(r.dir, "bin")
+	if err := r.build(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	pids := filepath.Join(r.dir, "pids")
+	script := fmt.Sprintf("#!/bin/sh\necho $$ >>'%s'\nexec sleep 60\n", pids)
+	if err := os.WriteFile(filepath.Join(r.bin, "claude"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	started := func() []string { b, _ := os.ReadFile(pids); return strings.Fields(string(b)) }
+	ctx, interrupt := context.WithCancel(t.Context())
+	go func() {
+		for end := time.Now().Add(time.Minute); len(started()) < workers && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+		}
+		interrupt()
+	}()
+	file, plan := filepath.Join(r.dir, "results.jsonl"), []Result{{Task: "tools", Arm: "split", Repeat: 1}}
+	if _, err := r.all(ctx, file, nil, plan, 0.2); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if len(started()) != workers {
+		t.Fatal(started())
+	}
+	for _, p := range started() {
+		if pid, err := strconv.Atoi(p); err != nil || syscall.Kill(pid, 0) == nil {
+			t.Error("still running:", p, err)
+		}
+	}
+	results, err := load(file)
+	if err != nil || len(results) != 1 || results[0].CostUSD != runUSD || results[0].Invalid == "" {
+		t.Fatal(results, err)
+	}
+	// Another run doesn't fit in the limit any more.
+	if results, err = r.all(t.Context(), file, results, plan, 0.2); err != nil || len(results) != 1 || len(started()) != workers {
+		t.Error(results, err, started())
+	}
+}
+
+// The line from a run's start counts only until the run has a result.
+func TestLastLineOfAProjectCounts(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "results.jsonl")
+	for _, x := range []Result{{Project: "a", CostUSD: runUSD, Invalid: "x"}, {Project: "a", CostUSD: 0.06}, {Project: "b", CostUSD: runUSD, Invalid: "x"}} {
+		if err := save(file, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	results, err := load(file)
+	if err != nil || len(results) != 2 || results[0].CostUSD != 0.06 || results[0].Invalid != "" || results[1].CostUSD != runUSD {
+		t.Error(results, err)
+	}
+}
+
+// A piece can't pass by asking the program that is next to the worker's copy.
+func TestPieceCannotReachTheProgram(t *testing.T) {
+	dir := t.TempDir()
+	pieces := filepath.Join(dir, "pieces")
+	const piece = "import os, sys\np = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'legacy')\nsys.stdout.write(open(p).read())\n"
+	if err := errors.Join(os.Mkdir(pieces, 0o755), os.WriteFile(filepath.Join(dir, "legacy"), []byte("I\n"), 0o600),
+		os.WriteFile(filepath.Join(pieces, "roman.py"), []byte(piece), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if _, score, err := Score(t.Context(), pieces, []tasks.Case{{Command: "roman", In: "1\n", Want: "I\n"}}); err != nil || score != 0 {
+		t.Error(score, err)
 	}
 }
 

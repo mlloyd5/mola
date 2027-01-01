@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mlloyd5/mola/evals/board/tasks"
@@ -29,7 +30,8 @@ import (
 const (
 	workers  = 3
 	callUSD  = 0.05 // limits.usd in project/mola.yaml, and what a last reply can add
-	perPiece = 24   // hidden tests
+	runUSD   = workers * callUSD
+	perPiece = 24 // hidden tests
 	testSeed = 20261231
 	seed     = 1 // of the samples
 )
@@ -72,7 +74,7 @@ type runner struct {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if err := run(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "board:", err)
@@ -94,7 +96,8 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	results, err := load(filepath.Join(abs, "results.jsonl"))
+	file := filepath.Join(abs, "results.jsonl")
+	results, err := load(file)
 	if err != nil {
 		return err
 	}
@@ -116,31 +119,52 @@ func run(ctx context.Context) error {
 	if err := r.signedIn(ctx); err != nil {
 		return err
 	}
+	results, err = r.all(ctx, file, results, plan, *maxUSD)
+	if err != nil {
+		return err
+	}
+	fmt.Print(Report(results))
+	return nil
+}
+
+// all does the runs of the plan that results doesn't have yet. Each is in file
+// at the most it can cost before it starts, and that line counts until there is
+// a result. So its cost isn't lost, however it ends.
+func (r *runner) all(ctx context.Context, file string, results, plan []Result, maxUSD float64) ([]Result, error) {
 	for _, p := range plan {
 		if slices.ContainsFunc(results, func(x Result) bool {
 			return x.Task == p.Task && x.Arm == p.Arm && x.Repeat == p.Repeat && x.Invalid == ""
 		}) {
 			continue
 		}
-		if spent, ok := affordable(results, *maxUSD); !ok {
-			fmt.Printf("stopped: $%.2f spent, and another run could end above $%.2f\n", spent, *maxUSD)
+		if spent, ok := affordable(results, maxUSD); !ok {
+			fmt.Printf("stopped: $%.2f spent, and another run could end above $%.2f\n", spent, maxUSD)
 			break
+		}
+		dir, err := r.project(ctx, p)
+		if err != nil {
+			return results, err
+		}
+		p.Project, p.StartedAt = dir, time.Now()
+		start := p
+		start.CostUSD, start.Invalid = runUSD, "it didn't finish, so it counts at its limit"
+		if err := save(file, start); err != nil {
+			return results, err
 		}
 		res, err := r.one(ctx, p)
 		if err != nil {
-			return err // its cost isn't known, so nothing else starts
+			return append(results, start), fmt.Errorf("the run in %s didn't finish and counts as $%.2f: %w", dir, runUSD, err)
 		}
 		results = append(results, res)
-		if err := save(filepath.Join(abs, "results.jsonl"), res); err != nil {
-			return err
+		if err := save(file, res); err != nil {
+			return results, err
 		}
 		fmt.Printf("%s %s %d: score %.2f, $%.3f, %.0fs %s\n", res.Task, res.Arm, res.Repeat, res.Score, res.CostUSD, res.Seconds, res.Invalid)
 		if res.Invalid != "" {
-			return fmt.Errorf("a run isn't usable: %s; look at %s before you go on", res.Invalid, res.Project)
+			return results, fmt.Errorf("a run isn't usable: %s; look at %s before you go on", res.Invalid, res.Project)
 		}
 	}
-	fmt.Print(Report(results))
-	return nil
+	return results, nil
 }
 
 // affordable reports what was spent, and whether one more run in which every
@@ -150,7 +174,7 @@ func affordable(results []Result, most float64) (spent float64, ok bool) {
 	for _, x := range results {
 		spent += x.CostUSD
 	}
-	return spent, spent+workers*callUSD <= most
+	return spent, spent+runUSD <= most
 }
 
 // signedIn fails if the CLI, started as the workers start it, has no account.
@@ -284,6 +308,11 @@ func (r *runner) command(ctx context.Context, dir, name string, args ...string) 
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir, cmd.Env = dir, r.env
+	// Killed, mola would leave its agents running. Asked to stop, it stops them.
+	// In a group of its own it is asked once, also after Ctrl-C.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = time.Minute
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -293,12 +322,9 @@ func (r *runner) command(ctx context.Context, dir, name string, args ...string) 
 	return out, err
 }
 
+// one does the run of p in its project.
 func (r *runner) one(ctx context.Context, p Result) (Result, error) {
-	dir, err := r.project(ctx, p)
-	if err != nil {
-		return p, err
-	}
-	p.Project, p.StartedAt = dir, time.Now()
+	dir := p.Project
 	// The run fails if every worker reached its limit. What they wrote counts.
 	_, runErr := r.command(ctx, dir, "mola", "run", p.Arm)
 	p.Seconds = time.Since(p.StartedAt).Seconds()
@@ -387,19 +413,23 @@ func collect(worktrees, out string, t tasks.Task) (twice int, err error) {
 	return twice, nil
 }
 
-// Score runs each piece on the hidden tests, in an empty directory without the
-// program.
+// Score runs a copy of each piece on the hidden tests, in an empty directory.
+// The program isn't there, nor next to the piece.
 func Score(ctx context.Context, dir string, cases []tasks.Case) (map[string]float64, float64, error) {
-	empty, err := os.MkdirTemp("", "board-score")
+	temp, err := os.MkdirTemp("", "board-score")
 	if err != nil {
 		return nil, 0, err
 	}
-	defer os.RemoveAll(empty)
+	defer os.RemoveAll(temp)
+	empty, copies := filepath.Join(temp, "empty"), filepath.Join(temp, "pieces")
+	if err := errors.Join(os.Mkdir(empty, 0o755), os.CopyFS(copies, os.DirFS(dir))); err != nil {
+		return nil, 0, err
+	}
 	ok := make([]bool, len(cases))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 4)
 	for i, c := range cases {
-		file := filepath.Join(dir, c.Command+".py")
+		file := filepath.Join(copies, c.Command+".py")
 		if _, err := os.Stat(file); err != nil {
 			continue
 		}
@@ -434,6 +464,8 @@ func Score(ctx context.Context, dir string, cases []tasks.Case) (map[string]floa
 	return pieces, all / float64(len(cases)), nil
 }
 
+// load reads the runs. The last line of a project counts: the one before it was
+// written when its run started.
 func load(file string) ([]Result, error) {
 	b, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -448,7 +480,11 @@ func load(file string) ([]Result, error) {
 		if err := json.Unmarshal(l, &r); err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		out = append(out, r)
+		if i := slices.IndexFunc(out, func(x Result) bool { return x.Project == r.Project }); i >= 0 {
+			out[i] = r
+		} else {
+			out = append(out, r)
+		}
 	}
 	return out, nil
 }
