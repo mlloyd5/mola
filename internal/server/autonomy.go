@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/ticket"
 	"github.com/mlloyd5/mola/internal/ticketdb"
@@ -107,8 +110,9 @@ func (s *Server) takeBack(ctx context.Context, fl *config.Flow, r *store.Run, id
 	return s.Engine.Store.Settle(ctx, id, r.ID)
 }
 
-// Settler closes the tickets of accepted work, or moves them to their next
-// stage, once the project's checkout has it. See engine.Settler.
+// Settler brings the project's checkout up to date with what runs have merged. It
+// closes the tickets of accepted work, or moves them to their next stage, once
+// that checkout has it. See engine.Settler.
 type Settler struct {
 	Project *config.Project
 	Store   *store.Store
@@ -161,30 +165,156 @@ func (s *Settler) allowed() error {
 }
 
 func (s *Settler) Settle(ctx context.Context) error {
-	if s.allowed() != nil {
-		return nil
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pending, err := s.Store.PendingAcceptances(ctx)
 	if err != nil || len(pending) == 0 {
 		return err
 	}
-	head, err := workspace.Head(ctx, s.Project.Dir)
+	merged := func(a store.Acceptance) bool { return a.Merged != "" }
+	if s.allowed() != nil && !slices.ContainsFunc(pending, merged) {
+		return nil // only the owner can go on with these, so don't ask Git at each poll
+	}
+	behind, err := Behind(ctx, s.Project.Dir, pending)
+	if err != nil {
+		return err
+	}
+	err = s.update(ctx, pending, behind)
+	return errors.Join(err, s.follow(ctx, pending, behind))
+}
+
+// Unseen is the reason of a pending acceptance whose push nobody saw arrive:
+// Mola was stopped then, or gave up waiting.
+const Unseen = "nobody has seen it there yet, so run git pull"
+
+// giveUp is for an Unseen merge without a ticket. With one, the owner ends it by
+// closing or releasing the ticket.
+const giveUp = 24 * time.Hour
+
+// mayUpdate is what stands in the way once the owner has turned deliver off.
+const mayUpdate = "your settings don't let Mola update it, so run git pull --ff-only"
+
+// Behind lists the pending ones that were merged on origin and whose work the
+// checkout in dir doesn't have.
+func Behind(ctx context.Context, dir string, pending []store.Acceptance) ([]store.Acceptance, error) {
+	pending = slices.DeleteFunc(slices.Clone(pending), func(a store.Acceptance) bool { return a.Merged == "" })
+	out, err := missing(ctx, dir, pending)
+	for i, a := range out {
+		there, err := workspace.OnOrigin(ctx, dir, a.Base, a.Merged)
+		switch {
+		case err != nil:
+			return nil, err
+		case !there:
+			out[i].Reason = Unseen
+		case a.Reason == Unseen:
+			out[i].Reason = ""
+		}
+	}
+	return out, err
+}
+
+// missing returns those whose work the checkout in dir doesn't have.
+func missing(ctx context.Context, dir string, all []store.Acceptance) ([]store.Acceptance, error) {
+	if len(all) == 0 {
+		return nil, nil
+	}
+	head, err := workspace.Head(ctx, dir)
 	if err != nil || head == "" {
+		return slices.Clone(all), err
+	}
+	var commits []string
+	for _, a := range all {
+		commits = append(commits, a.Commit)
+	}
+	not, err := workspace.NotIn(ctx, dir, head, commits...)
+	return slices.DeleteFunc(slices.Clone(all), func(a store.Acceptance) bool { return !slices.Contains(not, a.Commit) }), err
+}
+
+func of(list []store.Acceptance, run string) *store.Acceptance {
+	if i := slices.IndexFunc(list, func(a store.Acceptance) bool { return a.RunID == run }); i >= 0 {
+		return &list[i]
+	}
+	return nil
+}
+
+// update brings the project's checkout up to date with what runs have merged on
+// origin, if nobody works with it now. The next poll tries again.
+func (s *Settler) update(ctx context.Context, pending, behind []store.Acceptance) error {
+	var errs []error
+	hold := func(a store.Acceptance, why string) { errs = append(errs, s.Store.HoldAcceptance(ctx, a.RunID, why)) }
+	for _, a := range pending {
+		if a.Reason != "" && of(behind, a.RunID) == nil { // the owner has pulled
+			hold(a, "")
+		}
+	}
+	now, _ := s.Project.SettingsNow()
+	var arrived []store.Acceptance
+	for _, a := range behind {
+		switch {
+		case a.Reason == Unseen:
+			hold(a, Unseen)
+		case now.Autonomy.Delivers() != config.DeliverMerge:
+			hold(a, mayUpdate)
+		default:
+			arrived = append(arrived, a)
+		}
+	}
+	if len(arrived) == 0 {
+		return errors.Join(errs...)
+	}
+	alone, err := engine.WithoutRuns(s.Project.Settings.StateDir, func() error {
+		for _, a := range arrived {
+			why, err := workspace.FastForward(ctx, s.Project.Dir, a.Base, a.Merged)
+			if err != nil {
+				why = err.Error()
+				errs = append(errs, fmt.Errorf("update the project's checkout after run %s: %w", a.RunID, err))
+			}
+			if why == "" {
+				s.Log.Info("updated the project's checkout", "run", a.RunID, "branch", a.Base, "commit", a.Merged)
+			}
+			hold(a, why)
+		}
+		return nil
+	})
+	if err == nil && !alone {
+		for _, a := range arrived {
+			hold(a, "a run is going on")
+		}
+	}
+	return errors.Join(append(errs, err)...)
+}
+
+// follow settles those whose work the project's checkout has, and those whose
+// ticket the owner has taken care of.
+func (s *Settler) follow(ctx context.Context, pending, behind []store.Acceptance) error {
+	not, err := missing(ctx, s.Project.Dir, pending)
+	if err != nil {
 		return err
 	}
 	db, err := openTickets(s.Project, s.Store)
-	if err != nil || db == nil {
+	if err != nil {
 		return err
 	}
-	defer db.Close()
+	if db != nil {
+		defer db.Close()
+	}
 	var errs []error
 	for _, a := range pending {
 		// Tickets that wait for this one start from the project's checkout.
-		there, err := workspace.Contains(ctx, s.Project.Dir, head, a.Commit)
-		if err == nil && there {
+		there := of(not, a.RunID) == nil
+		var err error
+		switch was := of(behind, a.RunID); {
+		case there && a.Ticket == "":
+			_, err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceDone, "")
+		case a.Ticket == "" && was != nil && was.Reason == Unseen && a.Older(giveUp):
+			_, err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceLeft, fmt.Sprintf("nobody has seen commit %.12s on %s of origin within a day, so run git pull to see whether it is there", a.Merged, a.Base))
+		case a.Ticket == "" || db == nil:
+		case there && s.allowed() == nil:
 			err = s.settle(ctx, db, a)
+		case a.Merged == "": // only the owner's word is missing
+		case !there && was != nil && was.Reason != Unseen: // the checkout still needs it
+		default:
+			err = s.leave(ctx, db, a)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("accepted work of run %s: %w", a.RunID, err))
@@ -193,21 +323,24 @@ func (s *Settler) Settle(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// leave ends the acceptance of a merge whose ticket the run no longer holds. Mola
+// has nothing left to do for it, and would look for it at each poll for good.
+func (s *Settler) leave(ctx context.Context, db *ticketdb.Store, a store.Acceptance) error {
+	held, err := db.Held(ctx, a.Ticket, a.RunID)
+	if err != nil || held {
+		return err
+	}
+	_, err = s.Store.SettleAcceptance(ctx, a.RunID, store.AcceptanceLeft, "the run no longer holds it")
+	return err
+}
+
 // accept closes the ticket or moves it on, if allowed gives no error.
 func (s *Settler) accept(ctx context.Context, db *ticketdb.Store, a store.Acceptance, allowed func() error) (stage string, err error) {
 	run, err := s.Store.LookupRun(ctx, a.RunID)
 	if err != nil {
 		return "", err
 	}
-	return db.Accept(ctx, a.Ticket, ticketdb.Accepted{Run: a.RunID, Commit: a.Commit, Reviewed: a.Reviewed, Allowed: allowed,
-		Next: func(t ticket.Ticket) (from, to string, err error) {
-			from, to, did, err := ticket.NextStage(s.Project, t, run.Flow)
-			if err == nil && from == "" && did == "" {
-				// In the first stage, the same flow could do all of it again.
-				err = fmt.Errorf("it has no stage label, so Mola can't tell which stage is done: close it if all of it is, or move it on with mola advance %s", t.ID)
-			}
-			return from, to, err
-		}})
+	return db.Accept(ctx, a.Ticket, ticketdb.Accepted{Run: a.RunID, Commit: a.Commit, Reviewed: a.Reviewed, Allowed: allowed, Next: s.next(run.Flow)})
 }
 
 // settle is for work that the project's checkout has.
@@ -235,4 +368,37 @@ func (s *Settler) settle(ctx context.Context, db *ticketdb.Store, a store.Accept
 		s.Log.Info("accepted by your settings", "ticket", a.Ticket, "run", a.RunID, "stage", stage)
 	}
 	return err
+}
+
+// next is the stage after a ticket's, once the work of a run of flow is accepted.
+func (s *Settler) next(flow string) func(ticket.Ticket) (from, to string, err error) {
+	return func(t ticket.Ticket) (from, to string, err error) {
+		from, to, did, err := ticket.NextStage(s.Project, t, flow)
+		if err == nil && from == "" && did == "" {
+			// In the first stage, the same flow could do all of it again.
+			err = fmt.Errorf("it has no stage label, so Mola can't tell which stage is done: close it if all of it is, or move it on with mola advance %s", t.ID)
+		}
+		return from, to, err
+	}
+}
+
+func (s *Settler) Deliverable(ctx context.Context, run, id string) (why string, err error) {
+	r, err := s.Store.LookupRun(ctx, run)
+	if err != nil {
+		return "", err
+	}
+	db, err := openTickets(s.Project, s.Store)
+	if err != nil {
+		return "", err
+	}
+	if db == nil {
+		return "Mola keeps no such ticket, so it can't tell whether this was the last stage", nil
+	}
+	defer db.Close()
+	err = db.Deliverable(ctx, id, ticketdb.Accepted{Run: run, Next: s.next(r.Flow)})
+	var left *ticketdb.LeftError
+	if errors.As(err, &left) {
+		return left.Why, nil
+	}
+	return "", err
 }

@@ -298,10 +298,16 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			p.won, p.score, p.minimize = i == winner, results[i].Score, pa.Minimize
 		}
 	}
+	// With one branch there is nothing to choose. The pool of its agent gets no
+	// reward for that, so this comes after it.
+	alone := mode == config.SelectAll && len(results) == 1
+	if alone {
+		winner = 0
+	}
 	state.Branches, state.Winner = results, winner
 	if winner >= 0 {
 		w := results[winner]
-		if len(pa.VoteFields) == 0 {
+		if len(pa.VoteFields) == 0 && !alone {
 			res.output = w.Output
 		}
 		state.WinnerWorkdir, state.WinnerBranch = w.Workdir, w.Branch

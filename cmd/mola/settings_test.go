@@ -67,7 +67,7 @@ func TestSettingsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, strings.Join(strings.Fields(out), " "), "settings.yaml (there is none)", "project_usd_per_day no cap default", "autonomy.findings record default", "autonomy.violations stop default", "Today: $0.00 spent")
+	contains(t, strings.Join(strings.Fields(out), " "), "settings.yaml (there is none)", "project_usd_per_day no cap default", "autonomy.findings record default", "autonomy.violations stop default", "autonomy.deliver never default", "Today: $0.00 spent")
 	if strings.Contains(out, "left") || strings.Contains(out, "listed") {
 		t.Error(out)
 	}
@@ -362,7 +362,7 @@ func TestRunStaysInItsProject(t *testing.T) {
 func TestValidateWarnsAboutSettings(t *testing.T) {
 	dir := flowProject(t)
 	for name, text := range map[string]string{
-		"mola.yaml":        "agents: {open: {harness: claude-code}, free: {harness: echo}}\nsettings: {project_usd_per_day: 50}\n",
+		"mola.yaml":        "agents: {open: {harness: claude-code}, free: {harness: echo, env: {MOLA_PROJECT: /x}}}\nsettings: {project_usd_per_day: 50}\n",
 		"flows/daily.yaml": "trigger: {type: cron, schedule: '@daily'}\nlimits: {max_cost_usd: 5}\nsteps:\n  s: {agent: open, prompt: hi, next: t}\n  t: {agent: free, prompt: hi}\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
@@ -379,9 +379,9 @@ func TestValidateWarnsAboutSettings(t *testing.T) {
 		return stderr
 	}
 	ownSettings(t, "project_usd_per_day: 4\nprojects: {~/no-such-project: {}}\n")
-	contains(t, validate(), "$50.00 has no effect", "no-such-project has no mola.yaml", "agents without limits.usd: open.", "flow daily: max_cost_usd 5 is all of the daily cap")
+	contains(t, validate(), "agent free: env: MOLA_PROJECT has no effect", "$50.00 has no effect", "no-such-project has no mola.yaml", "agents without limits.usd: open.", "flow daily: max_cost_usd 5 is all of the daily cap")
 	ownSettings(t, "project_usd_per_day: 60\n")
-	if got := validate(); strings.Contains(got, "no effect") || strings.Contains(got, "flow daily") || !strings.Contains(got, "open.") {
+	if got := validate(); strings.Contains(got, "$50.00 has no effect") || strings.Contains(got, "flow daily") || !strings.Contains(got, "open.") {
 		t.Error(got)
 	}
 }

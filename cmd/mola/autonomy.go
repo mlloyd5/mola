@@ -9,6 +9,7 @@ import (
 	"github.com/mlloyd5/mola/internal/engine"
 	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
+	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 // approvable lists the tickets that the owner's settings approve now.
@@ -40,6 +41,39 @@ func autonomyLines(p *config.Project, ids []string, accepted int) []string {
 		out = append(out, fmt.Sprintf("Mola closes %s with accepted work or moves it on, as soon as the project's checkout has the commit", countTickets(accepted)))
 	}
 	return append(out, p.AcceptLines()...)
+}
+
+// deliverWarnings say why Mola could deliver no accepted work now, although the
+// settings allow it. They ask only the repository on this computer.
+func deliverWarnings(ctx context.Context, p *config.Project) []string {
+	how := p.Delivers()
+	if how == config.Never {
+		return nil
+	}
+	const key = "autonomy.deliver: "
+	var out []string
+	if how == config.DeliverMerge {
+		if err := workspace.CanMergeTree(ctx); err != nil {
+			out = append(out, key+err.Error())
+		}
+	}
+	origin, err := workspace.Origin(ctx, p.Dir)
+	switch {
+	case err != nil:
+		return append(out, key+"Mola can't push: "+err.Error())
+	case origin.Push == "":
+		return append(out, key+"the project has no remote origin, so nothing can be pushed")
+	}
+	if how == config.DeliverPR && engine.IsDirectory(ctx, p.Dir, origin.Push) {
+		return append(out, key+"origin is a directory, and only GitHub has pull requests, so nothing can be pushed")
+	}
+	switch text, err := workspace.Unpushed(ctx, p.Dir); {
+	case err != nil:
+		out = append(out, key+"Mola can't compare the project with origin: "+err.Error())
+	case text != "":
+		out = append(out, key+"nothing can be pushed now: "+text)
+	}
+	return out
 }
 
 // readApprovable is approvable for a command that reads nothing else.
@@ -114,12 +148,69 @@ func (a *accepted) why() string {
 	switch {
 	case !a.Accepted:
 		return "not accepted: " + strings.Join(a.Reasons, "; ")
+	case a.after != nil && a.after.State == store.AcceptanceLeft && a.after.Ticket == "":
+		return "accepted, but perhaps not merged: " + a.after.Reason
 	case a.after != nil && a.after.State == store.AcceptanceLeft:
 		return "accepted, but Mola leaves the ticket to you: " + a.after.Reason
+	case a.after != nil && a.after.State == store.AcceptanceDone && a.after.Ticket == "":
+		return "accepted, and merged into the project's checkout too"
 	case a.after != nil && a.after.State == store.AcceptanceDone:
 		return "accepted, and Mola closed the ticket or moved it on"
+	case a.after != nil && a.after.Merged != "" && a.after.Reason != "":
+		return "accepted and " + waits(*a.after)
+	}
+	if a.Delivery != nil && a.Delivery.Reason != "" {
+		return "accepted. " + a.Left + " " + a.Delivery.String()
 	}
 	return "accepted. " + a.Left
+}
+
+// waits is for a merge on origin that the project's checkout doesn't have yet. The
+// reason is from the last poll, which can be long ago.
+func waits(a store.Acceptance) string {
+	const out = "merged, waiting for your checkout: "
+	switch {
+	case a.Reason == server.Unseen:
+		return fmt.Sprintf("perhaps merged into %s on origin as %.12s: %s", a.Base, a.Merged, a.Reason)
+	case a.Reason == "":
+		return out + "mola serve updates it, or run git pull --ff-only"
+	case strings.Contains(a.Reason, "git pull"):
+		return out + a.Reason
+	}
+	return out + a.Reason + "; then mola serve updates it, or run git pull --ff-only"
+}
+
+// perhaps says that a run which didn't end well may have merged its work before
+// that, or "". Its ticket must not be done again then.
+func (o operator) perhaps(r routeRow) string {
+	a := r.after
+	if a == nil || a.State != store.AcceptancePending || a.Merged == "" {
+		return ""
+	}
+	then := o.accept(r)
+	if o.closes() {
+		then = "Mola takes care of the ticket"
+	}
+	return fmt.Sprintf("it may have merged its work into %s on origin as %.12s: run git pull, and if that is there, %s. Only if it isn't, ", a.Base, a.Merged, then)
+}
+
+// closes reports whether the settings let Mola close the tickets of accepted work.
+func (o operator) closes() bool {
+	s, _ := o.p.SettingsNow()
+	return s.Autonomy.Close != nil && *s.Autonomy.Close == config.CloseAccepted
+}
+
+// next is what the owner has to do about finished work. Closing its ticket too
+// early would start the next one without it.
+func (o operator) next(r routeRow) string {
+	switch a := r.after; {
+	case a == nil || a.State != store.AcceptancePending:
+	case o.closes():
+		return r.accepted
+	case a.Merged != "" && a.Reason != "":
+		return r.accepted + "; after that " + o.accept(r)
+	}
+	return "check it with mola show " + r.run.ID + ", then " + o.accept(r)
 }
 
 func (a *accepted) lines() []string {
@@ -133,7 +224,10 @@ func (a *accepted) lines() []string {
 	if n := len(a.Low); n > 0 {
 		out = append(out, count(n, "low finding")+", see the review")
 	}
-	if a.Accepted && a.after != nil && a.after.State != store.AcceptancePending {
+	if a.Delivery != nil {
+		out = append(out, "delivery: "+a.Delivery.String())
+	}
+	if a.Accepted && a.after != nil && (a.after.State != store.AcceptancePending || a.after.Reason != "") {
 		return append(out, a.why())
 	}
 	return append(out, "left to you: "+a.Left)

@@ -27,6 +27,7 @@ So Mola catches mistakes by agents that mean well, and shows you what happened. 
 | [`vendors`](vendors.md#vendors) | Sending code to a company by adding the wrong agent | Scripts, plugins, and settings that point a CLI at another address |
 | [Redaction](#secrets-in-saved-data) | Credentials that end up in saved prompts, outputs and logs | Sending them to a model. Agents get the original text |
 | [Accept steps](autonomy.md#the-accept-step) | Closing a ticket although its work fails a check, was found wrong by a reviewer, or changes what judges it | Bad work that passes your checks and your reviewers, also because the change weakened a test |
+| [`autonomy.deliver`](autonomy.md#deliver-the-work), only if you turn it on | Pushing what a check or a reviewer refused, your own commits, a likely secret, or a GitHub workflow. It never forces a push and doesn't merge into a protected branch | Bad work that passes your checks and reviewers: with `merge` it is on your default branch before you see it |
 | [Your settings](settings.md) | A project, or an agent that means well, that would spend more in a day or decide more than you allow | An agent with a shell: it can write that file and Mola's databases |
 | [Limits](cost.md) | Endless loops and most overspending | A hard cap on your bill |
 
@@ -61,7 +62,7 @@ steps:
 
 - Give an agent that reads outside text `access: read` or `none`, and let another step act on its answer.
 - Don't give one agent untrusted text, secrets and a way to send data out at the same time.
-- Keep a decision with effects outside the machine, such as a merge or a release, for yourself.
+- Keep a decision with effects outside the machine, such as a merge or a release, for yourself. If you allow `autonomy.deliver: merge`, let only tickets that you wrote or read start by themselves.
 
 ## Secrets in saved data
 
@@ -166,5 +167,5 @@ For confidential work with a real model, use a provider or a local server that y
 5. Let agents that write work in worktrees, and commit first.
 6. Look for unquoted event fields and answers in your shell commands.
 7. Start Mola with only the credentials it needs. An agent with `access` doesn't get [other vendors' API keys](agent-limits.md#credentials), but does get everything else in the environment, such as `GITHUB_TOKEN`.
-8. Keep merging, publishing and deploying out of the flow.
+8. Keep merging, publishing and deploying out of the flow. If accepted work may leave your computer, begin with [`deliver: pr`](autonomy.md#deliver-the-work). Before you write `merge`, protect the default branch if your CI must pass, and find out what a push to it sets off, such as a deployment.
 9. Run the flow a few times by hand, and look at `mola show` and the changed files.

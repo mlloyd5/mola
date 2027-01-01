@@ -108,9 +108,12 @@ func TestFixWarningsOfManyReviews(t *testing.T) {
 
 // A step counts once, however many reviews name it, and also if its hooks retry.
 func TestFixWarningsCountAStepOnce(t *testing.T) {
-	many, pairs := "", ""
+	many, pairs, turns := "", "", ""
 	for i := range maxOnce + 1 {
 		many += fmt.Sprintf("  r%d: {agent: a, prompt: x, output: review, review_input: d, fix: m, next: r%d}\n", i, i+1)
+	}
+	for i := range maxOnce + 2 {
+		turns += fmt.Sprintf("  r%d: {agent: a, prompt: x, output: review, review_input: d, fix: m%d, next: r%d}\n", i, i%2, i+1)
 	}
 	for i := range 6 {
 		pairs += fmt.Sprintf("  r%d: {agent: a, prompt: x, output: review, review_input: d, fix: m%[1]d, next: r%d}\n  m%[1]d: {agent: a, prompt: x, next: r%[1]d, after: [{name: t, run: 'true', retries: 1}]}\n", i, i+1)
@@ -118,6 +121,7 @@ func TestFixWarningsCountAStepOnce(t *testing.T) {
 	for _, steps := range []string{
 		many + fmt.Sprintf("  r%d: {shell: x}\n  m: {agent: a, prompt: x, next: r0}\n", maxOnce+1),
 		pairs + "  r6: {shell: x}\n",
+		turns + fmt.Sprintf("  r%d: {shell: x}\n  m0: {agent: a, prompt: x, next: r0}\n  m1: {agent: a, prompt: x, next: r1}\n", maxOnce+2),
 	} {
 		p, err := project(t, fixAgents, map[string]string{"f": "limits: {max_steps: 4}\nstart: r0\nsteps:\n" + steps})
 		if err != nil {

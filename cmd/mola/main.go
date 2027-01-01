@@ -279,7 +279,7 @@ func run(args []string) (result error) {
 		if err != nil {
 			return err
 		}
-		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings(), proj.EnvWarnings(), settings) {
+		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings(), proj.EnvWarnings(), settings, deliverWarnings(context.Background(), proj)) {
 			fmt.Fprintln(os.Stderr, "warning: "+displayName(w))
 		}
 		lines, err := readAutonomy(context.Background(), proj)
@@ -705,6 +705,11 @@ func cmdShow(ctx context.Context, st *store.Store, id string, w io.Writer) error
 	bySeq, err := readWork(ctx, st, r.ID)
 	if err != nil {
 		return err
+	}
+	if a, err := st.Acceptance(ctx, r.ID); err != nil {
+		return err
+	} else if a != nil && a.Merged != "" && r.Status != store.StatusSucceeded && a.State != store.AcceptanceDone {
+		fmt.Fprintf(w, "note     it may have merged its work into %s on origin as %.12s: look there before the work is done again\n", displayName(a.Base), a.Merged)
 	}
 	showSteps(st, steps, bySeq, w)
 	return nil

@@ -17,7 +17,10 @@ import (
 // unscanned bytes to disk. Bound Git's file lists as well as the patch.
 const maxCheckpointBytes = 16 << 20
 
-var errCheckpointSize = fmt.Errorf("refusing checkpoint: git output exceeds %d MiB", maxCheckpointBytes>>20)
+var (
+	errTooLarge       = fmt.Errorf("git output exceeds %d MiB", maxCheckpointBytes>>20)
+	errCheckpointSize = fmt.Errorf("refusing checkpoint: %w", errTooLarge)
+)
 
 type checkpointBuffer struct {
 	data     strings.Builder
@@ -33,19 +36,27 @@ func (b *checkpointBuffer) Write(p []byte) (int, error) {
 }
 
 func (w *Checkout) checkpointGit(ctx context.Context, env []string, args ...string) (string, error) {
+	out, err := limited(ctx, "git "+args[0], reading(w.Root, env, args...))
+	if errors.Is(err, errTooLarge) {
+		return "", errCheckpointSize
+	}
+	return out, w.unfetched("the patch", err)
+}
+
+// limited returns the output of a Git command, all of it or an error.
+func limited(ctx context.Context, name string, c proc.Cmd) (string, error) {
 	var buf checkpointBuffer
-	c := reading(w.Root, env, args...)
 	c.Stdout = &buf
 	r, err := proc.Run(ctx, c)
 	// Git may exit with SIGPIPE instead of reporting the writer error.
 	if buf.overflow {
-		return "", errCheckpointSize
+		return "", errTooLarge
 	}
 	if err != nil {
 		return "", err
 	}
 	if r.ExitCode != 0 {
-		return "", w.unfetched("the patch", fmt.Errorf("git %s: %s", args[0], r.Stderr))
+		return "", fmt.Errorf("%s: %s", name, r.Stderr)
 	}
 	return buf.data.String(), nil
 }
@@ -185,17 +196,22 @@ func checkPatch(patch string, scan *secret.Scanner) error {
 	if scan == nil {
 		return nil
 	}
-	reject := func(kind string, at int) error {
-		return fmt.Errorf("refusing checkpoint: patch contains %s in %s", kind, patchFile(patch[:at]))
+	if kind, file := findInPatch(patch, scan); kind != "" {
+		return fmt.Errorf("refusing checkpoint: patch contains %s in %s", kind, file)
 	}
+	return nil
+}
+
+// findInPatch returns the kind of the first likely credential, and its file.
+func findInPatch(patch string, scan *secret.Scanner) (kind, file string) {
 	if f := scan.First(patch); f != nil {
-		return reject(f.Kind, f.Start)
+		return f.Kind, patchFile(patch[:f.Start])
 	}
 	const header = "\n@@ "
 	for rest := patch; ; {
 		_, hunk, ok := strings.Cut(rest, header)
 		if !ok {
-			return nil
+			return "", ""
 		}
 		_, rest, _ = strings.Cut(hunk, "\n")
 		for _, side := range []byte{'-', '+'} {
@@ -209,7 +225,7 @@ func checkPatch(patch string, scan *secret.Scanner) error {
 				}
 			}
 			if f := scan.First(body.String()); f != nil {
-				return reject(f.Kind, len(patch)-len(rest))
+				return f.Kind, patchFile(patch[:len(patch)-len(rest)])
 			}
 		}
 	}

@@ -461,7 +461,9 @@ func TestAcceptLeavesTheTicket(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := snapshot(t, o.Store)
-			_, err := o.Accept(ctx, id, o.work(true))
+			a := o.work(true)
+			a.Allowed = func() error { return errors.New("asked, although something is in the way") }
+			_, err := o.Accept(ctx, id, a)
 			if left := new(LeftError); !errors.As(err, &left) || !strings.Contains(left.Why, c.want) {
 				t.Errorf("%v, want %s", err, c.want)
 			}

@@ -312,10 +312,37 @@ func TestStricter(t *testing.T) {
 }
 
 func TestEnvWarnings(t *testing.T) {
-	p := newOwner(t, "", "agents: {a: {harness: echo, env: {MOLA_RUN_ID: x, MOLA_MEMORY: 'off', HOME: /x, MOLA_SETTINGS: s}}, b: {harness: echo}}\n").load()
-	want := []string{"agent a: env: MOLA_RUN_ID has no effect, because Mola sets it itself", "agent a: env: MOLA_SETTINGS has no effect, because Mola sets it itself"}
+	p := newOwner(t, "", "agents: {a: {harness: echo, env: {MOLA_RUN_ID: x, MOLA_MEMORY: 'off', HOME: /x, MOLA_SETTINGS: s, MOLA_PROJECT: /x}}, b: {harness: echo}}\n").load()
+	want := []string{"agent a: env: MOLA_PROJECT has no effect, because Mola sets it itself", "agent a: env: MOLA_RUN_ID has no effect, because Mola sets it itself", "agent a: env: MOLA_SETTINGS has no effect, because Mola sets it itself"}
 	if got := p.EnvWarnings(); !slices.Equal(got, want) {
 		t.Errorf("%q", got)
+	}
+}
+
+// A file that is gone isn't the same as one that never was: the cap it had holds.
+func TestSettingsForAgents(t *testing.T) {
+	o := newOwner(t, "", "")
+	p := o.load()
+	if got := p.SettingsForAgents(); got != os.DevNull {
+		t.Error("never there:", got)
+	}
+	o.settings("project_usd_per_day: 5\n") // while p runs
+	for _, p := range []*Project{p, o.load()} {
+		if got := p.SettingsForAgents(); got != o.file() {
+			t.Error("there:", got)
+		}
+	}
+	p = o.load()
+	if err := os.Remove(o.file()); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.SettingsForAgents(); got != o.file() {
+		t.Error("gone:", got)
+	}
+	named := filepath.Join(o.home, "mine.yaml")
+	t.Setenv("MOLA_SETTINGS", named)
+	if got := o.load().SettingsForAgents(); got != named {
+		t.Error("named, but not there:", got)
 	}
 }
 

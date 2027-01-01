@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 )
 
 // An acceptance is work of a run that an accept step found good. It waits there
@@ -18,6 +19,12 @@ ALTER TABLE review_reports ADD COLUMN base TEXT NOT NULL DEFAULT '';
 ALTER TABLE runs ADD COLUMN outer_run TEXT NOT NULL DEFAULT '';
 `
 
+// What a run has merged on origin has to get into the project's checkout too.
+const mergedMigration = `
+ALTER TABLE acceptances ADD COLUMN merged TEXT NOT NULL DEFAULT '';
+ALTER TABLE acceptances ADD COLUMN base TEXT NOT NULL DEFAULT '';
+`
+
 // States of an Acceptance.
 const (
 	AcceptancePending = "pending"
@@ -27,26 +34,55 @@ const (
 
 type Acceptance struct {
 	RunID       string `json:"run_id"`
-	Ticket      string `json:"ticket"`
+	Ticket      string `json:"ticket"` // "" for work without one that Mola merged
 	Commit      string `json:"commit"`
 	ProjectHead string `json:"project_head"` // the project's commit when the run ended
 	Reviewed    bool   `json:"reviewed"`
+	Merged      string `json:"merged,omitempty"` // the merge commit, if Mola pushed one to origin
+	Base        string `json:"base,omitempty"`   // the branch that it is on
 	State       string `json:"state"`
-	Reason      string `json:"reason,omitempty"`
+	Reason      string `json:"reason,omitempty"` // of a pending one: why the checkout can't have the merge yet
 	At          string `json:"at"`
 	SettledAt   string `json:"settled_at,omitempty"`
 }
 
-func addAcceptance(ctx context.Context, tx *sql.Tx, a Acceptance) error {
-	_, err := tx.ExecContext(ctx, "INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,at) VALUES(?,?,?,?,?,?)",
-		a.RunID, a.Ticket, a.Commit, a.ProjectHead, a.Reviewed, now())
+// Older reports whether the work was accepted longer ago than d.
+func (a Acceptance) Older(d time.Duration) bool {
+	at, err := time.Parse(ts, a.At)
+	return err == nil && time.Since(at) > d
+}
+
+// ExpectMerge saves an acceptance just before its merge is pushed. If Mola ends
+// before the run does, this is all that is known about the push. Finalize puts
+// the final one in its place.
+func (s *Store) ExpectMerge(ctx context.Context, a Acceptance) error {
+	return addAcceptance(ctx, s.db, a)
+}
+
+// ForgetMerge is for a push that origin refused.
+func (s *Store) ForgetMerge(ctx context.Context, run string) error {
+	return forgetMerge(ctx, s.db, run)
+}
+
+type execer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func forgetMerge(ctx context.Context, db execer, run string) error {
+	_, err := db.ExecContext(ctx, "DELETE FROM acceptances WHERE run_id=?", run)
 	return err
 }
 
-const acceptanceColumns = "SELECT run_id,ticket,head,project_head,reviewed,state,reason,at,settled_at FROM acceptances "
+func addAcceptance(ctx context.Context, db execer, a Acceptance) error {
+	_, err := db.ExecContext(ctx, "INSERT INTO acceptances(run_id,ticket,head,project_head,reviewed,merged,base,at) VALUES(?,?,?,?,?,?,?,?)",
+		a.RunID, a.Ticket, a.Commit, a.ProjectHead, a.Reviewed, a.Merged, a.Base, now())
+	return err
+}
+
+const acceptanceColumns = "SELECT run_id,ticket,head,project_head,reviewed,merged,base,state,reason,at,settled_at FROM acceptances "
 
 func scanAcceptance(row interface{ Scan(...any) error }) (a Acceptance, err error) {
-	err = row.Scan(&a.RunID, &a.Ticket, &a.Commit, &a.ProjectHead, &a.Reviewed, &a.State, &a.Reason, &a.At, &a.SettledAt)
+	err = row.Scan(&a.RunID, &a.Ticket, &a.Commit, &a.ProjectHead, &a.Reviewed, &a.Merged, &a.Base, &a.State, &a.Reason, &a.At, &a.SettledAt)
 	return a, err
 }
 
@@ -60,9 +96,11 @@ func (s *Store) Acceptance(ctx context.Context, run string) (*Acceptance, error)
 	return &a, err
 }
 
-// PendingAcceptances lists those that wait, the oldest first.
+// PendingAcceptances lists those of runs that have ended which wait, the oldest
+// first.
 func (s *Store) PendingAcceptances(ctx context.Context) ([]Acceptance, error) {
-	rows, err := s.db.QueryContext(ctx, acceptanceColumns+"WHERE state='pending' ORDER BY at,run_id")
+	rows, err := s.db.QueryContext(ctx, acceptanceColumns+`WHERE state='pending'
+ AND NOT EXISTS(SELECT 1 FROM runs WHERE id=run_id AND status='running') ORDER BY at,run_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +114,14 @@ func (s *Store) PendingAcceptances(ctx context.Context) ([]Acceptance, error) {
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// HoldAcceptance notes why the project's checkout can't have the merge of a
+// pending one yet, or "" once nothing is in the way.
+func (s *Store) HoldAcceptance(ctx context.Context, run, reason string) error {
+	reason = s.reviewText(reason, maxBody)
+	_, err := s.db.ExecContext(ctx, "UPDATE acceptances SET reason=? WHERE run_id=? AND state='pending' AND reason<>?", reason, run, reason)
+	return err
 }
 
 // SettleAcceptance ends a pending one as state. did is false if another process

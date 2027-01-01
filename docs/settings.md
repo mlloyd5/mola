@@ -6,7 +6,7 @@ nav_order: 8
 
 # Your settings
 
-`settings.yaml` is your own file, outside every project. It says what Mola may spend in a day, and what it may [decide without asking you](autonomy.md), for all your projects or for some of them. Without this file there is no daily cap, and Mola approves and closes nothing by itself, starts no fix rounds and repeats no refused step.
+`settings.yaml` is your own file, outside every project. It says what Mola may spend in a day, and what it may [decide without asking you](autonomy.md), for all your projects or for some of them. Without this file there is no daily cap, and Mola approves, pushes, merges and closes nothing by itself, starts no fix rounds and repeats no refused step.
 
 **Sections:** [the file](#the-file) · [keys](#keys) · [which value counts](#which-value-counts) · [the daily cap](#the-daily-cap) · [fix rounds](#fix-rounds-after-a-review) · [another try](#another-try-after-a-forbidden-change) · [mistakes in the file](#mistakes-in-the-file) · [what it isn't](#what-it-isnt)
 
@@ -39,6 +39,7 @@ autonomy.approve     type bug or chore, label auto-ok  settings.yaml
 autonomy.close       never                             default
 autonomy.findings    fix                               settings.yaml
 autonomy.violations  retry                             settings.yaml
+autonomy.deliver     never                             default
 
 Today: $1.25 spent, $1.00 reserved for calls that run, or whose cost is unknown or estimated, $2.75 left
 2 listed projects may spend up to $25.00 a day together
@@ -54,6 +55,7 @@ Your settings approve 1 ticket now, and mola serve starts them: shop-ui9r
 | `autonomy.close` | `never` | `accepted` lets Mola [close tickets](autonomy.md#close-tickets) whose work an accept step has accepted, or send them to their next stage |
 | `autonomy.findings` | `record` | `fix` lets a review step with a [`fix`](#fix-rounds-after-a-review) go there once. With `record`, findings are only saved |
 | `autonomy.violations` | `stop` | `retry` lets a parallel step [run once more](#another-try-after-a-forbidden-change) if all its branches made a forbidden change, only in their own worktrees. With `stop`, the step fails |
+| `autonomy.deliver` | `never` | What happens to [accepted work](autonomy.md#deliver-the-work). `pr` opens a pull request on GitHub, `merge` merges into the default branch of `origin` |
 | `projects` | none | Other values for some directories. Only in `settings.yaml` |
 
 `autonomy.approve` is `never` or a block with these keys. `type` or `labels` is needed:
@@ -109,7 +111,8 @@ What to know:
 - **A parallel step can need more than the whole cap.** With three branches and a cap of $2, Mola refuses the third call if the other two are still running, and the run ends. `mola validate` names such steps. Use fewer branches or a higher cap.
 - **Flows that run at the same time can still stop each other halfway.** Before a run starts, Mola looks at what is spent and reserved by then. It doesn't add what other runs may still need up to their `max_cost_usd`. Leave room for that in the cap.
 - **The cap is for one project directory.** Each directory has its own `.mola` and its own count. So if there is a cap, a run may not use `mola run`, `poll`, `serve` or `triage` in another project directory of the same Git repository. That can be the project's copy in a worktree, or another project if the repository has several. Start such work outside the run: you still can.
-- **A `TZ` in an agent's `env` moves midnight** for a `mola` that this agent starts. So near the day's end its runs can count from another hour than yours.
+- **A `TZ` in an agent's `env` moves midnight** for a `mola` that this agent starts. Its day can begin many hours before or after yours. It then doesn't count what was spent before, so the day can end above the cap. With a cap, leave `TZ` out.
+- **Create this file while no agent is at work.** If you had none, a `mola` that a running agent starts doesn't see the new one until the agent's call ends. Changes to a file that was there already count at once.
 - Mola sees only calls of agents in its flows. It doesn't count `mola doctor -live`, or what your scripts and your own sessions with an agent CLI spend.
 
 ## Fix rounds after a review

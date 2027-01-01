@@ -48,9 +48,10 @@ func Tips(ctx context.Context, dir string) ([]string, error) {
 	return unique(tips), nil
 }
 
-// InHistory reports whether commit is one of the tips or in the history of one.
+// InHistory reports whether commit is one of the tips or in the history of one. A
+// tip that the repository doesn't have, as a broken ref, has no history.
 func InHistory(ctx context.Context, dir, commit string, tips []string) (bool, error) {
-	args := []string{"rev-list", "--max-count=1", "--stdin"}
+	args := []string{"rev-list", "--max-count=1", "--ignore-missing", "--stdin"}
 	out, message, err := runGit(ctx, dir, commit+"\n^"+strings.Join(tips, "\n^")+"\n", args...)
 	out, err = finished(dir, args, out, message, err)
 	return out == "", err

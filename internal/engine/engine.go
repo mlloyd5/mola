@@ -134,6 +134,8 @@ type runState struct {
 	projectHead string   // the project's commit at the start, for a flow with an accept step
 	tips        []string // what every branch and worktree was at then
 	accepted    *verdict // what the accept step found good, see accept.go
+
+	start atStart // if the settings let the run deliver work
 }
 
 // Run executes flow for ev and returns the finished run record.
@@ -187,6 +189,11 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if err := writeArtifact(filepath.Join(runDir, "event.json"), savedEvent); err != nil {
 		return nil, nil, err
 	}
+	lock, err := holdRunLock(ctx, e.Project.Settings.StateDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wait for Mola to update the project's checkout: %w", err)
+	}
+	defer lock.Close()
 	if err := e.Store.StartRun(ctx, run, token); err != nil {
 		return nil, nil, err
 	}
@@ -209,6 +216,11 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 		if err != nil {
 			rs.projectHead = "" // the accept step fails if it needs it
 			log.Warn("find the project's commits", "err", err)
+		}
+		if e.allowed().Delivers() != config.Never {
+			if rs.start, err = e.lookAtStart(ctx); err != nil {
+				log.Warn("look at origin", "err", err) // the accept step delivers nothing then
+			}
 		}
 	}
 
@@ -263,6 +275,12 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if interrupted && status == store.StatusSucceeded {
 		status, runErr = store.StatusFailed, fmt.Errorf("timed out worker: check effects before retrying")
 	}
+	// Nothing comes after an accept step. Once it has pushed the work, a stop is
+	// too late, and a failed run would have its ticket done again.
+	if rs.accepted != nil && rs.accepted.delivery.done() && status != store.StatusSucceeded {
+		log.Warn("the work is delivered, so the run succeeded", "ended", runErr)
+		status, runErr, interrupted = store.StatusSucceeded, nil, false
+	}
 	run.Status = status
 	var rewards map[int64]float64
 	// The daily cap says nothing about the agents of the run that it ends.
@@ -278,12 +296,13 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	run.FinishedAt = &fin
 	// Record the outcome even if the parent context was cancelled.
 	var accepted *store.Acceptance
-	if status == store.StatusSucceeded {
-		accepted = e.acceptance(ctx, rs)
+	if v := rs.accepted; status == store.StatusSucceeded && v != nil {
+		accepted = e.acceptance(ctx, rs, v, v.delivery)
 	}
 	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted, accepted); err != nil {
 		return run, rs.ctx, err
 	}
+	lock.Close() // or this run would keep the project's checkout from its own work
 	if status == store.StatusSucceeded {
 		if accepted != nil {
 			e.settle(ctx, accepted)
@@ -828,14 +847,9 @@ const maxEnvEvent = 64 << 10
 // fixedEnv is what an agent's env in mola.yaml can't change. A mola that the
 // agent starts must know that it is inside this run, and must find the same
 // settings, also if the agent has a HOME of its own: with others it would have
-// no daily cap. If the owner has no settings, it must not find any: the project
-// could have a file of its own there, which allows what the owner never did.
+// no daily cap.
 func (e *Engine) fixedEnv(rs *runState) []string {
-	file := e.Project.SettingsFile()
-	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
-		file = os.DevNull // an empty file, so nothing is set
-	}
-	return []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir, "MOLA_SETTINGS=" + file}
+	return []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir, "MOLA_SETTINGS=" + e.Project.SettingsForAgents()}
 }
 
 // env exposes run state to scripts and agents.

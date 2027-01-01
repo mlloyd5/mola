@@ -17,9 +17,13 @@ import (
 )
 
 // Settler closes or advances the tickets of accepted work, as far as the
-// owner's settings allow it by now.
+// owner's settings allow it by now. Before that, it brings the project's checkout
+// up to date with what a run has merged on origin.
 type Settler interface {
 	Settle(context.Context) error
+	// Deliverable says why the work of run must not leave this computer for its
+	// ticket, or "". It must not before the last stage.
+	Deliverable(ctx context.Context, run, ticket string) (why string, err error)
 }
 
 // verdict is what verify found out about a commit.
@@ -28,6 +32,8 @@ type verdict struct {
 	review  *ReviewState // nil without one
 	checks  []acceptCheck
 	reasons []string // why the work can't be accepted; none if it can
+
+	delivery *Delivery // nil if the settings allow none
 }
 
 type acceptCheck struct {
@@ -48,6 +54,7 @@ type Acceptance struct {
 	Checks   []acceptCheck   `json:"checks"`
 	Low      []store.Finding `json:"low"`
 	Left     string          `json:"left"` // what the owner still has to do
+	Delivery *Delivery       `json:"delivery,omitempty"`
 }
 
 // ParseAcceptance reads the output of an accept step.
@@ -72,12 +79,22 @@ func (e *Engine) execAccept(ctx context.Context, st *config.Step, rs *runState) 
 	if v.review != nil {
 		a.Low = append(a.Low, v.review.Low...)
 	}
-	if a.Left, err = e.left(ctx, rs, a.Accepted, v); err != nil {
-		return fail(err)
+	if a.Accepted {
+		v.delivery = e.deliver(ctx, st, rs, dir, v)
+		a.Delivery = v.delivery
+		if v.delivery != nil { // the record of a push must not get lost
+			ctx = context.WithoutCancel(ctx)
+		}
 	}
 	rs.accepted = nil
 	if a.Accepted {
 		rs.accepted = v
+	}
+	if a.Left, err = e.left(ctx, rs, a.Accepted, v); err != nil {
+		if v.delivery == nil {
+			return fail(err)
+		}
+		a.Left = "Look at the project's checkout: Mola could not (" + e.Store.Secrets.Redact(oneLine(err.Error())) + ")."
 	}
 	out, err := json.Marshal(a)
 	return stepResult{output: string(out)}, err
@@ -304,6 +321,21 @@ func (e *Engine) left(ctx context.Context, rs *runState, accepted bool, v *verdi
 	merge := fmt.Sprintf("merge commit %.12s into the project's checkout", v.commit)
 	s, _ := e.Project.SettingsNow()
 	closes := s.Autonomy.Close != nil && *s.Autonomy.Close == config.CloseAccepted && (v.review != nil || len(e.Project.Tickets.Stages) > 0)
+	if d := v.delivery; d.merged() {
+		const update = "Mola brings the project's checkout up to date after the run"
+		switch {
+		case id == "":
+			return "Nothing: " + update + ".", nil
+		case closes:
+			return fmt.Sprintf("Nothing: %s, and then takes care of ticket %s.", update, id), nil
+		}
+		return fmt.Sprintf("Please accept the work of ticket %s. %s.", id, update), nil
+	} else if d != nil && d.As == config.DeliverPR {
+		// After a squash, no checkout ever has the commit.
+		merge = "merge " + d.URL + " with a merge commit, and pull that into the project's checkout"
+	} else if d != nil && d.Commit != "" {
+		merge = fmt.Sprintf("pull if %s on origin has commit %.12s by now, or else %s", d.Base, d.Commit, merge)
+	}
 	switch {
 	case id == "" && there:
 		return "Nothing: the project's checkout has the work.", nil
@@ -328,19 +360,24 @@ func (e *Engine) ticketOf(rs *runState) string {
 	return id
 }
 
-// acceptance is the accepted work of a run for a ticket, or nil. It is saved
+// acceptance is the accepted work of a run that Mola still has something to do
+// for, or nil: a ticket can follow it, or the project's checkout has to. It is saved
 // together with the end of the run, or a crash between the two would leave the
 // ticket waiting for good.
-func (e *Engine) acceptance(ctx context.Context, rs *runState) *store.Acceptance {
+func (e *Engine) acceptance(ctx context.Context, rs *runState, v *verdict, d *Delivery) *store.Acceptance {
 	id := e.ticketOf(rs)
-	if rs.accepted == nil || id == "" {
+	if id == "" && (d == nil || d.Commit == "") {
 		return nil
 	}
 	head, err := workspace.Head(context.WithoutCancel(ctx), e.Project.Dir)
 	if err != nil { // it is only for the record
 		e.Log.Warn("find the project's commit", "run", rs.ctx.RunID, "err", err)
 	}
-	return &store.Acceptance{RunID: rs.ctx.RunID, Ticket: id, Commit: rs.accepted.commit, ProjectHead: head, Reviewed: rs.accepted.review != nil}
+	a := &store.Acceptance{RunID: rs.ctx.RunID, Ticket: id, Commit: v.commit, ProjectHead: head, Reviewed: v.review != nil}
+	if d != nil && d.Commit != "" { // on origin, or perhaps
+		a.Merged, a.Base = d.Commit, d.Base
+	}
+	return a
 }
 
 // settle lets the ticket of accepted work follow. The run is over, so nothing
@@ -350,7 +387,7 @@ func (e *Engine) settle(ctx context.Context, a *store.Acceptance) {
 		return
 	}
 	if err := e.Settler.Settle(context.WithoutCancel(ctx)); err != nil {
-		e.Log.Warn("the work was accepted, but its ticket has not followed yet", "run", a.RunID, "ticket", a.Ticket, "err", err)
+		e.Log.Warn("the work was accepted, but the project's checkout or the ticket has not followed yet", "run", a.RunID, "ticket", a.Ticket, "err", err)
 	}
 }
 

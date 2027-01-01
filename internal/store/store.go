@@ -311,6 +311,9 @@ func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64,
 		return err
 	}
 	if accepted != nil {
+		if err := forgetMerge(ctx, tx, r.ID); err != nil {
+			return err
+		}
 		if err := addAcceptance(ctx, tx, *accepted); err != nil {
 			return err
 		}

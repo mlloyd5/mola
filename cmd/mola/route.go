@@ -45,6 +45,7 @@ type routeRow struct {
 	filed    []ticketdb.Ticket // open tickets that run created, if it finished
 	ended    []string          // what is notable about how it finished (see ending)
 	accepted string            // what its accept step decided, "" without one
+	after    *store.Acceptance // what became of the work that it accepted, or nil
 
 	stuck   string // why mola serve can't run its flow now, or ""
 	refused string // why its flow won't run it again (see addRefused), or ""

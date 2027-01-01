@@ -36,6 +36,7 @@ type Autonomy struct {
 	Close      *string  `yaml:"close"`      // never | accepted
 	Findings   *string  `yaml:"findings"`   // record | fix
 	Violations *string  `yaml:"violations"` // stop | retry
+	Deliver    *string  `yaml:"deliver"`    // never | pr | merge
 }
 
 // Fixes reports whether a review with findings may lead to its step's fix.
@@ -43,6 +44,23 @@ func (a Autonomy) Fixes() bool { return a.Findings != nil && *a.Findings == "fix
 
 // Retries reports whether a step may run again after a forbidden change.
 func (a Autonomy) Retries() bool { return a.Violations != nil && *a.Violations == "retry" }
+
+// Values of autonomy.deliver, besides never.
+const (
+	DeliverPR    = "pr"
+	DeliverMerge = "merge"
+)
+
+// Delivers returns what may happen with accepted work: Never, DeliverPR or
+// DeliverMerge.
+func (a Autonomy) Delivers() string {
+	if a.Deliver == nil {
+		return Never
+	}
+	return *a.Deliver
+}
+
+const deliverKey = "autonomy.deliver"
 
 const capKey = "project_usd_per_day"
 
@@ -65,6 +83,7 @@ var ownerKeys = []ownerKey{
 	wordKey(closeKey, func(s *OwnerSettings) **string { return &s.Autonomy.Close }, Never, CloseAccepted),
 	wordKey("autonomy.findings", func(s *OwnerSettings) **string { return &s.Autonomy.Findings }, "record", "fix"),
 	wordKey("autonomy.violations", func(s *OwnerSettings) **string { return &s.Autonomy.Violations }, "stop", "retry"),
+	wordKey(deliverKey, func(s *OwnerSettings) **string { return &s.Autonomy.Deliver }, Never, DeliverPR, DeliverMerge),
 }
 
 // wordKey is a key whose value is one of words, the strictest first. That one
@@ -367,6 +386,7 @@ func (f ownerFile) about(dir string) []ownerEntry {
 // the Project share it.
 type ownerState struct {
 	path string // of settings.yaml; empty without a home directory
+	had  bool   // Load found the file, or the owner named one
 
 	mu     sync.Mutex
 	strict OwnerSettings // the strictest that held at any time since Load
@@ -421,7 +441,8 @@ func (p *Project) loadOwner() {
 	if err != nil {
 		path = "" // no home directory, so no file
 	}
-	p.owner = &ownerState{path: path}
+	_, missing := os.Lstat(path)
+	p.owner = &ownerState{path: path, had: missing == nil || os.Getenv("MOLA_SETTINGS") != ""}
 	p.owner.strict, _, _, _ = p.resolve()
 }
 
@@ -440,6 +461,19 @@ func (p *Project) SettingsFile() string {
 		return "" // not from Load
 	}
 	return p.owner.path
+}
+
+// SettingsForAgents is what $MOLA_SETTINGS has to be for a mola that an agent
+// starts: the same file, or an empty one if the owner has none. The agent mustn't
+// find another, since the project could have one there that allows what the owner
+// never did. A file that has gone since Load isn't replaced by an empty one: this
+// Mola still holds its cap, and the other one refuses to start work.
+func (p *Project) SettingsForAgents() string {
+	file := p.SettingsFile()
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) && (file == "" || !p.owner.had) {
+		return os.DevNull
+	}
+	return file
 }
 
 // CheckSettings reads settings.yaml and returns what is wrong with it, or with

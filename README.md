@@ -98,7 +98,7 @@ The second command calls a real model and costs money.
 - **Mola isn't a sandbox.** Agents and commands run as you, with your files and your network. Mola passes limits on to the CLIs and compares the files after each call, but it reverts nothing. See [Security](docs/security.md).
 - **Limits on cost are soft.** Mola learns what a call cost when it is over, also for the [daily cap](docs/settings.md). Set a hard limit with your provider. See [Cost and telemetry](docs/cost.md).
 - **Codex and Antigravity are untested.** Their adapters have never run with the real CLIs. See [Vendors](docs/vendors.md).
-- Mola sends no telemetry, and turns it off in the programs that it starts, where it knows how. It never merges or pushes by itself, and approves or closes a ticket only if [your settings](docs/autonomy.md) say so.
+- Mola sends no telemetry, and turns it off in the programs that it starts, where it knows how. It approves, pushes, merges or closes nothing by itself, unless you allow it in [your own settings](docs/autonomy.md).
 
 ## Work on Mola
 

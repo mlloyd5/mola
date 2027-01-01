@@ -30,6 +30,9 @@ func TestMain(m *testing.M) {
 	// These tests create repositories. Started by git rebase --exec or a hook,
 	// they would otherwise change the repository Git was working on.
 	proc.ClearGitRepo()
+	// Whoever runs them may sign each commit, or have hooks for all repositories.
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	os.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	// Nor may they read the settings of whoever runs them.
 	empty, err := os.CreateTemp("", "mola-settings-*.yaml")
 	if err != nil {

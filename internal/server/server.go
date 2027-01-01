@@ -37,8 +37,9 @@ func (s *Server) PollOnce(ctx context.Context, fl *config.Flow, p trigger.Poller
 // started, which can be hours before that has ended.
 func (s *Server) poll(ctx context.Context, fl *config.Flow, p trigger.Poller, works func()) ([]*store.Run, error) {
 	tickets := fl.Trigger.Type == config.TriggerTicket
-	if tickets && s.Engine.Settler != nil {
-		// The owner may have merged accepted work since.
+	if s.Engine.Settler != nil {
+		// The owner may have merged accepted work since, or nobody may use the
+		// project's checkout any more.
 		if err := s.Engine.Settler.Settle(ctx); err != nil {
 			s.Log.Warn("follow up on accepted work", "err", err)
 		}

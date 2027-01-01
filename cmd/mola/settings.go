@@ -146,7 +146,7 @@ func readSettings(ctx context.Context, p *config.Project) (settingsShown, error)
 	if err != nil {
 		return s, err
 	}
-	s.Alone = append([]string{}, autonomyLines(p, s.Approves, len(accepted))...)
+	s.Alone = append([]string{}, slices.Concat(autonomyLines(p, s.Approves, len(accepted)), deliverWarnings(ctx, p))...)
 	now, _ := p.SettingsNow()
 	if now.USDPerDay != nil {
 		left := max(0, *now.USDPerDay-s.Today.Counted())
