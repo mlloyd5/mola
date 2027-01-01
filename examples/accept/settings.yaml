@@ -1,0 +1,6 @@
+# Stands in for ~/.config/mola/settings.yaml, your own file outside of every
+# project: MOLA_SETTINGS="$PWD/settings.yaml"
+project_usd_per_day: 20
+autonomy:
+  approve: {type: bug, labels: [auto-ok]}
+  close: accepted

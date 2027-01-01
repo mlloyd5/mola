@@ -241,8 +241,19 @@ func (p *Project) recordScripts() {
 			path = filepath.Join(p.Dir, path)
 			p.loaded[path] = fingerprint(path)
 		}
+		for _, w := range p.agentScripts(r.run) {
+			if !slices.Contains(p.loose, w.text) {
+				p.loose = append(p.loose, w.text)
+			}
+		}
 	}
 }
+
+// WorkdirScripts are the scripts and directories of the project that hooks and
+// checks seem to run by a path relative to the workdir, as in sh scripts/x.sh.
+// They are the workdir's own copies, so work there can change them. HookWarnings
+// names them.
+func (p *Project) WorkdirScripts() []string { return p.loose }
 
 // Changed lists the files that decide what fl's hooks do and are no longer as
 // Load found them: mola.yaml, the flow's own file, and the scripts of hooks

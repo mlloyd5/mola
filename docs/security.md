@@ -10,7 +10,7 @@ Mola runs agents and shell commands on your machine, as you. This page says what
 
 - **It isn't a sandbox.** An agent, script or hook can do what your user account can do, unless the agent's own CLI stops it. A Git worktree separates files, nothing else.
 - **It doesn't limit the network.** Nothing in Mola stops a program from sending data somewhere.
-- **It doesn't separate runs from you.** Some commands, such as approving tickets, closing them, `mola promote` or `mola purge`, refuse to work [inside a run](cli.md#inside-a-run). Mola knows that from the variable `MOLA_RUN_ID`, which any shell command can unset. Other commands, such as `mola run`, don't check at all.
+- **It doesn't separate runs from you.** Some commands, such as approving tickets, closing them, `mola promote` or `mola purge`, refuse to work [inside a run](cli.md#inside-a-run). Mola knows that from the variable `MOLA_RUN_ID`, which any shell command can unset. Other commands, such as `mola run`, check only for the [daily cap](settings.md#the-daily-cap), or not at all.
 - **It doesn't undo anything.** If an agent changes something it shouldn't, Mola tells you and stops. The change stays.
 
 So Mola catches mistakes by agents that mean well, and shows you what happened. Against code or agents that you don't trust, use a virtual machine, a container or a separate user account, with no credentials in it.
@@ -22,10 +22,13 @@ So Mola catches mistakes by agents that mean well, and shows you what happened. 
 | [`access` and `commands`](agent-limits.md) | An agent that edits files it should only read, or runs commands you didn't list. The CLI enforces it, and Mola compares the workspace after the call | A listed command that starts another program: `go test` runs any code in a test. Only Claude Code, Codex and Antigravity can take `access` |
 | [`protect`](agent-limits.md#fields) and control files | Changed tests, checks, flows, Git hooks or agent settings: the call ends as `violation` | Changes outside the directories that Mola compares, and changes made after the call. Nothing is reverted |
 | [Hooks and checks](hooks.md) | Results that don't pass your tests | An agent that gets round the test, for example through a `Makefile` that isn't protected |
-| [Approval](tickets.md) | Tickets that start by themselves: an agent can file one, but only you approve it | An agent with an unrestricted shell. The approval is a row in a file it can write |
+| [Approval](tickets.md) | Tickets that start by themselves: an agent can file one, but only you approve it | An agent with an unrestricted shell. The approval is a row in a file it can write. Tickets that match your [`autonomy.approve`](autonomy.md#approve-tickets) |
 | [Worktrees](worktrees.md) | Agents that disturb each other or your checkout | Access to the rest of the disk, your logins and your processes |
 | [`vendors`](vendors.md#vendors) | Sending code to a company by adding the wrong agent | Scripts, plugins, and settings that point a CLI at another address |
 | [Redaction](#secrets-in-saved-data) | Credentials that end up in saved prompts, outputs and logs | Sending them to a model. Agents get the original text |
+| [Accept steps](autonomy.md#the-accept-step) | Closing a ticket although its work fails a check, was found wrong by a reviewer, or changes what judges it | Bad work that passes your checks and your reviewers, also because the change weakened a test |
+| [`autonomy.deliver`](autonomy.md#deliver-the-work), only if you turn it on | Pushing what a check or a reviewer refused, your own commits, a likely secret, or a GitHub workflow. It never forces a push and doesn't merge into a protected branch | Bad work that passes your checks and reviewers: with `merge` it is on your default branch before you see it |
+| [Your settings](settings.md) | A project, or an agent that means well, that would spend more in a day or decide more than you allow | An agent with a shell: it can write that file and Mola's databases |
 | [Limits](cost.md) | Endless loops and most overspending | A hard cap on your bill |
 
 `mola agents` prints for each agent what its CLI is told, what Mola checks and what nobody enforces:
@@ -59,7 +62,7 @@ steps:
 
 - Give an agent that reads outside text `access: read` or `none`, and let another step act on its answer.
 - Don't give one agent untrusted text, secrets and a way to send data out at the same time.
-- Keep a decision with effects outside the machine, such as a merge or a release, for yourself.
+- Keep a decision with effects outside the machine, such as a merge or a release, for yourself. If you allow `autonomy.deliver: merge`, let only tickets that you wrote or read start by themselves.
 
 ## Secrets in saved data
 
@@ -164,5 +167,5 @@ For confidential work with a real model, use a provider or a local server that y
 5. Let agents that write work in worktrees, and commit first.
 6. Look for unquoted event fields and answers in your shell commands.
 7. Start Mola with only the credentials it needs. An agent with `access` doesn't get [other vendors' API keys](agent-limits.md#credentials), but does get everything else in the environment, such as `GITHUB_TOKEN`.
-8. Keep merging, publishing and deploying out of the flow.
+8. Keep merging, publishing and deploying out of the flow. If accepted work may leave your computer, begin with [`deliver: pr`](autonomy.md#deliver-the-work). Before you write `merge`, protect the default branch if your CI must pass, and find out what a push to it sets off, such as a deployment.
 9. Run the flow a few times by hand, and look at `mola show` and the changed files.

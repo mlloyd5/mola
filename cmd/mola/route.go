@@ -36,14 +36,16 @@ type routeRow struct {
 	// addDeliveries).
 	Delivery *store.Delivery `json:"delivery,omitempty"`
 
-	t       ticket.Ticket     // unredacted
-	eid     string            // the ticket's event ID in the inbox
-	run     *store.Run        // the run working on it, not in a dry run
-	giveUp  string            // the command that ends run, if its worker is gone (see addLost)
-	lost    int64             // the delivery that run left for the operator to resolve, or 0
-	blocked string            // what it waits for, if a plan's ticket
-	filed   []ticketdb.Ticket // open tickets that run created, if it finished
-	ended   []string          // what is notable about how it finished (see ending)
+	t        ticket.Ticket     // unredacted
+	eid      string            // the ticket's event ID in the inbox
+	run      *store.Run        // the run working on it, not in a dry run
+	giveUp   string            // the command that ends run, if its worker is gone (see addLost)
+	lost     int64             // the delivery that run left for the operator to resolve, or 0
+	blocked  string            // what it waits for, if a plan's ticket
+	filed    []ticketdb.Ticket // open tickets that run created, if it finished
+	ended    []string          // what is notable about how it finished (see ending)
+	accepted string            // what its accept step decided, "" without one
+	after    *store.Acceptance // what became of the work that it accepted, or nil
 
 	stuck   string // why mola serve can't run its flow now, or ""
 	refused string // why its flow won't run it again (see addRefused), or ""

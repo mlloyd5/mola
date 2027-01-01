@@ -231,7 +231,7 @@ func checkFlows(p *config.Project) (warnings []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.Concat(p.TriggerWarnings(), p.StepWarnings(), templates, p.RetryWarnings(), p.PoolWarnings()), nil
+	return slices.Concat(p.TriggerWarnings(), p.StepWarnings(), templates, p.RetryWarnings(), p.FixWarnings(), p.PoolWarnings()), nil
 }
 
 // warnLimits tells mola validate's reader where a limit covers less than it

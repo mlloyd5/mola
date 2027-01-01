@@ -44,7 +44,7 @@ call: dry · ok  [1ms]
    Explain this in one sentence: a cron schedule
 ```
 
-- [The five kinds of steps](#the-five-kinds-of-steps)
+- [The kinds of steps](#the-kinds-of-steps)
 - [Where a run goes next](#where-a-run-goes-next)
 - [Loops](#loops)
 - [Pass data between steps](#pass-data-between-steps)
@@ -54,9 +54,9 @@ call: dry · ok  [1ms]
 - [A flow for real work](#a-flow-for-real-work)
 - [Find mistakes](#find-mistakes)
 
-## The five kinds of steps
+## The kinds of steps
 
-Each step is of exactly one kind. The key you use decides which: `agent` with a prompt, `shell`, `gate`, `score` or `parallel`.
+Each step is of exactly one kind. The key you use decides which: `agent` with a prompt, `shell`, `gate`, `score`, `parallel` or `accept`.
 
 **A prompt step** gives an agent a prompt and keeps its answer. Write the prompt in the flow, or in a file with `prompt_file: prompts/fix.md.tmpl`, relative to the project. Both are [templates](templates.md). Every prompt starts a new conversation, so the agent knows nothing of earlier steps unless you put it in the prompt or in a file.
 
@@ -107,7 +107,9 @@ steps:
       prompt: "Idea {{ .Branch.Index }}"
 ```
 
-Prompt and parallel steps can also collect what reviewers find in a file: see [Reviews and findings](reviews.md).
+**An accept step** ends a flow that commits its work. It runs your checks, looks at what a review step found, and says whether the commits can be accepted. See [Let Mola decide](autonomy.md#the-accept-step).
+
+Prompt and parallel steps can also collect what reviewers find in a file or in commits: see [Reviews and findings](reviews.md).
 
 ### Where commands run
 
@@ -344,7 +346,7 @@ agents:
 mola run fix -set task="Make the parser accept empty input"
 ```
 
-It leaves the change in your checkout. Mola never merges or pushes anything unless a step of yours does. [Agents and harnesses](agents.md) sets up the agent, and [Triggers and serve](triggers.md) starts a flow on a schedule, for a pull request or for a ticket.
+It leaves the change in your checkout. Mola merges or pushes nothing unless a step of yours does, or [your settings](autonomy.md#deliver-the-work) allow it. [Agents and harnesses](agents.md) sets up the agent, and [Triggers and serve](triggers.md) starts a flow on a schedule, for a pull request or for a ticket.
 
 ## Find mistakes
 

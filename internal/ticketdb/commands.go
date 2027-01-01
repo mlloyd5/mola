@@ -17,12 +17,16 @@ import (
 // A run may claim one approved ticket, note and release the ticket assigned to it,
 // create tickets, and link from its claimed ticket or tickets it created. A run
 // of the council's flow may do none of that.
-// Everything else is the operator's. These rules prevent accidents; they are
-// not a security boundary.
+// Everything else is the operator's, and the little of it that the owner's
+// settings can allow is done by Settings. These rules prevent accidents; they
+// are not a security boundary.
 
 func operatorOnly(by Actor, what string) error {
 	if by.Run != "" {
 		return fmt.Errorf("a run can't %s tickets; the operator does that", what)
+	}
+	if by.settings && !slices.Contains([]string{"label", "close", "advance", "release"}, what) {
+		return fmt.Errorf("no setting can %s tickets; the operator does that", what)
 	}
 	return nil
 }
@@ -245,7 +249,12 @@ func (s *Store) Claim(ctx context.Context, by Actor, id, rev string) (Ticket, er
 // its own. The operator may also clear the assignee of an open or deferred
 // ticket, which an import (from Beads, say) can bring; its status stays.
 func (s *Store) Release(ctx context.Context, by Actor, id string, g ticket.Guard) (Ticket, error) {
-	return s.change(ctx, id, g, by, "release", nil, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
+	return s.change(ctx, id, g, by, "release", nil, release(by, id, ""))
+}
+
+// release is Release's update, with a note unless that is empty.
+func release(by Actor, id, note string) update {
+	return func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 		if t.Status != StatusInProgress {
 			if by.Run != "" || t.Status == StatusClosed || t.Assignee == "" {
 				return nil, fmt.Errorf("%s is %s, not in progress", id, t.Status)
@@ -259,8 +268,8 @@ func (s *Store) Release(ctx context.Context, by Actor, id string, g ticket.Guard
 		}
 		from := t.Assignee
 		t.Status, t.Assignee = StatusOpen, ""
-		return map[string]any{"from": from}, nil
-	})
+		return withNote(map[string]any{"from": from}, note), nil
+	}
 }
 
 // Note appends text to the ticket's memory. A run may note only its own
@@ -283,7 +292,13 @@ func (s *Store) CloseTicket(ctx context.Context, by Actor, id string, g ticket.G
 	if err := operatorOnly(by, "close"); err != nil {
 		return Ticket{}, err
 	}
-	return s.change(ctx, id, g, by, "close", []string{note}, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
+	return s.change(ctx, id, g, by, "close", []string{note}, closeWith(ctx, force, note))
+}
+
+// closeWith is CloseTicket's update.
+func closeWith(ctx context.Context, force bool, note string) update {
+	return func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
+		id := t.ID
 		if t.Status == StatusClosed {
 			return nil, fmt.Errorf("%s is already closed", id)
 		}
@@ -300,7 +315,7 @@ func (s *Store) CloseTicket(ctx context.Context, by Actor, id string, g ticket.G
 		}
 		t.Status, t.ClosedAt = StatusClosed, t.UpdatedAt
 		return withNote(map[string]any{}, note), nil
-	})
+	}
 }
 
 // OpenChildrenError refuses to close a ticket whose parent children are open.
@@ -438,11 +453,15 @@ func (s *Store) addLabel(ctx context.Context, by Actor, id, label string, g tick
 	if label == "" {
 		return Ticket{}, errors.New("a label can't be empty")
 	}
-	return s.change(ctx, id, g, by, "label", []string{label}, s.label(ctx, label, flow))
+	if by.settings && label != s.approveLabel {
+		return Ticket{}, errors.New("a setting can only approve tickets, not add other labels")
+	}
+	return s.change(ctx, id, g, by, "label", []string{label}, s.label(ctx, by, label, flow))
 }
 
-// label is addLabel's update.
-func (s *Store) label(ctx context.Context, label string, flow func(context.Context, Ticket) (string, error)) update {
+// label is addLabel's update. The operator's approval replaces one by the
+// settings, which counts only as long as they say so.
+func (s *Store) label(ctx context.Context, by Actor, label string, flow func(context.Context, Ticket) (string, error)) update {
 	return func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 		data, had := map[string]any{"label": label}, slices.Contains(t.Labels, label)
 		if label == s.approveLabel {
@@ -450,8 +469,8 @@ func (s *Store) label(ctx context.Context, label string, flow func(context.Conte
 			if err != nil {
 				return nil, err
 			}
-			had = had && to == t.ApprovedFlow
-			t.ApprovedFlow, data[approvedFlow] = to, to
+			had = had && to == t.ApprovedFlow && (by.settings || t.ApprovedBy != Settings.String())
+			t.ApprovedFlow, t.ApprovedBy, data[approvedFlow] = to, by.String(), to
 		}
 		if had {
 			return nil, errNoop
@@ -478,15 +497,16 @@ func (s *Store) flowNow(ctx context.Context, t Ticket) (string, error) {
 func (s *Store) recordApproval(ctx context.Context, t *Ticket, data map[string]any) (err error) {
 	if slices.Contains(t.Labels, s.approveLabel) {
 		t.ApprovedFlow, err = s.flowNow(ctx, *t)
-		data[approvedFlow] = t.ApprovedFlow
+		data[approvedFlow], t.ApprovedBy = t.ApprovedFlow, t.CreatedBy
 	}
 	return err
 }
 
 // stillApproved refuses an approved ticket that goes to another flow than the
-// one it was approved for, or that the council is still to judge. The trigger
-// checks this too; this covers runs that pick a ticket themselves, and a
-// verdict that changed since the run was queued.
+// one it was approved for, that only the settings approved and no longer do, or
+// that the council is still to judge. The trigger checks this too; this covers
+// runs that pick a ticket themselves, and a verdict that changed since the run
+// was queued.
 func (s *Store) stillApproved(ctx context.Context, t Ticket) error {
 	d, err := s.decide(ctx, t.Common())
 	switch {
@@ -494,6 +514,8 @@ func (s *Store) stillApproved(ctx context.Context, t Ticket) error {
 		return err
 	case d.State == ticket.Triaging:
 		return fmt.Errorf("%s has no route yet: %s", t.ID, d.Why)
+	case d.Flow == t.ApprovedFlow && t.ApprovedBy == Settings.String() && d.State == ticket.Unapproved:
+		return fmt.Errorf("%s isn't approved any more: %s", t.ID, d.Why)
 	case d.Flow == t.ApprovedFlow:
 		return nil
 	case d.Flow == "":

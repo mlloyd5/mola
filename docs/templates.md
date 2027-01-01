@@ -31,8 +31,8 @@ The step prints `Ada is run 20261225-093203-76b1a0`.
 | `prompt`, and the file of `prompt_file` | `run` of a hook or check |
 | `shell`, `gate` and `score` | `verify` of an experiment |
 | `judge_prompt` and `score` of a parallel step | `command` of a trigger |
-| `workdir` of an agent, step or branch | `args` and `env` of an agent |
-| `review_input` | paths in `repos` |
+| `workdir` of an agent, step, branch or accept step | `args` and `env` of an agent |
+| `review_input` and `review_base` | paths in `repos` |
 | `check` of a hook | everything else in `mola.yaml` |
 
 The `command` of a [harness](configuration.md#harnesses) is a template with fields of its own.
@@ -84,7 +84,7 @@ After an `after` hook refused an attempt, `.Last` in the next one is still the s
 | `.Best`, `.HasBest`, `.Scores` | score | The best score of this step, whether there is one, and all |
 | `.Minimize` | score | Whether lower is better |
 | `.Branches` | parallel | All branches, see [below](#branches) |
-| `.Winner` | parallel | The index of the winner, or -1 if there is none |
+| `.Winner` | parallel | The index of the winner, or -1 if there is none. With `select: all`, only a step with a single branch has one |
 | `.WinnerWorkdir`, `.WinnerBranch` | parallel with `worktree: true` | Where the winner's files are, and its Git branch. Empty without a winner |
 | `.WinnerRepos.<name>` | parallel with `worktree: true` | The winner's copy of a writable repository |
 | `.Judgment` | parallel with `select: judge` | The judge's whole answer |
@@ -308,6 +308,6 @@ words=$(wc -w <"$MOLA_OUTPUT_FILE")
 
 ### Variables that Mola reads
 
-`MOLA_DIR` and `MOLA_PROJECTS` are for you to set. See [Command line](cli.md#environment).
+`MOLA_DIR`, `MOLA_PROJECTS` and `MOLA_SETTINGS` are for you to set. See [Command line](cli.md#environment).
 
 <!-- {% endraw %} -->

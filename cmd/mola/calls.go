@@ -125,6 +125,7 @@ type work struct {
 	hooks    []store.HookResult
 	reports  []store.Report
 	findings []store.Finding
+	accepted *accepted // of an accept step
 }
 
 // readWork returns a run's work by step sequence number.
@@ -147,6 +148,9 @@ func readWork(ctx context.Context, st *store.Store, run string) (map[int]work, e
 		w := out[h.Seq]
 		w.step, w.hooks = h.Step, append(w.hooks, h)
 		out[h.Seq] = w
+	}
+	if err := readAccepted(ctx, st, run, out); err != nil {
+		return nil, err
 	}
 	return out, readReviews(ctx, st, run, out)
 }
@@ -178,6 +182,11 @@ func (w work) show(stepError string, out io.Writer) {
 		line("hook: "+hookLine(h), h.Reason)
 	}
 	w.showReviews(line)
+	if w.accepted != nil {
+		for _, l := range w.accepted.lines() {
+			line(l, "")
+		}
+	}
 }
 
 func count(n int, what string) string {

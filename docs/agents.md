@@ -252,7 +252,7 @@ agents:
 
 These are fixed values, not templates. **Don't write keys and passwords there**, because `mola.yaml` is usually committed: export them before you start Mola. `mola validate` warns about what looks like one.
 
-Agents also get Mola's own variables, such as `MOLA_AGENT` with the agent's name and `MOLA_RUN_DIR`. [Templates and variables](templates.md) lists them. An agent with `access` doesn't get [the API keys of other vendors](agent-limits.md#credentials).
+Agents also get Mola's own variables, such as `MOLA_AGENT` with the agent's name and `MOLA_RUN_DIR`. [Templates and variables](templates.md) lists them. `env` can't change `MOLA_RUN_ID`, `MOLA_PROJECT` and `MOLA_SETTINGS`: a `mola` that the agent starts goes by them. If you have no [settings](settings.md), `MOLA_SETTINGS` names an empty file. An agent with `access` doesn't get [the API keys of other vendors](agent-limits.md#credentials).
 
 ## Check what an agent may do
 

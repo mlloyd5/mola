@@ -65,6 +65,7 @@ type Report struct {
 	Verdict  string    `json:"verdict,omitempty"`
 	Summary  string    `json:"summary,omitempty"`
 	Workdir  string    `json:"workdir,omitempty"`
+	Base     string    `json:"base,omitempty"` // the commit before the first reviewed one, with review_base
 	Head     string    `json:"head,omitempty"` // of Workdir when the review started, "" outside Git
 	Dirty    bool      `json:"dirty"`          // there were changes that Head doesn't have
 	At       string    `json:"at"`
@@ -196,8 +197,8 @@ func (s *Store) AddReports(ctx context.Context, run string, seq int, step string
 		r := &out[i]
 		r.RunID, r.Seq, r.Step, r.At = run, seq, step, at
 		r.Detail, r.Summary = s.reviewText(r.Detail, maxBody), s.reviewText(r.Summary, maxBody)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO review_reports(run_id,seq,branch,step,agent,complete,detail,verdict,summary,workdir,head,dirty,at)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, run, seq, r.Branch, step, r.Agent, r.Complete, r.Detail, r.Verdict, r.Summary, r.Workdir, r.Head, r.Dirty, at); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO review_reports(run_id,seq,branch,step,agent,complete,detail,verdict,summary,workdir,base,head,dirty,at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, run, seq, r.Branch, step, r.Agent, r.Complete, r.Detail, r.Verdict, r.Summary, r.Workdir, r.Base, r.Head, r.Dirty, at); err != nil {
 			return nil, err
 		}
 		r.Findings = slices.Clone(r.Findings)
@@ -339,7 +340,7 @@ func (s *Store) Finding(ctx context.Context, id int64, reader string) (Finding, 
 	return f, err
 }
 
-const reportColumns = `SELECT r.run_id,r.seq,r.branch,r.step,r.agent,r.complete,r.detail,r.verdict,r.summary,r.workdir,r.head,r.dirty,r.at
+const reportColumns = `SELECT r.run_id,r.seq,r.branch,r.step,r.agent,r.complete,r.detail,r.verdict,r.summary,r.workdir,r.base,r.head,r.dirty,r.at
  FROM review_reports r `
 
 // Reports lists the reviewers of a run, without their findings, for reader as
@@ -364,7 +365,7 @@ func (s *Store) reports(ctx context.Context, where string, args ...any) ([]Repor
 	out := []Report{}
 	for rows.Next() {
 		var r Report
-		if err := rows.Scan(&r.RunID, &r.Seq, &r.Branch, &r.Step, &r.Agent, &r.Complete, &r.Detail, &r.Verdict, &r.Summary, &r.Workdir, &r.Head, &r.Dirty, &r.At); err != nil {
+		if err := rows.Scan(&r.RunID, &r.Seq, &r.Branch, &r.Step, &r.Agent, &r.Complete, &r.Detail, &r.Verdict, &r.Summary, &r.Workdir, &r.Base, &r.Head, &r.Dirty, &r.At); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

@@ -21,6 +21,11 @@ import (
 type Server struct {
 	Engine *engine.Engine
 	Log    *slog.Logger
+
+	// capped has the tickets whose council the daily cap ended, for the sweeps
+	// of this process, which come one after another. A restart forgets them, as
+	// it may bring a higher cap.
+	capped map[string]capped
 }
 
 // PollOnce polls fl's trigger once and runs every new event, in order.
@@ -31,10 +36,27 @@ func (s *Server) PollOnce(ctx context.Context, fl *config.Flow, p trigger.Poller
 // poll is PollOnce. It calls works, which can be nil, each time a run of fl has
 // started, which can be hours before that has ended.
 func (s *Server) poll(ctx context.Context, fl *config.Flow, p trigger.Poller, works func()) ([]*store.Run, error) {
+	tickets := fl.Trigger.Type == config.TriggerTicket
+	if s.Engine.Settler != nil {
+		// The owner may have merged accepted work since, or nobody may use the
+		// project's checkout any more.
+		if err := s.Engine.Settler.Settle(ctx); err != nil {
+			s.Log.Warn("follow up on accepted work", "err", err)
+		}
+	}
 	// Drain saved work even if today's trigger is unavailable.
 	runs, err := s.drain(ctx, fl, p, works)
 	if err != nil {
 		return runs, err
+	}
+	// Without room today, new events stay with the trigger instead of piling up.
+	if err := s.Engine.Room(ctx, fl); err != nil {
+		return runs, err
+	}
+	if tickets {
+		if err := s.approve(ctx, fl); err != nil {
+			s.Log.Warn("approve what the settings approve", "flow", fl.Name, "err", err)
+		}
 	}
 	if err := s.enqueue(ctx, fl, p, nil); err != nil {
 		return runs, err
@@ -49,6 +71,9 @@ func (s *Server) poll(ctx context.Context, fl *config.Flow, p trigger.Poller, wo
 func (s *Server) PollTickets(ctx context.Context, fl *config.Flow, p *trigger.Tickets, ids []string) ([]*store.Run, error) {
 	if len(ids) == 0 {
 		return nil, nil // no filter would mean every ticket
+	}
+	if err := s.Engine.Room(ctx, fl); err != nil {
+		return nil, err
 	}
 	if err := s.enqueue(ctx, fl, p, ids); err != nil {
 		return nil, err
@@ -89,6 +114,9 @@ func (s *Server) drain(ctx context.Context, fl *config.Flow, p trigger.Poller, w
 			return runs, err
 		}
 		current, why, err := s.prepare(ctx, p, claim)
+		if err == nil && current {
+			err = s.Engine.Room(ctx, fl)
+		}
 		if err != nil || !current {
 			// Nothing has started, so give the delivery back. Use a
 			// live context: shutdown must not burn a claim attempt.
@@ -106,6 +134,10 @@ func (s *Server) drain(ctx context.Context, fl *config.Flow, p trigger.Poller, w
 			return runs, err
 		}
 		runs = append(runs, r)
+		id, _ := claim.Event.Data[config.TicketField].(string)
+		if err := s.takeBack(context.WithoutCancel(ctx), fl, r, id); err != nil {
+			s.Log.Warn("release the ticket of a run that the daily cap ended", "ticket", id, "err", err)
+		}
 	}
 }
 
@@ -178,25 +210,30 @@ func (s *Server) Serve(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (s *Server) loop(ctx context.Context, fl *config.Flow, p trigger.Poller) {
-	log := s.Log.With("flow", fl.Name)
-	// The dashboard shows why a flow can't run, for those who don't read this log.
+// noter records whether flow can run, for the dashboard: not everybody reads
+// this log. A nil error takes back an earlier one.
+func (s *Server) noter(ctx context.Context, flow string, every time.Duration) func(error) {
 	st, live := s.Engine.Store, context.WithoutCancel(ctx)
 	noted := true // an earlier serve that was killed can have left something
-	note := func(err error) {
+	return func(err error) {
 		if err == nil && !noted {
 			return
 		}
 		noted = err != nil
 		if err != nil {
-			err = st.PollFailed(live, fl.Name, err.Error(), p.Interval())
+			err = st.PollFailed(live, flow, err.Error(), every)
 		} else {
-			err = st.PollWorked(live, fl.Name)
+			err = st.PollWorked(live, flow)
 		}
 		if err != nil {
-			log.Warn("could not record how the poll went", "err", err)
+			s.Log.Warn("could not record how the poll went", "flow", flow, "err", err)
 		}
 	}
+}
+
+func (s *Server) loop(ctx context.Context, fl *config.Flow, p trigger.Poller) {
+	log := s.Log.With("flow", fl.Name)
+	note := s.noter(ctx, fl.Name, p.Interval())
 	defer note(nil)
 	log.Info("watching", "trigger", fl.Trigger.Type, "every", p.Interval())
 	t := time.NewTicker(p.Interval())

@@ -167,6 +167,10 @@ func TestRevisionFollowsWhatToIgnoreInSubmodules(t *testing.T) {
 			if _, dirty, err := Revision(t.Context(), dir, ""); err != nil || dirty != c.dirty {
 				t.Error(dirty, err)
 			}
+			// What Mola accepts must be in the commits, whatever Git is told.
+			if _, dirty, err := StrictRevision(t.Context(), dir, ""); err != nil || !dirty {
+				t.Error(dirty, err)
+			}
 			if got := changes(t, frozenRules(dir), func() { write(t, dir, "lib/s_test.go", "changed\n") }); got != "frozen lib/s_test.go" {
 				t.Error(got)
 			}

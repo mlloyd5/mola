@@ -29,6 +29,7 @@ type BranchInfo struct {
 	Workdir       string
 	Branch        string // git branch name when worktree: true, else ""
 	repos         map[string]any
+	worktrees     []string // that can be left behind after a forbidden change
 }
 
 // BranchResult records one branch of a parallel step. It is visible as
@@ -50,7 +51,8 @@ type BranchResult struct {
 	promptHash string
 	checkout   *workspace.Checkout
 	extra      []repoCheckout
-	unchecked  bool // an after hook broke
+	unchecked  bool     // an after hook broke
+	inside     []string // the files of a forbidden change, see violation
 }
 
 const defaultJudgePrompt = `You are judging {{ len .Candidates }} candidate answers to the same task and must pick the best one.
@@ -115,6 +117,10 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		}
 		info.Workdir = wd
 	}
+	project := ""
+	if pa.Worktree {
+		project, _ = workspace.Root(ctx, e.Project.Dir) // without it, nothing is left behind
+	}
 	for i, info := range infos {
 		if results[i].Error != "" {
 			continue
@@ -144,6 +150,11 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			if err := branchRepos(ctx, &batch, checkout, repos, rs.ctx, name, info, &results[i]); err != nil {
 				results[i].Error = err.Error()
 			}
+			// The next worktrees start from the same checkouts. Of those, only the
+			// project's own is compared, so a commit in another one would go unseen.
+			if checkout.Repo == project && len(results[i].extra) == 0 {
+				info.worktrees = []string{checkout.Root}
+			}
 		}
 		results[i].Workdir = info.Workdir
 	}
@@ -172,6 +183,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		}(i, b)
 	}
 	wg.Wait()
+	delete(rs.again, st.ID) // a judge has another task
 
 	res := stepResult{next: st.Next}
 	for _, r := range results {
@@ -211,6 +223,10 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		}
 	}
 	if len(ok) == 0 {
+		if why := e.redo(st, rs, results); why != "" {
+			state.Branches, res.next, res.refused = results, st.ID, why
+			return res, nil
+		}
 		return fail(fmt.Errorf("all %d parallel branches failed: %s", len(results), results[0].Error))
 	}
 
@@ -282,10 +298,16 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 			p.won, p.score, p.minimize = i == winner, results[i].Score, pa.Minimize
 		}
 	}
+	// With one branch there is nothing to choose. The pool of its agent gets no
+	// reward for that, so this comes after it.
+	alone := mode == config.SelectAll && len(results) == 1
+	if alone {
+		winner = 0
+	}
 	state.Branches, state.Winner = results, winner
 	if winner >= 0 {
 		w := results[winner]
-		if len(pa.VoteFields) == 0 {
+		if len(pa.VoteFields) == 0 && !alone {
 			res.output = w.Output
 		}
 		state.WinnerWorkdir, state.WinnerBranch = w.Workdir, w.Branch
@@ -359,6 +381,10 @@ func (e *Engine) runBranch(ctx context.Context, rs *runState, st *config.Step, i
 	}
 	if err != nil {
 		r.Error, r.unchecked = err.Error(), brokenAfter(err)
+		// Joined with another error it isn't one: then more went wrong.
+		if v, ok := err.(*violation); ok {
+			r.inside = v.inside
+		}
 		return
 	}
 	if st.Parallel.Checkpoint == "tracked" {

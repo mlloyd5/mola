@@ -103,7 +103,7 @@ notes:
    Local result: mola show 20261225-092624-3649a2 (awaiting review)
 ```
 
-**A finished run never closes its ticket.** It stays `in_progress` until you decide. Read the result with `mola show <run-id>`, with the ID from the note. Then close the ticket:
+**A finished run doesn't close its ticket.** It stays `in_progress` until you decide, unless you let Mola [close tickets](autonomy.md#close-tickets). Read the result with `mola show <run-id>`, with the ID from the note. Then close the ticket:
 
 ```bash
 mola ticket close "$bug" -note "Fixed and checked."
@@ -189,6 +189,8 @@ mola ticket label <id> approved -remove
 ```
 
 A run that has already started isn't stopped by this, or by any other change to its ticket.
+
+**Your settings can approve tickets in your place**, for example every bug with the label `auto-ok`. Such an approval lasts only as long as the settings say so. See [Let Mola decide](autonomy.md#approve-tickets).
 
 ## What mola route shows
 
@@ -280,7 +282,7 @@ dry run: nothing approved or started
 
 A run that failed is not repeated by itself. If it claimed the ticket, the ticket waits for you like any other. Released tickets keep their approval, so `mola serve` starts them again right away. Take the approval away first if you don't want that. `release` needs `-force` while the ticket's run is still at work, and doesn't stop it.
 
-An agent can file tickets for work it found. They are never approved by themselves. If a run filed tickets that you don't want, close them all:
+An agent can file tickets for work it found. They aren't approved by themselves, unless [your settings](autonomy.md#approve-tickets) say so with `filed_by_runs`. If a run filed tickets that you don't want, close them all:
 
 ```bash
 mola ticket close -filed-by <run-id>

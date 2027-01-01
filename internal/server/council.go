@@ -91,6 +91,8 @@ func (e *Outage) Error() string {
 // store.CouncilDue it leaves a ticket whose council failed until the wait after
 // that is over.
 //
+// If the daily cap is used up, the sweep ends with a store.ErrDailyCap.
+//
 // Two tickets in a row that no agent answers look like an outage and end the
 // sweep with an *Outage, so as not to use up every ticket's tries. One doesn't,
 // because its own text may be the reason. Tickets with the fewest failures go
@@ -109,7 +111,17 @@ func (s *Server) Triage(ctx context.Context, src ticket.Source, when store.Counc
 	waiting := slices.DeleteFunc(open, func(t ticket.Ticket) bool {
 		return ticket.Decide(s.Engine.Project, t, true).State != ticket.Triaging
 	})
-	slices.SortStableFunc(waiting, func(a, b ticket.Ticket) int { return cmp.Compare(a.Council.Tries, b.Council.Tries) })
+	today := time.Now()
+	slices.SortStableFunc(waiting, func(a, b ticket.Ticket) int {
+		// One that the cap has stopped today ends the sweep, so it goes last.
+		if x, y := s.stoppedToday(a.ID, today) != nil, s.stoppedToday(b.ID, today) != nil; x != y {
+			if x {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Council.Tries, b.Council.Tries)
+	})
 	n, down := 0, 0
 	var failed []error
 	for i, t := range waiting {
@@ -127,6 +139,9 @@ func (s *Server) Triage(ctx context.Context, src ticket.Source, when store.Counc
 			failed = append(failed, err)
 		} else if run != nil {
 			n++
+		}
+		if errors.Is(err, store.ErrDailyCap) {
+			break // for the other tickets as well
 		}
 		if left := len(waiting) - i - 1; down == 2 && left > 0 {
 			failed = append(failed, &Outage{left})
@@ -168,6 +183,13 @@ func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, 
 	if err := s.Engine.CheckConfig(p.Flows[c.Flow]); err != nil {
 		return nil, nil, err
 	}
+	if err := s.Engine.Room(ctx, p.Flows[c.Flow]); err != nil {
+		return nil, nil, err
+	}
+	began := time.Now()
+	if err := s.stoppedToday(t.ID, began); err != nil && when == store.CouncilDue {
+		return nil, nil, err
+	}
 	council, err := p.CouncilHash()
 	if err != nil {
 		return nil, nil, err
@@ -192,6 +214,16 @@ func (s *Server) Judge(ctx context.Context, src ticket.Source, t ticket.Ticket, 
 		verdict, why = Verdict(c, fl.Step(c.Step).Parallel, state)
 	} else {
 		why = err.Error()
+	}
+	if verdict == nil && run != nil && run.HitDailyCap() {
+		// Tomorrow it can judge, so this isn't a failed attempt either. Until
+		// then other flows could make and take room again and again, and each
+		// round would pay for some judges and use up a run of the ticket.
+		if s.capped == nil {
+			s.capped = map[string]capped{}
+		}
+		s.capped[t.ID] = capped{began.Format(time.DateOnly), &dailyCap{run.Error}}
+		return nil, run, errors.Join(s.capped[t.ID].err, st.ReleaseCouncil(saveCtx, key, claim))
 	}
 	if verdict == nil {
 		none, retry := s.noVerdict(t.ID, run, state, why, attempts)
@@ -234,6 +266,27 @@ func (s *Server) noVerdict(id string, run *store.Run, state *engine.StepState, w
 	none.Reason = oneLine(s.Engine.Store.Secrets.Redact(why))
 	return none, retry
 }
+
+// capped is a council run that the daily cap ended.
+type capped struct {
+	day string
+	err error
+}
+
+// stoppedToday returns the store.ErrDailyCap that ended the ticket's council on
+// the day of at, or nil.
+func (s *Server) stoppedToday(ticket string, at time.Time) error {
+	if c := s.capped[ticket]; c.day == at.Format(time.DateOnly) {
+		return c.err
+	}
+	return nil
+}
+
+// dailyCap is the store.ErrDailyCap that ended a run.
+type dailyCap struct{ text string }
+
+func (e *dailyCap) Error() string { return e.text }
+func (e *dailyCap) Unwrap() error { return store.ErrDailyCap }
 
 var errNoCouncil = errors.New("no tickets.council in mola.yaml")
 
@@ -325,13 +378,22 @@ func allowedValue(allowed []string, vote any) (string, bool) {
 }
 
 func (s *Server) triageLoop(ctx context.Context, src ticket.Source) {
-	every := s.Engine.Project.Settings.PollInterval.D()
-	s.Log.Info("triaging tickets", "flow", s.Engine.Project.Tickets.Council.Flow, "every", every)
+	every, flow := s.Engine.Project.Settings.PollInterval.D(), s.Engine.Project.Tickets.Council.Flow
+	s.Log.Info("triaging tickets", "flow", flow, "every", every)
+	note := s.noter(ctx, flow, every)
+	defer note(nil)
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		if _, err := s.Triage(ctx, src, store.CouncilDue); err != nil && ctx.Err() == nil {
+		_, err := s.Triage(ctx, src, store.CouncilDue)
+		if err != nil && ctx.Err() == nil {
 			s.Log.Error("triage failed", "err", err)
+		}
+		// Other failures belong to a ticket, which shows them.
+		if !errors.Is(err, store.ErrDailyCap) {
+			note(nil)
+		} else if ctx.Err() == nil {
+			note(err)
 		}
 		select {
 		case <-ctx.Done():

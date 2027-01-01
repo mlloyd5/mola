@@ -82,12 +82,12 @@ The second command calls a real model and costs money.
 | Control agents | [Agent limits](docs/agent-limits.md), [hooks and checks](docs/hooks.md), [reviews](docs/reviews.md), [vendors and prices](docs/vendors.md) |
 | Plan work | [Plans](docs/plans.md), [tickets and routing](docs/tickets.md), [routing by council](docs/councils.md), [moving from Beads](docs/moving-from-beads.md) |
 | Compare agents | [Agent pools](docs/pools.md), [experiments and promotion](docs/experiments.md), [memory](docs/memory.md) |
-| Run unattended | [Triggers and serve](docs/triggers.md), [dashboard](docs/dashboard.md), [worktrees](docs/worktrees.md), [cost and telemetry](docs/cost.md) |
+| Run unattended | [Triggers and serve](docs/triggers.md), [let Mola decide](docs/autonomy.md), [dashboard](docs/dashboard.md), [worktrees](docs/worktrees.md), [cost and telemetry](docs/cost.md) |
 
 | Look something up | |
 |---|---|
 | [Command line](docs/cli.md) | Every command, flag and exit code |
-| [mola.yaml](docs/configuration.md) and [flow files](docs/flow-reference.md) | Every key |
+| [mola.yaml](docs/configuration.md), [flow files](docs/flow-reference.md) and [your settings](docs/settings.md) | Every key |
 | [Templates and variables](docs/templates.md) | What prompts and commands can use |
 | [Troubleshooting](docs/troubleshooting.md) | What a message means and what to do |
 
@@ -96,9 +96,9 @@ The second command calls a real model and costs money.
 ## Before you use real agents
 
 - **Mola isn't a sandbox.** Agents and commands run as you, with your files and your network. Mola passes limits on to the CLIs and compares the files after each call, but it reverts nothing. See [Security](docs/security.md).
-- **Limits on cost are soft.** Mola learns what a call cost when it is over. Set a hard limit with your provider. See [Cost and telemetry](docs/cost.md).
+- **Limits on cost are soft.** Mola learns what a call cost when it is over, also for the [daily cap](docs/settings.md). Set a hard limit with your provider. See [Cost and telemetry](docs/cost.md).
 - **Codex and Antigravity are untested.** Their adapters have never run with the real CLIs. See [Vendors](docs/vendors.md).
-- Mola sends no telemetry, and turns it off in the programs that it starts, where it knows how. It never merges, pushes, approves or closes anything by itself.
+- Mola sends no telemetry, and turns it off in the programs that it starts, where it knows how. It approves, pushes, merges or closes nothing by itself, unless you allow it in [your own settings](docs/autonomy.md).
 
 ## Work on Mola
 

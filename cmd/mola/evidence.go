@@ -16,7 +16,10 @@ import (
 
 // signs are what an operator should know about a run before trusting its
 // result: a word or two each for a list, and a line each for its text.
-type signs struct{ words, lines []string }
+type signs struct {
+	words, lines []string
+	accept       string // what its accept step decided, "" without one
+}
 
 // readSigns sums up what went wrong in a run's calls and hooks. A hook that
 // refused a step counts only if it was not satisfied later.
@@ -85,6 +88,13 @@ func readSigns(did map[int]work) signs {
 	if found > 0 {
 		s.words = append(s.words, count(found, "finding"))
 	}
+	for _, w := range did {
+		if w.accepted != nil { // a run has only one
+			say(w.accepted.word())
+			s.accept = w.accepted.why()
+			s.lines = append(s.lines, s.accept)
+		}
+	}
 	return s
 }
 
@@ -122,7 +132,10 @@ func (s *site) signsOf(ctx context.Context, st *store.Store, run *store.Run) (si
 		return signs{}, err
 	}
 	got = readSigns(did)
-	if run.FinishedAt != nil {
+	pending := slices.ContainsFunc(slices.Collect(maps.Values(did)), func(w work) bool {
+		return w.accepted != nil && w.accepted.after != nil && w.accepted.after.State == store.AcceptancePending
+	})
+	if run.FinishedAt != nil && !pending {
 		s.mu.Lock()
 		if s.signs == nil {
 			s.signs = map[string]signs{}
@@ -194,11 +207,11 @@ func reviewLines(did map[int]work) []string {
 }
 
 // lastSaid is the last output of an agent, or of any step if none ran. A
-// review's is JSON with what reviewLines lists.
+// review's is JSON with what reviewLines lists, and so is an accept step's.
 func lastSaid(steps []store.StepRecord, did map[int]work) (step, text string) {
 	for i := len(steps) - 1; i >= 0; i-- {
 		out := strings.TrimSpace(steps[i].Output)
-		if out == "" || len(did[steps[i].Seq].reports) > 0 {
+		if w := did[steps[i].Seq]; out == "" || len(w.reports) > 0 || w.accepted != nil {
 			continue
 		}
 		if k := steps[i].Kind; k == config.KindPrompt || k == config.KindParallel {

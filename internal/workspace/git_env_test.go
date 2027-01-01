@@ -12,6 +12,9 @@ import (
 // they would otherwise change the repository Git was working on.
 func TestMain(m *testing.M) {
 	proc.ClearGitRepo()
+	// Whoever runs them may sign each commit, or have hooks for all repositories.
+	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	os.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	os.Exit(m.Run())
 }
 

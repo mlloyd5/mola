@@ -212,6 +212,43 @@ func (p *Project) members(name string) []string {
 	return []string{name}
 }
 
+// FlowAgents lists the concrete agents that a run of fl may call.
+func (p *Project) FlowAgents(fl *Flow) []string {
+	var out []string
+	named, _ := fl.uses()
+	for _, name := range named {
+		for _, m := range p.members(name) {
+			if !slices.Contains(out, m) {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+// StepNeed adds up what the calls of one visit to st reserve of the daily cap:
+// all branches and the judge. reserve says it for an agent; of a pool, the
+// dearest member counts.
+func (p *Project) StepNeed(st *Step, reserve func(agent string) float64) float64 {
+	call := func(name string) (usd float64) {
+		if name == "" {
+			return 0
+		}
+		for _, m := range p.members(name) {
+			usd = max(usd, reserve(m))
+		}
+		return usd
+	}
+	if st.Parallel == nil {
+		return call(st.Agent)
+	}
+	sum := call(st.Parallel.Judge)
+	for _, b := range st.Parallel.Resolved() {
+		sum += call(b.Agent)
+	}
+	return sum
+}
+
 // writes reports whether an agent could change files. Only one that Mola knows
 // to be read-only, or that does nothing, can't.
 func (p *Project) writes(name string) bool {

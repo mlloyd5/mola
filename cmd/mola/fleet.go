@@ -295,6 +295,13 @@ func planRuns(ctx context.Context, st *store.Store, plans []*planned) (map[strin
 // addEnds notes in a few words how each finished run ended.
 func (s *site) addEnds(ctx context.Context, st *store.Store, rows []routeRow) error {
 	for i, r := range rows {
+		if r.run == nil {
+			continue
+		}
+		var err error
+		if rows[i].after, err = st.Acceptance(ctx, r.run.ID); err != nil {
+			return err
+		}
 		if !finished(r) {
 			continue
 		}
@@ -302,7 +309,7 @@ func (s *site) addEnds(ctx context.Context, st *store.Store, rows []routeRow) er
 		if err != nil {
 			return err
 		}
-		rows[i].ended = ending(r.run, seen)
+		rows[i].ended, rows[i].accepted = ending(r.run, seen), seen.accept
 	}
 	return nil
 }
@@ -484,6 +491,9 @@ func (r routeRow) reason() string {
 	case workCut:
 		return "run " + r.run.ID + " lost its worker; make sure that it stopped and check what it did"
 	case workReview:
+		if r.accepted != "" {
+			return "run " + r.run.ID + " finished; " + r.accepted
+		}
 		return r.finished() + "; check its work"
 	case workFailed:
 		return whyEnded(r.run)

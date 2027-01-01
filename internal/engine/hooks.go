@@ -72,8 +72,12 @@ type callHooks struct {
 }
 
 func (e *Engine) callHooks(rs *runState, tctx *Context, stepID, poolOrAgent, agent, workdir string, env []string) *callHooks {
+	attempt := 1
+	if a := rs.again[stepID]; len(a.forbidden) == 0 { // or it starts from nothing, in a new worktree
+		attempt += a.refused
+	}
 	h := &callHooks{e: e, rs: rs, tctx: tctx, dir: workdir,
-		base: store.HookResult{RunID: tctx.RunID, Seq: tctx.Iteration, Branch: callBranch(tctx), Step: stepID, Attempt: 1 + rs.again[stepID].refused}}
+		base: store.HookResult{RunID: tctx.RunID, Seq: tctx.Iteration, Branch: callBranch(tctx), Step: stepID, Attempt: attempt}}
 	if st := rs.flow.Step(stepID); st != nil {
 		h.uses = e.Project.HooksFor(st, poolOrAgent, agent, h.base.Branch == judgeBranch)
 	}
@@ -223,9 +227,10 @@ func (h *callHooks) output(r proc.Result) string {
 
 // again is what the next visit of a refused step has to know.
 type again struct {
-	refused int // times in a row
-	hook    string
-	reason  string
+	refused   int // times in a row
+	hook      string
+	reason    string
+	forbidden []string // instead of a hook: the files that it changed and must not
 }
 
 // retry reports whether a refused step may run again. A hook's retries are for
@@ -240,7 +245,7 @@ func (rs *runState) retry(step string, err error) bool {
 		return false
 	}
 	rs.retried[key]++
-	rs.again[step] = again{rs.again[step].refused + 1, h.name, h.reason}
+	rs.again[step] = again{refused: rs.again[step].refused + 1, hook: h.name, reason: h.reason}
 	return true
 }
 
@@ -249,6 +254,9 @@ func (rs *runState) retry(step string, err error) bool {
 func (a again) note() string {
 	if a.refused == 0 {
 		return ""
+	}
+	if len(a.forbidden) > 0 {
+		return a.forbiddenNote()
 	}
 	return fmt.Sprintf(`
 
