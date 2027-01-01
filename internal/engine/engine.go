@@ -125,6 +125,7 @@ type runState struct {
 	trust     workspace.Trust   // which Git filters may run
 	again     map[string]again  // steps a hook sent back
 	retried   map[[2]string]int // by step and hook
+	redone    map[string]bool   // steps that ran again after a forbidden change
 	ctx       *Context
 	noImprov  map[string]int // per score step
 	pools     poolRun        // agent pool choices (pool.go)
@@ -195,7 +196,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	log := e.Log.With("flow", fl.Name, "run", run.ID)
 	log.Info("run started", "event", ev.ID)
 
-	rs := &runState{taskClass: fl.TaskClass, memory: fl.Memory, flow: fl, again: map[string]again{}, retried: map[[2]string]int{},
+	rs := &runState{taskClass: fl.TaskClass, memory: fl.Memory, flow: fl, again: map[string]again{}, retried: map[[2]string]int{}, redone: map[string]bool{},
 		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: readable(ev.Data).(map[string]any), EventID: ev.ID,
 			Vars: fl.Vars, Steps: map[string]*StepState{}, Repos: e.repoPaths()},
 		noImprov: map[string]int{},
@@ -345,6 +346,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		// step that loops to itself, that is its own last accepted visit.
 		if res.refused != "" && rs.ctx.Last == state {
 			accepted := *state
+			accepted.Branches = nil // of the refused visit; a parallel step clears them when it starts
 			rs.ctx.Last = &accepted
 		}
 		state.Output, state.Exit, state.Cost = res.output, res.exit, state.Cost+res.cost
@@ -631,7 +633,11 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	call.SessionID, call.Turns, call.Denials = r.SessionID, r.Turns, r.Denials
 	r.Outcome, r.Detail = callOutcome(ctx, r, err, timeout)
 	timedOut := r.Outcome == harness.Timeout
-	unchanged, err := checkWorkspace(ctx, snap, agent.Access, &r, err)
+	var own []string
+	if tctx.Branch != nil && reviewed == nil && e.confined(agent, workdir) {
+		own = tctx.Branch.worktrees
+	}
+	unchanged, err := checkWorkspace(ctx, snap, agent.Access, own, &r, err)
 	// After a timeout the run stops, because nobody knows what the agent was in
 	// the middle of. A reviewer that certainly changed nothing is only
 	// incomplete.

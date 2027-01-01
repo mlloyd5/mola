@@ -199,6 +199,9 @@ func (p *Project) checkReview(st *Step) error {
 				return fmt.Errorf("step %s: %s needs output: review", st.ID, key)
 			}
 		}
+		if st.Fix != "" {
+			return fmt.Errorf("step %s: fix needs output: review", st.ID)
+		}
 		return nil
 	}
 	if st.Kind != KindPrompt && (st.Kind != KindParallel || st.Parallel.SelectMode() != SelectAll) {

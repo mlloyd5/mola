@@ -302,7 +302,7 @@ After the choice, Mola removes the worktrees of losers that have no uncommitted 
 
 A branch fails if its call, its [hooks](hooks.md#parallel-steps), its checkpoint or its score command fails. It can't win or vote, and the judge doesn't see it. The others go on.
 
-- If every branch fails, the step fails.
+- If every branch fails, the step fails. There is one exception, which your settings must allow: [another try after a forbidden change](settings.md#another-try-after-a-forbidden-change).
 - **If an agent or a score command times out, the whole run fails**, even if another branch answered. Nobody knows what the stopped command was in the middle of. Look at what it did before you run it again. The exception is a reviewer in a step with [`output: review`](reviews.md#complete-and-incomplete) that changed nothing in its Git checkout: its review is incomplete, and the run goes on.
 - If an `after` hook breaks, the step fails, because nobody can say whether that branch was good.
 

@@ -32,9 +32,17 @@ type OwnerSettings struct {
 
 // Autonomy is what Mola may decide in the owner's place.
 type Autonomy struct {
-	Approve *Approve `yaml:"approve"`
-	Close   *string  `yaml:"close"`
+	Approve    *Approve `yaml:"approve"`
+	Close      *string  `yaml:"close"`      // never | accepted
+	Findings   *string  `yaml:"findings"`   // record | fix
+	Violations *string  `yaml:"violations"` // stop | retry
 }
+
+// Fixes reports whether a review with findings may lead to its step's fix.
+func (a Autonomy) Fixes() bool { return a.Findings != nil && *a.Findings == "fix" }
+
+// Retries reports whether a step may run again after a forbidden change.
+func (a Autonomy) Retries() bool { return a.Violations != nil && *a.Violations == "retry" }
 
 const capKey = "project_usd_per_day"
 
@@ -54,16 +62,18 @@ var ownerKeys = []ownerKey{
 	newOwnerKey(approveKey, "never, or which tickets, such as {type: [bug], labels: [auto-ok]}",
 		func(s *OwnerSettings) **Approve { return &s.Autonomy.Approve }, &Approve{},
 		func(Approve) bool { return true }, both, (*Approve).String),
-	newOwnerKey(closeKey, "never or accepted",
-		func(s *OwnerSettings) **string { return &s.Autonomy.Close }, new(Never),
-		func(v string) bool { return v == Never || v == CloseAccepted },
-		func(a, b string) string {
-			if a == b {
-				return a
-			}
-			return Never
-		},
-		func(v *string) string { return *v }),
+	wordKey(closeKey, func(s *OwnerSettings) **string { return &s.Autonomy.Close }, Never, CloseAccepted),
+	wordKey("autonomy.findings", func(s *OwnerSettings) **string { return &s.Autonomy.Findings }, "record", "fix"),
+	wordKey("autonomy.violations", func(s *OwnerSettings) **string { return &s.Autonomy.Violations }, "stop", "retry"),
+}
+
+// wordKey is a key whose value is one of words, the strictest first. That one
+// is the default.
+func wordKey(name string, field func(*OwnerSettings) **string, words ...string) ownerKey {
+	return newOwnerKey(name, strings.Join(words, " or "), field, &words[0],
+		func(v string) bool { return slices.Contains(words, v) },
+		func(a, b string) string { return words[min(slices.Index(words, a), slices.Index(words, b))] },
+		func(v *string) string { return *v })
 }
 
 // ownerKey is one key, whatever the type of its value.
@@ -535,6 +545,9 @@ func (p *Project) SettingWarnings() ([]string, error) {
 		out = append(out, fmt.Sprintf("%s:%d: projects: %s has no mola.yaml and no project of `mola projects` is below it; is the path right?", p.SettingsFile(), e.line, e.name))
 	}
 	out = append(out, p.approveWarnings(s.Autonomy.Approve)...)
+	if s.Autonomy.Retries() {
+		out = append(out, p.notRetried()...)
+	}
 	if s.USDPerDay != nil {
 		out = append(append(out, p.hungryFlows(*s.USDPerDay)...), p.unlimitedAgents()...)
 	}

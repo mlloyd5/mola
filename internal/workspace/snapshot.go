@@ -184,12 +184,20 @@ func (s *Snapshot) keep(ctx context.Context) error {
 // Changes compares the workspace with the snapshot. Each path is listed once.
 // With an error there can be more changes than it returns.
 func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
+	out, _, err := s.ChangesIn(ctx, nil)
+	return out, err
+}
+
+// ChangesIn is Changes, and inside has the path of each changed file in dirs, the
+// tops of worktrees that can be left behind. It is empty unless that is certainly
+// all: everything could be compared, and nothing else changed.
+func (s *Snapshot) ChangesIn(ctx context.Context, dirs []string) (out []Change, inside []string, err error) {
 	ctx = context.WithValue(ctx, trustedKey{}, s.trusted)
 	after := newState()
 	after.ignore = s.before.ignore
-	err := s.plan.captureControl(ctx, after)
+	err = s.plan.captureControl(ctx, after)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	control, err := s.before.controlChanges(after)
 	control = slices.DeleteFunc(control, func(i item) bool { return s.fromLFS(i, after.control.files[i]) })
@@ -217,8 +225,10 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 			found[k.kind] = append(found[k.kind], more...)
 		}
 	}
+	if err = errors.Join(errs...); err == nil && s.Covers() {
+		inside = within(dirs, slices.Concat(found[ChangeProtected], found[ChangeControl], found[ChangeFrozen]))
+	}
 	seen := map[string]bool{}
-	var out []Change
 	for _, kind := range []string{ChangeProtected, ChangeControl, ChangeFrozen} {
 		var paths []string
 		for _, i := range found[kind] {
@@ -232,7 +242,32 @@ func (s *Snapshot) Changes(ctx context.Context) ([]Change, error) {
 			}
 		}
 	}
-	return out, errors.Join(errs...)
+	return out, inside, err
+}
+
+// within returns the paths of items below the one of dirs that has them, or nil
+// if one isn't in there. That must hold for the path before the call and for the
+// real one now, since the call can put a link in place of a directory. A ref, HEAD
+// or a setting is in the repository that all worktrees share, and a worktree's
+// .git says which one that is.
+func within(dirs []string, items []item) []string {
+	var out []string
+	for _, i := range items {
+		name := ""
+		for _, dir := range dirs {
+			dir = realPath(dir)
+			rel, err := filepath.Rel(dir, i.name)
+			if i.root == "" && err == nil && filepath.IsLocal(rel) && rel != "." && rel != ".git" && below(dir, linkPath(i.name)) {
+				name = rel
+			}
+		}
+		if name == "" {
+			return nil
+		}
+		out = append(out, name)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // Covers reports whether Changes compares every directory that must not change.
