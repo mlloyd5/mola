@@ -75,10 +75,10 @@ Claude Code, Pi and OpenCode report what a call costs. Codex and Antigravity rep
 
 - `in` and `out` are required. Without `cache_read`, tokens read from the cache cost as much as `in`, so leaving out the discount makes the estimate too high. Without `cache_write`, tokens written to it cost 1.25 times `in`. That is OpenAI's rate since GPT-5.6 for its default cache lifetime; the 12-hour one costs 2.5 times `in`. Set the real price if your model has another.
 - Every input token is charged once: as read from the cache, written to it, or ordinary. Reasoning tokens are part of the output. Antigravity doesn't say which tokens it wrote to the cache, so those cost what `in` does.
-- `mola calls` marks an estimate with `"cost_estimated": true`. It counts towards limits and pool rewards like a reported cost.
+- `mola calls` marks an estimate with `"cost_estimated": true`. It counts towards limits and pool rewards like a reported cost, but as at least $1 towards the [daily cap](settings.md#the-daily-cap).
 - An estimate can be wrong: Codex can switch to another model, long contexts and service tiers have their own prices, and a ChatGPT plan isn't billed by token. If a turn fails, Codex doesn't say what it used, so the cost of that call stays unknown. The same goes for a call whose output Mola couldn't read to the end.
 
-A call without a known cost counts as **$0** towards `max_cost_usd`, so that limit doesn't hold it back. `mola validate` warns about each flow where that applies. `max_objective_cost_usd` stops instead, since it can't tell what is left. Custom commands report neither cost nor tokens, so a price doesn't help there: limit them with `timeout`, `max_steps` or `max_duration`.
+A call without a known cost counts as **$0** towards `max_cost_usd`, so that limit doesn't hold it back. `mola validate` warns about each flow where that applies. `max_objective_cost_usd` stops instead, since it can't tell what is left, and the [daily cap](settings.md#the-daily-cap) counts at least $1 for it. Custom commands report neither cost nor tokens, so a price doesn't help there: limit them with `timeout`, `max_steps` or `max_duration`.
 
 ## Codex
 

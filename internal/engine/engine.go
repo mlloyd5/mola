@@ -116,8 +116,8 @@ type stepResult struct {
 type runState struct {
 	timedOut  atomic.Bool
 	taskClass string
-	memory    string // the flow's memory setting
-	denied    atomic.Pointer[string]
+	memory    string                 // the flow's memory setting
+	denied    atomic.Pointer[error]  // why no call may start any more
 	changed   atomic.Pointer[string] // files behind the hooks, edited meanwhile
 	flow      *config.Flow
 	trust     workspace.Trust   // which Git filters may run
@@ -248,7 +248,8 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	}
 	run.Status = status
 	var rewards map[int64]float64
-	if !interrupted && !fl.Holdout {
+	// The daily cap says nothing about the agents of the run that it ends.
+	if !interrupted && !fl.Holdout && !errors.Is(runErr, store.ErrDailyCap) {
 		rewards = e.rewards(rs, status)
 	}
 	if runErr != nil {
@@ -356,7 +357,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 			return store.StatusFailed, fmt.Errorf("step %s: worker timed out; check effects before retrying", st.ID)
 		}
 		if reason := rs.denied.Load(); reason != nil {
-			return store.StatusLimit, errors.New(*reason)
+			return store.StatusLimit, *reason
 		}
 		if lim.MaxObjectiveCost > 0 {
 			b, berr := e.Store.Budget(recordCtx, run.ID)
@@ -542,7 +543,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		timeout = defaultStepTimeout
 	}
 	env = append(env[:len(env):len(env)], "MOLA_AGENT="+agentName)
-	env = append(env, agentEnv(agent)...)
+	env = append(append(env, agentEnv(agent)...), e.fixedEnv(rs)...)
 	if config.MemoryOff(rs.memory, agent.Memory) {
 		env = append(env, "MOLA_MEMORY=off", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
 	}
@@ -565,7 +566,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		call.Prompt = prompt
 	}
 	if reason := rs.denied.Load(); reason != nil {
-		return harness.Result{}, agentName, errors.New(*reason)
+		return harness.Result{}, agentName, *reason
 	}
 	watched := agent
 	if reviewed != nil {
@@ -580,10 +581,11 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
+	call = e.reservation(call, agent)
 	if err = e.Store.StartInvocation(ctx, call); err != nil {
-		if errors.Is(err, store.ErrBudget) {
-			msg := err.Error()
-			rs.denied.Store(&msg)
+		if errors.Is(err, store.ErrBudget) || errors.Is(err, store.ErrDailyCap) {
+			err = e.refused(err, call, rs)
+			rs.denied.Store(&err)
 		}
 		return harness.Result{}, agentName, err
 	}
@@ -782,6 +784,19 @@ func writeArtifact(path, data string) error {
 // 128 KB for any one string, on macOS 1 MB for all of them.
 const maxEnvEvent = 64 << 10
 
+// fixedEnv is what an agent's env in mola.yaml can't change. A mola that the
+// agent starts must know that it is inside this run, and must find the same
+// settings, also if the agent has a HOME of its own: with others it would have
+// no daily cap. If the owner has no settings, it must not find any: the project
+// could have a file of its own there, which allows what the owner never did.
+func (e *Engine) fixedEnv(rs *runState) []string {
+	file := e.Project.SettingsFile()
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+		file = os.DevNull // an empty file, so nothing is set
+	}
+	return []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir, "MOLA_SETTINGS=" + file}
+}
+
 // env exposes run state to scripts and agents.
 func (e *Engine) env(stepID string, rs *runState) []string {
 	c := rs.ctx
@@ -805,6 +820,15 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 	// Lets scripts call "$MOLA_BIN" scan without mola on PATH.
 	if bin, err := os.Executable(); err == nil {
 		env = append(env, "MOLA_BIN="+bin)
+	}
+	// A relative path would lead a mola that a step starts to another file, and
+	// to no daily cap. The settings are next to the project list.
+	for _, name := range []string{"MOLA_SETTINGS", "MOLA_PROJECTS"} {
+		if v := os.Getenv(name); v != "" && !filepath.IsAbs(v) {
+			if abs, err := filepath.Abs(v); err == nil {
+				env = append(env, name+"="+abs)
+			}
+		}
 	}
 	if c.Last != nil {
 		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+c.Last.OutputFile)

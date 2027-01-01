@@ -166,7 +166,7 @@ Mola saves each event before it starts a run, in `.mola/mola.db`. An ID that was
 3 runs, 2 succeeded, 1 failed
 ```
 
-**`mola poll` exits with 0 even if runs failed.** It exits with 1 if the check itself failed, for example because the script did. In a script, read the count or `mola runs`.
+**`mola poll` exits with 0 even if runs failed.** It exits with 1 if the check itself failed, for example because the script did, or if the daily cap leaves no room. In a script, read the count or `mola runs`.
 
 `mola serve` does this for all flows with a trigger, until you press Ctrl-C:
 
@@ -184,6 +184,7 @@ time=2026-12-25T02:19:44.836-07:00 level=INFO msg=watching flow=digest trigger=c
 - **It serves one project**, and all flows with a trigger in it. You can't choose some of them. For several projects, start one `mola serve` in each.
 - **Each flow runs one event at a time.** Different flows run at the same time, in the same checkout, unless their agents work in [worktrees](worktrees.md).
 - **It reads `mola.yaml` and `flows/` when it starts.** Restart it after a change.
+- With a [daily cap](settings.md#the-daily-cap), flows that call agents start nothing more once it is used up. Events stay where they are until midnight.
 - A check that fails is logged and tried again. The dashboard shows the flow as `broken` meanwhile.
 - When you stop it, the runs it is working on end as `failed` and wait [in the inbox](#the-inbox) for you. So stop it when `mola status` shows nothing.
 
@@ -263,6 +264,6 @@ On the dashboard, all of this is on [Attention](dashboard.md).
 - **A run isn't exactly once.** An event starts one run by itself, but you can `retry` a run that had already done half its work. If a flow writes to another service, make that write safe to repeat, for example with a key that comes from the event's ID.
 - A script that forgets an item before Mola has seen it loses it. Print items until you are sure, and rely on the ID. Printing an item too often does no harm.
 - Changes between two checks are seen together. A pull request that changed five times since the last check starts one run.
-- Mola doesn't limit how many events arrive, or what they cost in a day. The limits in `mola.yaml` and a flow are for one run, or for one piece of work. Set a limit for the day with the vendor.
+- Mola doesn't limit how many events arrive. The limits in a flow are for one run, or for one piece of work. For a day, set [`project_usd_per_day`](settings.md#the-daily-cap), and a hard limit with the vendor.
 
 <!-- {% endraw %} -->

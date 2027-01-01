@@ -10,7 +10,7 @@ Mola runs agents and shell commands on your machine, as you. This page says what
 
 - **It isn't a sandbox.** An agent, script or hook can do what your user account can do, unless the agent's own CLI stops it. A Git worktree separates files, nothing else.
 - **It doesn't limit the network.** Nothing in Mola stops a program from sending data somewhere.
-- **It doesn't separate runs from you.** Some commands, such as approving tickets, closing them, `mola promote` or `mola purge`, refuse to work [inside a run](cli.md#inside-a-run). Mola knows that from the variable `MOLA_RUN_ID`, which any shell command can unset. Other commands, such as `mola run`, don't check at all.
+- **It doesn't separate runs from you.** Some commands, such as approving tickets, closing them, `mola promote` or `mola purge`, refuse to work [inside a run](cli.md#inside-a-run). Mola knows that from the variable `MOLA_RUN_ID`, which any shell command can unset. Other commands, such as `mola run`, check only for the [daily cap](settings.md#the-daily-cap), or not at all.
 - **It doesn't undo anything.** If an agent changes something it shouldn't, Mola tells you and stops. The change stays.
 
 So Mola catches mistakes by agents that mean well, and shows you what happened. Against code or agents that you don't trust, use a virtual machine, a container or a separate user account, with no credentials in it.
@@ -26,6 +26,7 @@ So Mola catches mistakes by agents that mean well, and shows you what happened. 
 | [Worktrees](worktrees.md) | Agents that disturb each other or your checkout | Access to the rest of the disk, your logins and your processes |
 | [`vendors`](vendors.md#vendors) | Sending code to a company by adding the wrong agent | Scripts, plugins, and settings that point a CLI at another address |
 | [Redaction](#secrets-in-saved-data) | Credentials that end up in saved prompts, outputs and logs | Sending them to a model. Agents get the original text |
+| [Your settings](settings.md) | A project, or an agent that means well, that would spend more in a day than you allow | An agent with a shell: it can write that file and Mola's databases |
 | [Limits](cost.md) | Endless loops and most overspending | A hard cap on your bill |
 
 `mola agents` prints for each agent what its CLI is told, what Mola checks and what nobody enforces:

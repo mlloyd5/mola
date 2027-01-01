@@ -161,6 +161,8 @@ slow  running  20261225-092102-9accf0  1:work  shell  1      3s         0     $0
 
 There is one row for each unfinished run of this project: the step it is in and for how long, how many steps are done, and what those cost. The step that is running isn't in the cost yet. A parallel step is one row; its branches are on the dashboard's Live screen. Ctrl-C in `-watch` stops only the display.
 
+If a running `mola serve` can't start a flow, a line below says why, for example that the [daily cap](settings.md#the-daily-cap) leaves no room. `-json` doesn't have these lines.
+
 | STATE | Meaning |
 |---|---|
 | `running` | The worker has reported in the last 30 seconds. It does so every 10 |

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -37,6 +39,10 @@ func cmdStatus(ctx context.Context, p *config.Project, st *store.Store, temp boo
 			st, temp = db, false
 		}
 		rows, err := st.Active(ctx)
+		polls := map[string]store.PollError{}
+		if err == nil && !*asJSON {
+			polls, err = st.PollErrors(ctx)
+		}
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -49,7 +55,7 @@ func cmdStatus(ctx context.Context, p *config.Project, st *store.Store, temp boo
 		if *asJSON {
 			err = json.NewEncoder(os.Stdout).Encode(rows)
 		} else {
-			err = printActivity(os.Stdout, rows, time.Now())
+			err = printActivity(os.Stdout, rows, polls, time.Now())
 		}
 		if err != nil || !*watch {
 			return err
@@ -62,7 +68,7 @@ func cmdStatus(ctx context.Context, p *config.Project, st *store.Store, temp boo
 	}
 }
 
-func printActivity(out io.Writer, rows []store.Activity, now time.Time) error {
+func printActivity(out io.Writer, rows []store.Activity, polls map[string]store.PollError, now time.Time) error {
 	w := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 	fmt.Fprintf(w, "Mola  %s  ·  %s\n", now.Format(time.TimeOnly), count(len(rows), "unfinished run"))
 	if len(rows) > 0 {
@@ -76,7 +82,15 @@ func printActivity(out io.Writer, rows []store.Activity, now time.Time) error {
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%d\t$%.4f\t%s\n", displayName(a.Flow), a.State, a.RunID, step, a.Kind, a.Visit, elapsed, a.Completed, a.CostUSD, now.Sub(a.StartedAt).Truncate(time.Second))
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, flow := range slices.Sorted(maps.Keys(polls)) {
+		if _, err := fmt.Fprintln(out, displayName(cantRun(flow, polls[flow]))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Flow filenames and YAML step IDs need not be safe terminal text.

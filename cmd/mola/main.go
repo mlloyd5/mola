@@ -44,6 +44,8 @@ Usage:
 Commands:
   validate [-v]          load and check the project; warn about likely mistakes and
                          secrets (-v lists the hooks around each agent call)
+  settings [-json]       what Mola may spend and do by itself, and which file
+                         says so
   scan                   fail if stdin contains a likely secret (never prints it)
   flows                  list flows and their triggers
   agents [name...]       what each agent may do, and what enforces it
@@ -94,9 +96,10 @@ Commands:
 -v, before the command, logs more. -h right after a command prints its flags.
 
 The project dir defaults to $MOLA_DIR or the current directory; mola ticket,
-plan, advance, memory, findings and finding use $MOLA_PROJECT first, which runs
-set for their steps, and refuse a directory with no mola.yaml. $MOLA_PROJECTS, with an S, is
-the path of the projects.yaml that projects reads.
+plan, advance, memory, findings, finding and settings use $MOLA_PROJECT first,
+which runs set for their steps, and refuse a directory with no mola.yaml.
+$MOLA_PROJECTS, with an S, is the path of the projects.yaml that projects reads,
+and $MOLA_SETTINGS that of your settings.yaml.
 `
 
 // noEvents is what poll prints when there was nothing to run. The dashboard
@@ -198,7 +201,7 @@ func run(args []string) (result error) {
 	// mola.yaml.
 	help := map[string]func([]string, io.Writer) (bool, error){
 		"ticket": ticketHelp, "plan": planHelp, "advance": advanceHelp, "memory": memoryHelp,
-		"findings": noHelp, "finding": findingHelp,
+		"findings": noHelp, "finding": findingHelp, "settings": noHelp,
 	}[cmd]
 	if p := os.Getenv("MOLA_PROJECT"); help != nil && p != "" && !flagSet(global, "C") {
 		*dir = p
@@ -227,6 +230,12 @@ func run(args []string) (result error) {
 		return err
 	}
 	scan = proj.Secrets()
+	if err := checkSettings(proj, scan, cmd, cargs); err != nil {
+		return err
+	}
+	if err := ownCopy(context.Background(), proj, cmd); err != nil && !asksHelp(cargs) {
+		return err
+	}
 	if cmd == "scan" {
 		if _, err := plainArgs(cargs, 0, 0, "scan < text"); err != nil {
 			return err
@@ -266,7 +275,11 @@ func run(args []string) (result error) {
 		if err := warnLimits(context.Background(), proj); err != nil {
 			return err
 		}
-		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings()) {
+		settings, err := proj.SettingWarnings()
+		if err != nil {
+			return err
+		}
+		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings(), proj.EnvWarnings(), settings) {
 			fmt.Fprintln(os.Stderr, "warning: "+displayName(w))
 		}
 		if *verbose {
@@ -274,6 +287,9 @@ func run(args []string) (result error) {
 		}
 		fmt.Printf("ok: %s, %s\n", count(len(proj.Agents), "agent"), count(len(proj.Flows), "flow"))
 		return nil
+	}
+	if cmd == "settings" {
+		return cmdSettings(context.Background(), proj, cargs, os.Stdout)
 	}
 	if cmd == "flows" {
 		if _, err := plainArgs(cargs, 0, 0, "flows"); err != nil {

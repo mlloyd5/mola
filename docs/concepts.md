@@ -89,7 +89,7 @@ A finished run doesn't close its ticket. The ticket waits until you accept the w
 | `running` | Not finished. If its worker died, it stays like this until you [say what to do](troubleshooting.md#runs-that-lost-their-worker) |
 | `succeeded` | The flow came to its end. This doesn't say that an agent's work is good: only your checks, a review or you can |
 | `failed` | A step failed, the flow went to `fail`, or the run was stopped |
-| `limit` | The run reached a limit on steps, visits, cost, time, or runs for one piece of work |
+| `limit` | The run reached a limit on steps, visits, cost, time, runs for one piece of work, or what the project may cost in a day |
 | `plateau` | The score stopped getting better, and the flow doesn't say what to do then |
 
 `mola run` exits with 0 only for `succeeded`. `mola poll` exits with 0 even if runs failed.

@@ -31,6 +31,7 @@ mola [-C dir] [-v] <command> [flags]
 | [`show`](#mola-show) | One run and its steps | no | no | yes |
 | [`calls`](#mola-calls) | The agent calls of a run | no | no | yes |
 | [`validate`](#mola-validate) | Checks the project | no | no | yes |
+| [`settings`](#mola-settings) | What Mola may spend in a day | no | no | yes |
 | [`flows`](#mola-flows) | Lists the flows | no | no | yes |
 | [`agents`](#mola-agents) | What each agent may do | no | no | yes |
 | [`doctor`](#mola-doctor) | Checks the agents' CLIs | with `-live`: calls agents | with `-live` | yes |
@@ -146,7 +147,7 @@ Opens the [dashboard](dashboard.md). It needs a terminal, and asks before each d
 mola status [-watch] [-json]
 ```
 
-Shows the runs at work now. `-watch` repeats it every second until you press Ctrl-C, which doesn't stop the runs. `-json` prints a list, one line each time.
+Shows the runs at work now, and which flows a running `mola serve` can't start. `-watch` repeats it every second until you press Ctrl-C, which doesn't stop the runs. `-json` prints a list, one line each time.
 
 ```text
 Mola  02:33:38  ·  1 unfinished run
@@ -219,6 +220,26 @@ Loads `mola.yaml` and every flow, and stops at the first error. Warnings go to s
 ```text
 ok: 6 agents, 1 flow
 ```
+
+### mola settings
+
+```text
+mola settings [-json]
+```
+
+Shows each of [your settings](settings.md) as it holds for this project, and where it comes from: `default`, `settings.yaml`, the project's entry there, or `mola.yaml`. Then it shows what today's calls have cost and what is left of the daily cap, and what your [listed projects](#mola-projects) may spend together. It doesn't create `.mola/`.
+
+```text
+Settings file: /home/me/.config/mola/settings.yaml
+
+KEY                  VALUE   FROM
+project_usd_per_day  $20.00  settings.yaml
+
+Today: $1.25 spent, $18.75 left
+2 listed projects may spend up to $25.00 a day together
+```
+
+With `-json`, `value` is `null` for a key that nothing sets, and `left_usd` is `null` without a cap.
 
 ### mola flows
 
@@ -567,7 +588,7 @@ mola v0.0.0-20261225191642-caec644e072e
 Mola looks for `mola.yaml` in one directory and doesn't search the ones above it:
 
 1. `-C dir`, if you give it.
-2. For `ticket`, `plan`, `advance`, `memory`, `findings` and `finding`: `$MOLA_PROJECT`. A run sets it, so its agents reach the right project from a worktree.
+2. For `ticket`, `plan`, `advance`, `memory`, `findings`, `finding` and `settings`: `$MOLA_PROJECT`. A run sets it, so its agents reach the right project from a worktree.
 3. `$MOLA_DIR`.
 4. The current directory.
 
@@ -584,7 +605,7 @@ For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory he
 
 ## Inside a run
 
-Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `stop`, `promote`, `rollback`, `cleanup --apply`, `reconcile`, `inbox ack`, `inbox retry`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`. `run`, `poll`, `serve` and `triage` work, since a step may start other runs.
+Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `stop`, `promote`, `rollback`, `cleanup --apply`, `reconcile`, `inbox ack`, `inbox retry`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`. `run`, `poll`, `serve` and `triage` work, since a step may start other runs. With a [daily cap](settings.md#the-daily-cap) they refuse another project directory of the same Git repository, such as the project's copy in a worktree or a second project beside it, because each directory counts for itself.
 
 A run may read every ticket. It may file new ones, without approval, claim the one it was started for, add notes, and release its own. It can't approve, edit or close tickets. It doesn't see other runs of flows with `holdout: true`.
 
@@ -597,6 +618,7 @@ This prevents accidents. It is not access control: a program that removes the va
 | `MOLA_DIR` | The project directory for all commands |
 | `MOLA_PROJECT` | The project directory for the commands [above](#the-project-directory). Runs set it |
 | `MOLA_PROJECTS` | The file with the list of `mola projects`. The default is `mola/projects.yaml` in `$XDG_CONFIG_HOME`, or in `~/.config` |
+| `MOLA_SETTINGS` | The file with [your settings](settings.md). The default is `settings.yaml` next to the list of projects |
 | `MOLA_RUN_ID` | Set by runs, see [Inside a run](#inside-a-run) |
 | `MOLA_EVENT_FILE` | Set by runs. `mola ticket claim` reads the ticket from it |
 | `MOLA_MEMORY` | `off` makes `mola memory` refuse |

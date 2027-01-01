@@ -63,6 +63,11 @@ type Invocation struct {
 	Detail     string    `json:"detail,omitempty"`  // why, when the outcome isn't ok
 	Denials    []string  `json:"denials,omitempty"` // tool calls the CLI refused
 	Prompt     string    `json:"-"`                 // saved at the start, unless empty
+
+	// For the daily cap, only at the start (see cap.go).
+	Cap   float64 `json:"-"` // 0 if there is none
+	Limit float64 `json:"-"` // the agent's limits.usd, 0 if it has none
+	Free  bool    `json:"-"` // the call can't cost anything
 }
 
 // maxDetail bounds what one call's explanation can add to the log.
@@ -96,8 +101,12 @@ func (s *Store) StartInvocation(ctx context.Context, i Invocation) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO invocations(run_id,seq,branch_index,step,agent,harness,model,prompt_sha256,agent_sha256,pull_id,reward_mode,cost_weight,started_at)
- VALUES(?,?,?,?,?,?,?,?,?,nullif(?,0),?,?,?)`, i.RunID, i.Seq, i.Branch, i.Step, i.Agent, i.Harness, i.Model, i.PromptHash, i.AgentHash, i.PullID, i.RewardMode, i.CostWeight, now())
+	at := time.Now()
+	// Writing first takes the write lock, so what is counted below holds until
+	// the commit, whichever process starts the next call.
+	_, err = tx.ExecContext(ctx, `INSERT INTO invocations(run_id,seq,branch_index,step,agent,harness,model,prompt_sha256,agent_sha256,pull_id,reward_mode,cost_weight,started_at,reserve_usd)
+ VALUES(?,?,?,?,?,?,?,?,?,nullif(?,0),?,?,?,`+reserveSQL+`)`,
+		append([]any{i.RunID, i.Seq, i.Branch, i.Step, i.Agent, i.Harness, i.Model, i.PromptHash, i.AgentHash, i.PullID, i.RewardMode, i.CostWeight, at.UTC().Format(ts)}, i.reserveArgs()...)...)
 	if err != nil {
 		return err
 	}
@@ -120,6 +129,11 @@ func (s *Store) StartInvocation(ctx context.Context, i Invocation) error {
 	}
 	if err = b.Check(); err != nil {
 		return err
+	}
+	if i.Cap > 0 {
+		if err = i.checkCap(ctx, tx, at); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

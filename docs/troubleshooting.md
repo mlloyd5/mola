@@ -256,6 +256,9 @@ A run ends as `limit` when it reaches a limit. The error says which one:
 | `objective limit: max_objective_runs 3` | `limits.max_objective_runs`: this ticket or event has had all its runs |
 | `objective limit: max_objective_runs was 3 in the first run and is 5 now` | You changed the objective's limits. Put the old number back, or see [below](#at-limit) |
 | `objective limit: ... unpriced calls 1 (max 1.0000)` | `max_objective_cost_usd` stops as soon as the cost of one call isn't known |
+| `daily cap: $18.40 of $20.00 is spent or reserved today` | `project_usd_per_day` in [your settings](settings.md), or in `mola.yaml` if that is lower. `mola settings` shows which |
+
+After the daily cap, a running `mola serve` goes on after midnight. Without it, run the command again then. To go on now, raise the cap, and restart `serve` if it is running. Wait until no agent with `access` is working: a call during which the settings file changes ends as `violation`. If the message says that Mola reserves a lot for one agent, a dear call in the last 30 days is why. For an agent that uses Claude Code, `limits.usd` sets another amount. If the run holds a ticket, `mola ticket release <id>` lets that start again.
 
 **A flow with retries needs more steps than it has.** Each attempt that an `after` hook refuses is a step and a visit. Three steps, of which one has `retries: 1`, need `max_steps: 4`. `mola validate` warns if even the shortest way through the flow has no room for them.
 

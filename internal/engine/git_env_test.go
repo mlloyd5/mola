@@ -11,5 +11,14 @@ import (
 // they would otherwise change the repository Git was working on.
 func TestMain(m *testing.M) {
 	proc.ClearGitRepo()
-	os.Exit(m.Run())
+	// Nor may they read the settings of whoever runs them.
+	empty, err := os.CreateTemp("", "mola-settings-*.yaml")
+	if err != nil {
+		panic(err)
+	}
+	empty.Close()
+	os.Setenv("MOLA_SETTINGS", empty.Name())
+	code := m.Run()
+	os.Remove(empty.Name())
+	os.Exit(code)
 }
