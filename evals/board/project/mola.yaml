@@ -1,0 +1,18 @@
+# One project for one run. main.go copies it, and adds the program, its samples
+# and the task to each flow. All three workers are the same but for the board commands that
+# they may run.
+agents:
+  split: &worker
+    harness: claude-code
+    model: claude-haiku-5-5
+    access: edit
+    isolate: true
+    commands: ["./legacy *", "./try *"]
+    limits: {turns: 100, usd: 0.03}
+    timeout: 20m
+  claims:
+    <<: *worker
+    commands: ["./legacy *", "./try *", "mola board claim *", "mola board done *", "mola board claims *", "mola board release *"]
+  board:
+    <<: *worker
+    commands: ["./legacy *", "./try *", "mola board *"]

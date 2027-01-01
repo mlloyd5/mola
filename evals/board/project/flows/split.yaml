@@ -1,0 +1,31 @@
+description: Each worker has its pieces from the start
+memory: off
+limits: {max_steps: 1, max_cost_usd: 0.60}
+steps:
+  work:
+    parallel:
+      agent: split
+      count: 3
+      select: all
+      worktree: true
+      prompt: |
+        {{ .Vars.task }}
+
+        For each command NAME, write out/NAME.py: a Python 3 program that reads
+        the input on stdin and prints exactly what `./legacy NAME FILE` prints.
+        Use only the standard library. It is tested on inputs that you don't
+        see, on a computer without ./legacy. The details of the commands aren't
+        written down: find them with inputs of your own. samples/ has some
+        inputs to start with, and they show every special case.
+
+        - ./legacy NAME FILE runs the original.
+        - ./try NAME FILE runs both and compares them.
+        - Write your own inputs to files in out/, such as out/a.txt.
+        - No other shell commands work. Read files with your file tools.
+        - Your budget is small. Save a first version of each piece early, and
+          then improve it. Partly right pieces count in part.
+
+        There are three workers, and each has three of the nine commands. The
+        others do theirs. Yours are:
+        {{ if eq .Branch.Index 0 }}{{ .Vars.first }}{{ else if eq .Branch.Index 1 }}{{ .Vars.second }}{{ else }}{{ .Vars.third }}{{ end }}.
+        Stop when they are finished.
