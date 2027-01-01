@@ -22,6 +22,9 @@ var migrations = []string{
 	findingMigration,
 	pollMigration,
 	candidateFilterMigration,
+	capMigration,
+	acceptanceMigration,
+	mergedMigration,
 	boardMigration,
 }
 

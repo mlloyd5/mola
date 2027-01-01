@@ -121,8 +121,9 @@ The title comes first, then the flags, each with one dash. Types are `bug`,
 4, default 2. `-acceptance` sets what "done" means, and `-d -` reads the
 description from stdin (one `-` per call). It prints the new ID. The new
 ticket is linked to yours automatically (`discovered_from`). It waits for the
-operator's approval before any flow runs it, so filing is safe. File what a
-person would want to know about, not every passing thought.
+operator's approval before any flow runs it, unless the operator's settings
+approve tickets like it. File what a person would want to know about, not every
+passing thought.
 
 If your ticket can't be finished until another one is done, say so:
 

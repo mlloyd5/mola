@@ -58,7 +58,7 @@ func (c *console) interrupted(id, runID string) {
 	c.check(db.StartRun(ctx, run, claim.Token))
 	fin := time.Now()
 	run.Status, run.Error, run.FinishedAt = store.StatusFailed, "timed out", &fin
-	c.check(db.Finalize(ctx, run, nil, true))
+	c.check(db.Finalize(ctx, run, nil, true, nil))
 }
 
 func onWork(t *testing.T, titles ...string) (*console, []ticketdb.Ticket) {

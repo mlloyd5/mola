@@ -57,7 +57,7 @@ var views = []view{
 	},
 	{
 		name: "steps", time: "started_at",
-		about:   "one row per step a run finished, in seq order. output is what later steps saw. kind: prompt, parallel, shell, gate, score. next is the step after it, '' for the last",
+		about:   "one row per step a run finished, in seq order. output is what later steps saw. kind: prompt, parallel, shell, gate, score, accept. next is the step after it, '' for the last",
 		columns: "run_id,seq,flow,step,kind,status,next,output,judgment,score,error,cost_usd,started_at,finished_at,holdout,writer",
 		query: `SELECT s.run_id,s.seq,r.flow,s.step,s.kind,s.status,s.next,s.output,coalesce(j.output,''),s.score,s.error,s.cost_usd,
  s.started_at,s.finished_at,coalesce(p.holdout,0),'run'

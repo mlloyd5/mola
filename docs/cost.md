@@ -5,7 +5,7 @@ nav_order: 17
 ---
 # Cost and telemetry
 
-Agents that loop can spend money while you sleep. This page shows how to limit a run, a single call and a whole piece of work, where to see what was spent, and which telemetry Mola turns off.
+Agents that loop can spend money while you sleep. This page shows how to limit a run, a single call, a whole piece of work and a day, where to see what was spent, and which telemetry Mola turns off.
 
 ```yaml
 # flows/build.yaml
@@ -103,10 +103,28 @@ mola: run limit: objective limit: spent 0.8000, reserved 0.5000, unpriced calls 
 
 It counts only what this project's `mola.db` has recorded. Another copy of the project has its own count.
 
+## Limit for a day
+
+This one is yours, not the project's. It is in a file of your own, and holds for every project unless you say otherwise:
+
+```yaml
+# ~/.config/mola/settings.yaml
+project_usd_per_day: 20
+```
+
+Mola refuses a call if what the project's calls cost since midnight, and what is reserved for this one, would be more:
+
+```text
+mola: run limit: daily cap: $18.40 of $20.00 is spent or reserved today, and the next work may need $2.00. ...
+```
+
+`mola serve` then waits for the next day with everything that needs an agent. A call whose cost isn't known, or is estimated from `prices`, counts as at least $1 here. Calls that are already running can still end above the cap. See [Your settings](settings.md#the-daily-cap).
+
 ## See what was spent
 
 | Command | What it shows |
 |---|---|
+| `mola settings` | What this project has cost today, and what is left of the daily cap |
 | `mola runs` | The total of each run |
 | `mola show <run-id>` | The cost of each step |
 | `mola calls <run-id>` | Each call as JSON, with tokens |

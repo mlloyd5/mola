@@ -39,7 +39,7 @@ These commands change nothing in your project and call no model:
 mola: "/path/to/directory" has no mola.yaml; run this in the project directory or pass -C <project dir>
 ```
 
-You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `findings` and `finding` say so. **The other commands take such a directory as an empty project**, without an error, since a project can also have only `flows/`:
+You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `board`, `findings` and `finding` say so. **The other commands take such a directory as an empty project**, without an error, since a project can also have only `flows/`:
 
 | What you see | Command |
 |---|---|
@@ -126,7 +126,7 @@ level=ERROR msg="poll failed" flow=tick err="config changed since mola started; 
 | `output is not JSON: no JSON value found` | The step has `output: json` and the answer has no JSON | Ask for only JSON in the prompt |
 | `flow reached fail` | An edge led to `fail`, as the flow says | See which step chose it |
 | `bad character U+002D '-'` | A step ID with a dash can't be used as `.Steps.my-step` | Write `index .Steps "my-step"` |
-| `workdir: the template ... gave an empty path` | The step's or agent's `workdir` came out empty, so there is nowhere to work. `.WinnerWorkdir` is empty after `select: all` or a missed `quorum` | Send that case to another step with `else`, or use a field that is always there |
+| `workdir: the template ... gave an empty path` | The step's or agent's `workdir` came out empty, so there is nowhere to work. `.WinnerWorkdir` is empty after `select: all` with several branches, or a missed `quorum` | Send that case to another step with `else`, or use a field that is always there |
 | `unknown repo "lib"` | `.Repos.lib` isn't under `repos` in `mola.yaml`. `mola validate` finds this too | Add the repository |
 | `the directory ... doesn't exist` | The `workdir` of the step or its agent isn't there. A relative one starts at the project | Correct it, or create the directory in an earlier step |
 | `claude: exec: "claude": executable file not found in $PATH` | The CLI isn't installed, or not on the `PATH` that Mola was started with | Run `mola doctor` |
@@ -169,6 +169,8 @@ Something changed that the agent's `access` or `protect` doesn't allow. The call
 **Nothing was undone.** Look at the change with `git status` and `git diff`, and keep it or restore the files yourself. Do this before the next run, which takes the workspace as it finds it.
 
 Mola can't tell who made the change. If you edited or committed in the same checkout while the agent was working, that counts too. So does another flow. Use a worktree for long calls. [What Mola compares](agent-limits.md#what-mola-compares) has the details.
+
+For parallel steps with `worktree: true`, your settings can allow [one more try](settings.md#another-try-after-a-forbidden-change).
 
 ### A protected file changed, and there was no violation
 
@@ -256,6 +258,9 @@ A run ends as `limit` when it reaches a limit. The error says which one:
 | `objective limit: max_objective_runs 3` | `limits.max_objective_runs`: this ticket or event has had all its runs |
 | `objective limit: max_objective_runs was 3 in the first run and is 5 now` | You changed the objective's limits. Put the old number back, or see [below](#at-limit) |
 | `objective limit: ... unpriced calls 1 (max 1.0000)` | `max_objective_cost_usd` stops as soon as the cost of one call isn't known |
+| `daily cap: $18.40 of $20.00 is spent or reserved today` | `project_usd_per_day` in [your settings](settings.md), or in `mola.yaml` if that is lower. `mola settings` shows which |
+
+After the daily cap, a running `mola serve` goes on after midnight. Without it, run the command again then. To go on now, raise the cap, and restart `serve` if it is running. Wait until no agent with `access` is working: a call during which the settings file changes ends as `violation`. If the message says that Mola reserves a lot for one agent, a dear call in the last 30 days is why. For an agent that uses Claude Code, `limits.usd` sets another amount. If the run holds a ticket, `mola ticket release <id>` lets that start again.
 
 **A flow with retries needs more steps than it has.** Each attempt that an `after` hook refuses is a step and a visit. Three steps, of which one has `retries: 1`, need `max_steps: 4`. `mola validate` warns if even the shortest way through the flow has no room for them.
 
@@ -271,7 +276,7 @@ The score didn't get better for as many visits in a row as the step's `patience`
 
 | ROUTE | Why it doesn't run | What to do |
 |---|---|---|
-| `unapproved (fix)` | You haven't approved it for this flow | `mola ticket start <ticket>`, or add the approval label |
+| `unapproved (fix)` | You haven't approved it for this flow, or your settings [no longer approve it](#your-settings-no-longer-approve-it) | `mola ticket start <ticket>`, or add the approval label |
 | `waiting (fix)` | It waits for another ticket, is deferred or is assigned | `mola ticket show <ticket>` names what it waits for. Close that first |
 | `waiting` | It is an epic, which never runs | Start the tickets in it |
 | `unrouted` | No rule matches | Add a route, or change the ticket's type or labels |
@@ -292,6 +297,67 @@ demo-cau2  task   2  unapproved (plan)  approved to run fix, but now goes to pla
 An approval is for one flow. The edit, or a changed rule or verdict, sends the ticket to another. Look at it, then add the label again or run `mola ticket start`.
 
 **An edit that doesn't change the flow keeps the approval.** The new text can then run without another question. To hold a ticket back, remove the label: `mola ticket label <ticket> approved -remove`. `mola plan apply` is stricter: it takes the approval from every ticket it changes.
+
+### `your settings no longer approve it`
+
+Your [settings](autonomy.md#approve-tickets) had approved the ticket, and don't any more: they or the ticket's type or labels changed, or `mola.yaml` did since `mola serve` started. Add the approval label to approve it yourself.
+
+### `needs a daily cap`
+
+```text
+mola: /home/me/.config/mola/settings.yaml: autonomy.approve needs a daily cap: set project_usd_per_day as well, or write autonomy.approve: never
+```
+
+Nobody looks at tickets that your settings approve before they cost money. Set [`project_usd_per_day`](settings.md#keys) next to it.
+
+### My settings don't approve a ticket
+
+Look at `mola settings` first. Then go through [the conditions](autonomy.md#approve-tickets). The usual ones: the ticket was changed less than two minutes ago, a run filed it, you took its approval away once, or the flow has no `max_objective_runs`.
+
+### `not accepted`
+
+An [accept step](autonomy.md#the-accept-step) didn't accept the work. `mola show <run-id>` has the reasons. The run is over: accept the work yourself with `mola ticket close`, or let it run again with `mola ticket release`.
+
+### Accepted, and the ticket is still open
+
+The project's checkout doesn't have the commit yet, so merge it. Or `autonomy.close` isn't `accepted`: see `mola settings`. If `mola show <run-id>` says that Mola leaves the ticket to you, it says why.
+
+If you merged a pull request of Mola's, pull. If you merged it with a squash or a rebase, your checkout never gets the accepted commit, so close the ticket yourself.
+
+### Accepted, and nothing was merged
+
+`mola show <run-id>` has the reason in the line `delivery:`. If there is no such line, `autonomy.deliver` was `never`: see `mola settings`. The usual reasons:
+
+| Reason | What to do |
+|---|---|
+| `main has 2 commits that origin doesn't (...); push them first` | Look at your own commits and push them. Mola pushes only what its run made |
+| `the project's checkout is on parser and has 1 commit that main on origin doesn't (...)` | Switch the checkout back to `main`. Mola starts each worktree from the commit that the checkout is on, so pushing `parser` changes nothing |
+| `the work has 1 commit that its run didn't make in its own worktree (...)` | The agent merged something else, such as a branch or a stash entry of yours, or it worked in a worktree that it made itself. Look at the work, and merge it yourself. If this names each commit, `core.logAllRefUpdates` is off in your Git config, and then Mola can't tell |
+| `the next stage is review. Once you have merged this one, push it too` | Mola delivers a ticket only after its last stage. Merge the work of this one and run `git push`, so that the next stage starts from what `origin` has |
+| `the work isn't in a worktree that this run made` | Let the flow build in a [parallel step with `worktree: true`](autonomy.md#deliver-the-work), and name that as `workdir` in `accept` |
+| `a commit changes a file that is in Git LFS`, or `the submodule` | Look at the content yourself. Push the submodule first, and then the work |
+| `it needs user.name and user.email in your Git config` | Set both with `git config --global`. An address that GitHub gives you is fine |
+| `... can still arrive: look at main on origin` | `origin` didn't answer in time. Run `git pull`: if the merge is there, all is well |
+| `main is protected on GitHub, or GitHub doesn't say` | Nothing: merge the pull request yourself |
+| `in a fresh worktree of the work merged with main ...: check tests failed` | The check needs files that Git ignores, or the work doesn't go with what others have pushed. Merge it into a checkout of yours and look |
+| `a commit has the sensitive path ".env"`, or a likely secret | Nothing was published. Take it out of the commits. If it is a real credential that an agent has read, replace it |
+| `Mola pushes only to a directory on this computer, or to a GitHub server that gh is signed in to` | Run `gh auth login`, or push yourself. Mola knows no other servers |
+
+The work is in the run's worktree, on the Git branch `mola/<run-id>/<step>-<i>`. Mola doesn't try again, so merge or push it yourself.
+
+### `merged, waiting for your checkout`
+
+Mola merged the work on `origin` and couldn't bring the project's checkout up to date. `mola status` says why, as of the last poll. Switch back to the default branch, or move the file that is in the way. The next poll of `mola serve` tries again, or do it yourself with `git pull --ff-only`. While a run of the project is going on, Mola waits for its end. Don't close the ticket before that: the next one would start without this work.
+
+If it says `main has 1 commit that origin doesn't`, you have committed on `main` meanwhile. Run `git pull` to merge the two, and then `git push`, or Mola can't deliver the next ticket either.
+
+If somebody else changed `mola.yaml` or a flow in what came with it, restart `mola serve`.
+
+### `perhaps merged into main on origin`
+
+Mola was stopped while it pushed, or `origin` didn't answer in time. Run `git pull`. If the merge comes with it, the ticket goes on as usual. If it doesn't, nothing was merged: `mola ticket release <id>` lets the ticket start again. For work without a ticket, Mola stops looking after a day.
+
+If Mola was killed, or the computer went down, its run still counts as running, and the ticket waits for that. `mola plan status` has the command that ends it: `mola inbox ack <delivery-id>`, a minute after the end of Mola.
 
 ### `at limit`
 

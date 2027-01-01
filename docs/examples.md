@@ -33,6 +33,8 @@ Check the project with `mola validate`. If it warns that an agent works outside 
 |---|---|---|
 | [feature-delivery](#feature-delivery) | A plan, from tickets to reviewed commits | Git |
 | [guarded-change](#guarded-change) | Tests that send an agent back, and protected files | Git |
+| [hands-off](#hands-off) | A plan that is built, reviewed, fixed, merged and closed while nobody looks | Git |
+| [accept](#accept) | Bugs that Mola approves, checks and closes by itself | Git |
 | [cross-review](#cross-review) | Another vendor's model reviews, and one round of fixes | Git |
 | [swarm](#swarm) | Workers that share out a job on a message board, and a council that accepts it | Git |
 | [review](#review) | Three reviewers, and proof for what they find | Git |
@@ -79,6 +81,41 @@ mola run shortcut
 ```
 
 [Files and full walk-through](https://github.com/mlloyd5/mola/tree/main/examples/guarded-change) · Guides: [Hooks and checks](hooks.md), [Agent limits](agent-limits.md)
+
+## accept
+
+Bugs with the label `auto-ok` need no word from you: Mola approves them, a script fixes them, another reviews the commit, the tests run, and the ticket closes. For the second bug the review finds a problem, so its ticket waits for you.
+
+```bash
+export MOLA_SETTINGS="$PWD/settings.yaml"
+mola ticket new "Greet people by their whole name" -type bug -label auto-ok
+mola ticket new "Say something without a name" -type bug -label auto-ok
+mola settings
+```
+
+Mola leaves a new ticket alone for two minutes, since its author may still be writing. After that:
+
+```bash
+mola poll fix
+mola ticket list -all
+```
+
+[Files and full walk-through](https://github.com/mlloyd5/mola/tree/main/examples/accept) · Guides: [Let Mola decide](autonomy.md), [Your settings](settings.md)
+
+## hands-off
+
+The plan of feature-delivery once more, but nobody accepts anything by hand. Each ticket is built in a worktree and reviewed. For the first one the review finds a problem, so there is a second round. Then Mola runs the tests, merges the work into `origin`, updates the checkout, closes the ticket and starts the next one. `origin` is only a directory here:
+
+```bash
+git init -q --bare -b main .mola/origin.git
+git remote add origin "$PWD/.mola/origin.git"
+git push -q -u origin main
+export MOLA_SETTINGS="$PWD/settings.yaml"
+mola plan apply finish-items -yes
+mola validate
+```
+
+Then `mola serve` needs about five minutes, most of them waiting. Its README also says what to switch on first in a project of your own, and what later. [Files and full walk-through](https://github.com/mlloyd5/mola/tree/main/examples/hands-off) · Guides: [Let Mola decide](autonomy.md), [Your settings](settings.md)
 
 ## cross-review
 

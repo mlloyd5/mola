@@ -36,6 +36,11 @@ type Ticket struct {
 	// ApprovedFlow is the flow the operator's approval was for, or "" if
 	// there was no route then. It means nothing without the approval label.
 	ApprovedFlow string
+	// BySettings means that the owner's settings gave that approval, not the
+	// operator. It counts only while they still approve the ticket.
+	BySettings bool
+	// Own means that the operator filed it.
+	Own bool
 	// Council is what the council made of this text. The zero value is a
 	// ticket it hasn't judged (see Judge).
 	Council Verdict
@@ -250,8 +255,42 @@ func Decide(p *config.Project, t Ticket, ready bool) Decision {
 		d.State, d.Why = Unapproved, "the approval doesn't record a flow; approve it again to run "+d.Flow
 	case t.ApprovedFlow != d.Flow:
 		d.State, d.Why = Unapproved, fmt.Sprintf("approved to run %s, but now goes to %s; approve it again", t.ApprovedFlow, d.Flow)
+	case t.withdrawn(p):
+		d.State, d.Why = Unapproved, "your settings no longer approve it; approve it yourself to run "+d.Flow
 	}
 	return d
+}
+
+// withdrawn reports whether t has an approval that only the settings gave and
+// no longer do.
+func (t Ticket) withdrawn(p *config.Project) bool {
+	return t.BySettings && !p.Approves(t.Type, t.Labels, t.Own)
+}
+
+// Approved reports whether t has an approval that counts for flow.
+func (t Ticket) Approved(p *config.Project, flow string) bool {
+	return slices.Contains(t.Labels, p.Tickets.ApproveLabel) && t.ApprovedFlow == flow && !t.withdrawn(p)
+}
+
+// NextStage says where t goes once the work of a run of flow is accepted, with
+// the errors of config's. A ticket with no stage goes to the first one, unless
+// the run already did that. Its flow tells, if the routes give it the first
+// stage and no other. did is that stage then.
+func NextStage(p *config.Project, t Ticket, flow string) (from, to, did string, err error) {
+	from, to, err = p.Tickets.NextStage(t.Labels)
+	if err != nil || from != "" || flow == "" {
+		return from, to, "", err
+	}
+	at := t
+	at.Council = Verdict{} // a rule that asks the council can't tell
+	for i, stage := range p.Tickets.Stages {
+		at.Labels = append(slices.Clone(t.Labels), config.StageLabel+stage)
+		if (Decide(p, at, true).Flow == flow) != (i == 0) {
+			return "", to, "", nil
+		}
+	}
+	_, next, err := p.Tickets.NextStage([]string{config.StageLabel + to})
+	return "", next, to, err
 }
 
 // ClaimPrefix marks a ticket assigned to a Mola run: "mola:<run-id>".

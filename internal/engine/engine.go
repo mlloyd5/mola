@@ -16,6 +16,7 @@ import (
 	mrand "math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,6 +39,7 @@ type Engine struct {
 	Store   *store.Store
 	Log     *slog.Logger
 	Rand    *mrand.Rand // agent pool sampling; nil = seeded from time
+	Settler Settler     // for the tickets of accepted work; can be nil
 }
 
 // StepState is what templates see under .Steps.<id> and .Last.
@@ -116,17 +118,24 @@ type stepResult struct {
 type runState struct {
 	timedOut  atomic.Bool
 	taskClass string
-	memory    string // the flow's memory setting
-	denied    atomic.Pointer[string]
+	memory    string                 // the flow's memory setting
+	denied    atomic.Pointer[error]  // why no call may start any more
 	changed   atomic.Pointer[string] // files behind the hooks, edited meanwhile
 	flow      *config.Flow
 	trust     workspace.Trust   // which Git filters may run
 	again     map[string]again  // steps a hook sent back
 	retried   map[[2]string]int // by step and hook
+	redone    map[string]bool   // steps that ran again after a forbidden change
 	ctx       *Context
 	noImprov  map[string]int // per score step
 	pools     poolRun        // agent pool choices (pool.go)
 	review    *review        // while a step with output: review runs
+
+	projectHead string   // the project's commit at the start, for a flow with an accept step
+	tips        []string // what every branch and worktree was at then
+	accepted    *verdict // what the accept step found good, see accept.go
+
+	start atStart // if the settings let the run deliver work
 }
 
 // Run executes flow for ev and returns the finished run record.
@@ -172,7 +181,7 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 		return nil, nil, err
 	}
 	run := &store.Run{Profile: store.Profile{TaskClass: fl.TaskClass, Constraints: fl.Constraints, Description: fl.Description, Holdout: fl.Holdout}, ID: newRunID(), Flow: fl.Name, EventID: ev.ID, Event: savedEvent,
-		Status: store.StatusRunning, StartedAt: time.Now()}
+		Outer: os.Getenv("MOLA_RUN_ID"), Status: store.StatusRunning, StartedAt: time.Now()}
 	runDir := filepath.Join(e.Project.Settings.StateDir, "runs", run.ID)
 	if err := os.MkdirAll(runDir, 0o700); err != nil {
 		return nil, nil, err
@@ -180,6 +189,11 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if err := writeArtifact(filepath.Join(runDir, "event.json"), savedEvent); err != nil {
 		return nil, nil, err
 	}
+	lock, err := holdRunLock(ctx, e.Project.Settings.StateDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wait for Mola to update the project's checkout: %w", err)
+	}
+	defer lock.Close()
 	if err := e.Store.StartRun(ctx, run, token); err != nil {
 		return nil, nil, err
 	}
@@ -189,10 +203,25 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	log := e.Log.With("flow", fl.Name, "run", run.ID)
 	log.Info("run started", "event", ev.ID)
 
-	rs := &runState{taskClass: fl.TaskClass, memory: fl.Memory, flow: fl, again: map[string]again{}, retried: map[[2]string]int{},
+	rs := &runState{taskClass: fl.TaskClass, memory: fl.Memory, flow: fl, again: map[string]again{}, retried: map[[2]string]int{}, redone: map[string]bool{},
 		ctx: &Context{Flow: fl.Name, RunID: run.ID, RunDir: runDir, Event: readable(ev.Data).(map[string]any), EventID: ev.ID,
 			Vars: fl.Vars, Steps: map[string]*StepState{}, Repos: e.repoPaths()},
 		noImprov: map[string]int{},
+	}
+
+	if slices.ContainsFunc(fl.Steps, func(st *config.Step) bool { return st.Kind == config.KindAccept }) {
+		if rs.projectHead, err = workspace.Head(ctx, e.Project.Dir); err == nil && rs.projectHead != "" {
+			rs.tips, err = workspace.Tips(ctx, e.Project.Dir)
+		}
+		if err != nil {
+			rs.projectHead = "" // the accept step fails if it needs it
+			log.Warn("find the project's commits", "err", err)
+		}
+		if e.allowed().Delivers() != config.Never {
+			if rs.start, err = e.lookAtStart(ctx); err != nil {
+				log.Warn("look at origin", "err", err) // the accept step delivers nothing then
+			}
+		}
 	}
 
 	runCtx, stopRun := context.WithCancelCause(ctx)
@@ -246,9 +275,16 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	if interrupted && status == store.StatusSucceeded {
 		status, runErr = store.StatusFailed, fmt.Errorf("timed out worker: check effects before retrying")
 	}
+	// Nothing comes after an accept step. Once it has pushed the work, a stop is
+	// too late, and a failed run would have its ticket done again.
+	if rs.accepted != nil && rs.accepted.delivery.done() && status != store.StatusSucceeded {
+		log.Warn("the work is delivered, so the run succeeded", "ended", runErr)
+		status, runErr, interrupted = store.StatusSucceeded, nil, false
+	}
 	run.Status = status
 	var rewards map[int64]float64
-	if !interrupted && !fl.Holdout {
+	// The daily cap says nothing about the agents of the run that it ends.
+	if !interrupted && !fl.Holdout && !errors.Is(runErr, store.ErrDailyCap) {
 		rewards = e.rewards(rs, status)
 	}
 	if runErr != nil {
@@ -259,11 +295,21 @@ func (e *Engine) run(ctx context.Context, fl *config.Flow, ev event.Event, token
 	fin := time.Now()
 	run.FinishedAt = &fin
 	// Record the outcome even if the parent context was cancelled.
-	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted); err != nil {
+	var accepted *store.Acceptance
+	if v := rs.accepted; status == store.StatusSucceeded && v != nil {
+		accepted = e.acceptance(ctx, rs, v, v.delivery)
+	}
+	if err := e.Store.Finalize(context.WithoutCancel(ctx), run, rewards, interrupted, accepted); err != nil {
 		return run, rs.ctx, err
 	}
-	if status == store.StatusSucceeded && ctx.Err() == nil {
-		e.autoPromote(ctx, fl, rs)
+	lock.Close() // or this run would keep the project's checkout from its own work
+	if status == store.StatusSucceeded {
+		if accepted != nil {
+			e.settle(ctx, accepted)
+		}
+		if ctx.Err() == nil {
+			e.autoPromote(ctx, fl, rs)
+		}
 	}
 	log.Info("run finished", "status", run.Status, "steps", run.Steps, "cost_usd", run.CostUSD, "error", run.Error)
 	return run, rs.ctx, nil
@@ -319,6 +365,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 		// step that loops to itself, that is its own last accepted visit.
 		if res.refused != "" && rs.ctx.Last == state {
 			accepted := *state
+			accepted.Branches = nil // of the refused visit; a parallel step clears them when it starts
 			rs.ctx.Last = &accepted
 		}
 		state.Output, state.Exit, state.Cost = res.output, res.exit, state.Cost+res.cost
@@ -356,7 +403,7 @@ func (e *Engine) loop(ctx context.Context, fl *config.Flow, rs *runState, run *s
 			return store.StatusFailed, fmt.Errorf("step %s: worker timed out; check effects before retrying", st.ID)
 		}
 		if reason := rs.denied.Load(); reason != nil {
-			return store.StatusLimit, errors.New(*reason)
+			return store.StatusLimit, *reason
 		}
 		if lim.MaxObjectiveCost > 0 {
 			b, berr := e.Store.Budget(recordCtx, run.ID)
@@ -417,6 +464,8 @@ func (e *Engine) exec(ctx context.Context, fl *config.Flow, st *config.Step, rs 
 		return e.execScore(ctx, st, rs, timeout)
 	case config.KindParallel:
 		return e.execParallel(ctx, st, rs, timeout)
+	case config.KindAccept:
+		return e.execAccept(ctx, st, rs)
 	}
 	return stepResult{}, fmt.Errorf("step %s: unknown kind %q", st.ID, st.Kind)
 }
@@ -542,7 +591,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		timeout = defaultStepTimeout
 	}
 	env = append(env[:len(env):len(env)], "MOLA_AGENT="+agentName)
-	env = append(env, agentEnv(agent)...)
+	env = append(append(env, agentEnv(agent)...), e.fixedEnv(rs)...)
 	if config.MemoryOff(rs.memory, agent.Memory) {
 		env = append(env, "MOLA_MEMORY=off", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
 	}
@@ -565,7 +614,7 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		call.Prompt = prompt
 	}
 	if reason := rs.denied.Load(); reason != nil {
-		return harness.Result{}, agentName, errors.New(*reason)
+		return harness.Result{}, agentName, *reason
 	}
 	watched := agent
 	if reviewed != nil {
@@ -574,16 +623,22 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 		if !agent.ReadOnly() {
 			watched.Access = harness.AccessRead
 		}
-		reviewed.report = e.startReport(ctx, callBranch(tctx), agentName, workdir)
+		if err := e.startReport(ctx, reviewed, callBranch(tctx), agentName, workdir); err != nil {
+			if selected != nil {
+				selected.void, selected.known = true, true // no call, so no cost
+			}
+			return harness.Result{}, agentName, err
+		}
 	}
 	snap, err := e.watch(ctx, watched, workdir, dirs, writeDirs)
 	if err != nil {
 		return harness.Result{}, agentName, err
 	}
+	call = e.reservation(call, agent)
 	if err = e.Store.StartInvocation(ctx, call); err != nil {
-		if errors.Is(err, store.ErrBudget) {
-			msg := err.Error()
-			rs.denied.Store(&msg)
+		if errors.Is(err, store.ErrBudget) || errors.Is(err, store.ErrDailyCap) {
+			err = e.refused(err, call, rs)
+			rs.denied.Store(&err)
 		}
 		return harness.Result{}, agentName, err
 	}
@@ -597,7 +652,11 @@ func (e *Engine) runPrompt(ctx context.Context, rs *runState, sticky bool, stepI
 	call.SessionID, call.Turns, call.Denials = r.SessionID, r.Turns, r.Denials
 	r.Outcome, r.Detail = callOutcome(ctx, r, err, timeout)
 	timedOut := r.Outcome == harness.Timeout
-	unchanged, err := checkWorkspace(ctx, snap, agent.Access, &r, err)
+	var own []string
+	if tctx.Branch != nil && reviewed == nil && e.confined(agent, workdir) {
+		own = tctx.Branch.worktrees
+	}
+	unchanged, err := checkWorkspace(ctx, snap, agent.Access, own, &r, err)
 	// After a timeout the run stops, because nobody knows what the agent was in
 	// the middle of. A reviewer that certainly changed nothing is only
 	// incomplete.
@@ -683,6 +742,9 @@ func (e *Engine) workdirs(rs *runState) []string {
 	}
 	for _, st := range rs.flow.Steps {
 		add(st, st.Agent, st.Workdir, rs.ctx)
+		if st.Accept != nil {
+			add(st, "", st.Accept.Workdir, rs.ctx)
+		}
 		if pa := st.Parallel; pa != nil {
 			add(st, pa.Judge, "", rs.ctx)
 			for i, b := range pa.Resolved() {
@@ -782,6 +844,14 @@ func writeArtifact(path, data string) error {
 // 128 KB for any one string, on macOS 1 MB for all of them.
 const maxEnvEvent = 64 << 10
 
+// fixedEnv is what an agent's env in mola.yaml can't change. A mola that the
+// agent starts must know that it is inside this run, and must find the same
+// settings, also if the agent has a HOME of its own: with others it would have
+// no daily cap.
+func (e *Engine) fixedEnv(rs *runState) []string {
+	return []string{"MOLA_RUN_ID=" + rs.ctx.RunID, "MOLA_PROJECT=" + e.Project.Dir, "MOLA_SETTINGS=" + e.Project.SettingsForAgents()}
+}
+
 // env exposes run state to scripts and agents.
 func (e *Engine) env(stepID string, rs *runState) []string {
 	c := rs.ctx
@@ -805,6 +875,15 @@ func (e *Engine) env(stepID string, rs *runState) []string {
 	// Lets scripts call "$MOLA_BIN" scan without mola on PATH.
 	if bin, err := os.Executable(); err == nil {
 		env = append(env, "MOLA_BIN="+bin)
+	}
+	// A relative path would lead a mola that a step starts to another file, and
+	// to no daily cap. The settings are next to the project list.
+	for _, name := range []string{"MOLA_SETTINGS", "MOLA_PROJECTS"} {
+		if v := os.Getenv(name); v != "" && !filepath.IsAbs(v) {
+			if abs, err := filepath.Abs(v); err == nil {
+				env = append(env, name+"="+abs)
+			}
+		}
 	}
 	if c.Last != nil {
 		env = append(env, "MOLA_LAST_STEP="+c.Last.ID, "MOLA_LAST_OUTPUT_FILE="+c.Last.OutputFile)

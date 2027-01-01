@@ -120,6 +120,8 @@ Edit the file and apply it again as often as you like:
 
 The tickets have the labels `plan:<name>`, `task:<key>` and `check:<name>`. Only tickets that you, not a run, created count as the plan's. The epic has a note with the file's path and hash, from which `status` tells that the file changed since.
 
+If [your settings](autonomy.md#approve-tickets) approve some of the new tickets, `apply` says how many, before it asks and again at the end. A running `mola serve` starts those without `plan start`.
+
 ## Starting
 
 `mola plan start <name>` lists every task that isn't closed: the flow it goes to, or why it can't start. For each of those flows, with `-all` also those of the tasks that start later, it shows the limits, the steps, and which agent, harness and model runs them. If you agree, it approves the tickets and starts one background worker for each flow, which runs only those tickets, one after another. The worker keeps going when you close the terminal; its log is in `.mola/logs`, and `mola status -watch` or `mola ui` shows it. The dashboard's [Plans](tui.md#3-plans) screen applies, starts and follows plans too, with the same questions.
@@ -160,7 +162,7 @@ mola ticket start <ticket>
 
 The first command turns `stage:build` into `stage:review`. The second approves the ticket for the review flow and runs it.
 
-`advance` also releases the ticket and removes its approval, which was for the flow that is done. `-approve` approves it for the next flow at once, so that `mola serve` picks it up. It refuses a ticket that no finished run holds, so the flow has to claim its ticket (`"$MOLA_BIN" ticket claim`); if the run failed, it asks first. After the last stage, accept the work with `mola ticket close`.
+`advance` also releases the ticket and removes its approval, which was for the flow that is done. `-approve` approves it for the next flow at once, so that `mola serve` picks it up. It refuses a ticket that no finished run holds, so the flow has to claim its ticket (`"$MOLA_BIN" ticket claim`); if the run failed, it asks first. After the last stage, accept the work with `mola ticket close`. Mola can [do both for you](autonomy.md#close-tickets) if a flow ends with an accept step.
 
 A ticket outside a plan may have no stage. If the routes give the finished run's flow to the first stage and to no other, that stage is done and `advance` moves the ticket on to the second. Otherwise the ticket goes to the first stage, and `advance` says so.
 

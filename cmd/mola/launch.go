@@ -74,7 +74,13 @@ func startDetached(p *config.Project, from string, args ...string) (*worker, err
 // fresh refuses to start flows whose files changed since p was read, by the
 // dashboard or the command that from names. A worker reads them again, so it
 // would do something else than the operator was shown.
+//
+// It also refuses all work if settings.yaml has a mistake, before anything is
+// approved.
 func fresh(p *config.Project, from string, flows ...string) error {
+	if err := p.CheckSettings(); err != nil {
+		return err
+	}
 	for _, name := range flows {
 		fl := p.Flows[name]
 		if fl == nil {

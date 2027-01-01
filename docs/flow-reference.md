@@ -8,13 +8,13 @@ nav_order: 3
 
 A flow is a YAML file in `flows/`. Its name is the file's name without `.yaml` or `.yml`. This page lists every key; [Flows and steps](flows.md) explains how to use them.
 
-**Sections:** [the flow](#the-flow) · [trigger](#trigger) · [limits](#limits) · [keys of every step](#keys-of-every-step) · [prompt](#prompt-steps) · [shell](#shell-steps) · [gate](#gate-steps) · [score](#score-steps) · [parallel](#parallel-steps) · [experiments](#keys-for-experiments) · [before and after](#before-and-after) · [what validate finds](#what-validate-finds)
+**Sections:** [the flow](#the-flow) · [trigger](#trigger) · [limits](#limits) · [keys of every step](#keys-of-every-step) · [prompt](#prompt-steps) · [shell](#shell-steps) · [gate](#gate-steps) · [score](#score-steps) · [parallel](#parallel-steps) · [accept](#accept-steps) · [experiments](#keys-for-experiments) · [before and after](#before-and-after) · [what validate finds](#what-validate-finds)
 
 <!-- {% raw %} -->
 
 ## A complete example
 
-This flow uses all five kinds of steps. It calls no model, because the harness `echo` returns its prompt. Save it as `flows/slogan.yaml`:
+This flow uses all kinds of steps but [accept](#accept-steps). It calls no model, because the harness `echo` returns its prompt. Save it as `flows/slogan.yaml`:
 
 <!-- file: flows/slogan.yaml -->
 
@@ -143,11 +143,13 @@ These keys work with every kind of step:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `agent`, `shell`, `gate`, `score` or `parallel` | one is required | The step's kind, see the sections below. A step has exactly one |
+| `agent`, `shell`, `gate`, `score`, `parallel` or `accept` | one is required | The step's kind, see the sections below. A step has exactly one |
 | `output` | `text` | `json` parses the output, for `.Steps.<id>.JSON`, and fails the step if there is no JSON in it. `review` checks and saves [findings](reviews.md) |
 | `timeout` | the agent's, or `30m` | How long one call or command may take. In a parallel step it holds for each branch, not for all together |
 | `max_visits` | no limit | How often the run may come here. One more ends it with status `limit` |
-| `review_input` | none | With `output: review`, required: a template for the path of the file to review |
+| `review_input` | none | With `output: review`: a template for the path of the file to review |
+| `review_base` | none | With `output: review`, instead of `review_input`: a template for a commit or Git branch. Mola has the [commits since then](reviews.md#review-commits) reviewed. One of the two is required |
+| `fix` | none | With `output: review`: the prompt step that works on what the review found. The run goes there once, and only if [your settings](settings.md#fix-rounds-after-a-review) have `findings: fix` |
 
 A negative `timeout`, `max_visits` or `patience` is an error.
 
@@ -162,8 +164,9 @@ Where a step can go:
 | gate | no | required | required | no | no |
 | score | no | required | required | optional | optional |
 | parallel | optional | no | only with `quorum` | no | no |
+| accept | no | no | no | no | no |
 
-Each target is the ID of a step, `done` (the run succeeds) or `fail` (the run fails). **A key that doesn't belong to the step's kind has no effect**, for example `next` on a gate or `goal` on a shell step, and `mola validate` warns about it. It refuses `before`, `after`, `skip_hooks`, `repos`, `review_input` and `output: review` where they can't work, `else` on a parallel step without a `quorum`, and a step of two kinds, such as one with `shell` and `prompt`.
+Each target is the ID of a step, `done` (the run succeeds) or `fail` (the run fails). **A key that doesn't belong to the step's kind has no effect**, for example `next` on a gate or `goal` on a shell step, and `mola validate` warns about it. It refuses `before`, `after`, `skip_hooks`, `repos`, `review_input`, `review_base`, `fix` and `output: review` where they can't work, `output` on an accept step, `else` on a parallel step without a `quorum`, and a step of two kinds, such as one with `shell` and `prompt`.
 
 ## Prompt steps
 
@@ -272,6 +275,20 @@ These also go inside `parallel:`. See [Experiments and promotion](experiments.md
 | `evaluation_files` | `experiment` | Tracked files or directories, from the top of the repository, that no candidate may change |
 | `evaluation_inputs` | `experiment` | Files outside the worktree that the score depends on. Mola notices if they change |
 
+## Accept steps
+
+Checks what the run committed, and says whether it can be accepted. Always the last step of its path. The keys go inside the `accept:` block.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `checks` | required | Names of [checks](configuration.md#checks) that must pass in the workdir. The ticket's own check runs too |
+| `review` | none | The ID of a step with `output: review` and `review_base`. Without it Mola never closes the ticket |
+| `workdir` | the project directory | The checkout with the work. A template. If it comes out empty, the step fails |
+
+If your settings allow it, the step also [pushes or merges the work](autonomy.md#deliver-the-work). The step's `timeout`, 30 minutes by default, is for each command that does so.
+
+The output is JSON. Work that isn't accepted doesn't fail the run. See [Let Mola decide](autonomy.md#the-accept-step).
+
 ## before and after
 
 Hooks for the calls of a prompt or parallel step. Each is an entry of a list:
@@ -307,8 +324,13 @@ It warns about what is probably a mistake:
 - A key that belongs to another kind of step, such as `goal` on a shell step
 - A template with a field that Mola doesn't have, such as `.Evnt`, or with a step that the flow doesn't have. It doesn't find every one: not inside `with`, `range` or `define`, not by way of a variable, and not in the `command` of a harness
 - A `max_steps` that is too low for the retries of the hooks, even on the shortest way through the flow
+- A `fix` that can't run: `max_steps` or `max_visits` is too low for the fixes of all reviews and another look at each, or the run always comes through that step before the review
 - A script that a `script` trigger runs and that doesn't exist, if the command shows clearly which file it is
+- A value in `mola.yaml` or an entry in [your settings](settings.md) that has no effect. With a daily cap, also agents without `limits.usd`, whether or not their CLI can take it, and flows and steps that need all of it or more. With `violations: retry`, agents in worktrees that it can't hold for
+- An `autonomy.approve` that can't approve anything: because it asks for the approval label or for epics, or because a ticket flow has no `max_objective_runs`
 - [Pool settings](pools.md#settings) that have no effect or keep the pool from learning
+
+For each flow with an accept step, it also says in plain words [what will happen to its tickets](autonomy.md#see-what-it-does).
 
 These mistakes show only in a run:
 

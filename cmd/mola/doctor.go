@@ -17,6 +17,7 @@ import (
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/harness"
 	"github.com/mlloyd5/mola/internal/secret"
+	"github.com/mlloyd5/mola/internal/workspace"
 )
 
 // qualification is what the live checks found, kept in one file per harness.
@@ -159,6 +160,14 @@ func cmdDoctor(ctx context.Context, p *config.Project, scan *secret.Scanner, arg
 		}
 		if c != nil {
 			ready = append(ready, *c)
+		}
+	}
+	if p.Delivers() == config.DeliverMerge {
+		fmt.Fprintln(out, "\ngit")
+		if err := workspace.CanMergeTree(ctx); err != nil {
+			d.problem("version", err.Error())
+		} else {
+			d.line("version", "new enough to merge accepted work")
 		}
 	}
 	if *live {

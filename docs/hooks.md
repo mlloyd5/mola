@@ -106,7 +106,7 @@ steps:
 
 `match: {agent: builder}` covers a pool named `builder` with all its members, and an agent of that name in any pool. `match: {access: [edit, full]}` doesn't cover an agent without `access`, whatever it can do. `mola validate -v` shows such a call with "no hooks".
 
-Hooks wrap agent calls only: prompt steps, the branches of a parallel step, and judges. A judge gets the project's hooks. A parallel step's own `before` and `after` are for its branches. For shell, gate and score steps, put the command in a step.
+Hooks wrap agent calls only: prompt steps, the branches of a parallel step, and judges. A judge gets the project's hooks. A parallel step's own `before` and `after` are for its branches. For shell, gate and score steps, put the command in a step. An [accept step](autonomy.md#the-accept-step) runs checks by name, without an agent: `$MOLA_AGENT` and `$MOLA_OUTPUT_FILE` are empty there.
 
 ## Results
 
@@ -139,7 +139,7 @@ A refused step is visited again. The agent starts a new session with the same pr
 - Every attempt is a visit. It counts towards `max_visits`, `max_steps`, `max_cost_usd` and the objective's budget. `validate` refuses a `max_visits` that is too low for the retries, and warns about a `max_steps` that is too low even on the shortest way through the flow. Leave room there for each retry on longer ways too, or the run ends as `limit`.
 - `retries` is per step and hook, for the whole run. A flow that loops back to the step doesn't get new ones.
 - `before` hooks run again. `MOLA_HOOK_ATTEMPT` is 2 for the first retry.
-- A refused visit has status `refused` in `mola show`. The last one, when no retries are left, has `error`.
+- A refused visit has status `refused` in `mola show`. The last one, when no retries are left, has `error`. A parallel step that [runs again after a forbidden change](settings.md#another-try-after-a-forbidden-change) also has `refused`, without any hook. Its worktrees are new then, so `MOLA_HOOK_ATTEMPT` is 1 again.
 
 There are no retries in a parallel step, for branches or the judge.
 

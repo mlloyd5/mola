@@ -79,7 +79,7 @@ The first three cover the current project and every project in `mola projects`. 
 | `interrupted`, `stale` | A worker stopped reporting. Make sure that it is gone and see what it did, then use a key that the last line offers: `r` runs it again, `a` or `m` ends it without. See [the inbox](triggers.md#the-inbox) |
 | `quarantined` | `a` acknowledges an event that Mola can't use |
 | `failed` | `Enter` or `t` shows what went wrong. `x` hides the row. For a ticket, the keys are those of `review` |
-| `review` | Read the result with `Enter`. `c` accepts it and closes the ticket, `a` sends it to the next [stage](plans.md#stages), `r` lets it run again |
+| `review` | Read the result with `Enter`. If the flow ends with an [accept step](autonomy.md#the-accept-step), the row says whether it accepted the work, and why not. `c` accepts it and closes the ticket, `a` sends it to the next [stage](plans.md#stages), `r` lets it run again |
 | `winner` | `d` shows the patch, `p` [promotes](experiments.md) it |
 | `unrouted`, `council` | A ticket has no flow. Change the ticket or the rules, or see [Routing by council](councils.md#outages) |
 | `approval` | `Enter` goes to the tickets that wait for approval |
@@ -160,6 +160,8 @@ slow  running  20261225-092102-9accf0  1:work  shell  1      3s         0     $0
 ```
 
 There is one row for each unfinished run of this project: the step it is in and for how long, how many steps are done, and what those cost. The step that is running isn't in the cost yet. A parallel step is one row; its branches are on the dashboard's Live screen. Ctrl-C in `-watch` stops only the display.
+
+If a running `mola serve` can't start a flow, a line below says why, for example that the [daily cap](settings.md#the-daily-cap) leaves no room. `-json` doesn't have these lines.
 
 | STATE | Meaning |
 |---|---|

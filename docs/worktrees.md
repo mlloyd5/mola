@@ -75,7 +75,7 @@ steps:
     next: report
   report:
     shell: |
-      cd {{ quote (index .Steps.build.Branches 0).Workdir }} || exit 1
+      cd {{ quote .Steps.build.WinnerWorkdir }} || exit 1
       git log --oneline -1
 ```
 
@@ -92,7 +92,7 @@ The number `i` is the branch's index and starts at 0. If the run visits the step
 
 ## Use the winner's work
 
-Mola never merges, pushes or commits. The winner's work stays in its worktree until a later step or you take it from there.
+Mola commits none of the work itself, and merges or pushes only what an accept step has accepted, if [your settings](autonomy.md#deliver-the-work) allow it. Otherwise the winner's work stays in its worktree until a later step or you take it from there.
 
 - **A shell, gate or score step** runs in the project directory. Go to the worktree first, as in the example at the top.
 - **A prompt step** can work there: `workdir: "{{ .Steps.attempts.WinnerWorkdir }}"`.
@@ -102,7 +102,7 @@ Mola never merges, pushes or commits. The winner's work stays in its worktree un
 git merge mola/20261225-092318-246177/attempts-2
 ```
 
-With `select: all`, or a vote that misses its `quorum`, there is no winner, and `WinnerWorkdir` is empty. A step whose `workdir` comes out empty fails before it starts. **A shell command doesn't**: in most shells, `cd ''` stays in the project directory. So in a flow where that can happen, send that case elsewhere with `else`, or test `{{ .Steps.attempts.Winner }}`, which is then `-1`.
+With `select: all` and several branches, or a vote that misses its `quorum`, there is no winner, and `WinnerWorkdir` is empty. A single branch that succeeded is always the winner. A step whose `workdir` comes out empty fails before it starts. **A shell command doesn't**: in most shells, `cd ''` stays in the project directory. So in a flow where that can happen, send that case elsewhere with `else`, or test `{{ .Steps.attempts.Winner }}`, which is then `-1`.
 
 ## What Mola removes and what it keeps
 
@@ -114,7 +114,7 @@ When a parallel step has a winner, Mola removes the losing worktrees that are cl
 | of a loser with nothing uncommitted | removed. Its commits stay on its Git branch |
 | of a loser with a changed, new or ignored file | kept |
 | of a branch that failed | kept |
-| of any branch, if there is no winner | kept |
+| of any branch, if there is no winner | kept, also if the step [runs again](settings.md#another-try-after-a-forbidden-change) |
 | that is locked, or has a submodule checked out | kept, because Git refuses to remove it |
 | whose state Mola couldn't read | kept |
 

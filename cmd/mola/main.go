@@ -44,6 +44,8 @@ Usage:
 Commands:
   validate [-v]          load and check the project; warn about likely mistakes and
                          secrets (-v lists the hooks around each agent call)
+  settings [-json]       what Mola may spend and do by itself, and which file
+                         says so
   scan                   fail if stdin contains a likely secret (never prints it)
   flows                  list flows and their triggers
   agents [name...]       what each agent may do, and what enforces it
@@ -81,7 +83,8 @@ Commands:
   memory <command>       search and query what was recorded: describe, search,
                          query (mola memory help)
   board <command>        messages between agents, and who works on what: post,
-                         read, claim, done, reopen, claims, topics (mola board help)
+                         read, add, claim, done, release, reopen, claims, topics
+                         (mola board help)
   findings [-run ID] [-status S] [-n N] [-json]  what reviewers found
   finding <command>      show, reproduce, confirm or dismiss one (mola finding help)
   purge -prompts [-before YYYY-MM-DD] [-yes]  delete saved prompt text, keep hashes
@@ -96,9 +99,10 @@ Commands:
 -v, before the command, logs more. -h right after a command prints its flags.
 
 The project dir defaults to $MOLA_DIR or the current directory; mola ticket,
-plan, advance, memory, board, findings and finding use $MOLA_PROJECT first, which
-runs set for their steps, and refuse a directory with no mola.yaml.
-$MOLA_PROJECTS, with an S, is the path of the projects.yaml that projects reads.
+plan, advance, memory, board, findings, finding and settings use $MOLA_PROJECT
+first, which runs set for their steps, and refuse a directory with no mola.yaml.
+$MOLA_PROJECTS, with an S, is the path of the projects.yaml that projects reads,
+and $MOLA_SETTINGS that of your settings.yaml.
 `
 
 // noEvents is what poll prints when there was nothing to run. The dashboard
@@ -200,7 +204,7 @@ func run(args []string) (result error) {
 	// mola.yaml.
 	help := map[string]func([]string, io.Writer) (bool, error){
 		"ticket": ticketHelp, "plan": planHelp, "advance": advanceHelp, "memory": memoryHelp,
-		"board": boardHelp, "findings": noHelp, "finding": findingHelp,
+		"board": boardHelp, "findings": noHelp, "finding": findingHelp, "settings": noHelp,
 	}[cmd]
 	if p := os.Getenv("MOLA_PROJECT"); help != nil && p != "" && !flagSet(global, "C") {
 		*dir = p
@@ -229,6 +233,12 @@ func run(args []string) (result error) {
 		return err
 	}
 	scan = proj.Secrets()
+	if err := checkSettings(proj, scan, cmd, cargs); err != nil {
+		return err
+	}
+	if err := ownCopy(context.Background(), proj, cmd); err != nil && !asksHelp(cargs) {
+		return err
+	}
 	if cmd == "scan" {
 		if _, err := plainArgs(cargs, 0, 0, "scan < text"); err != nil {
 			return err
@@ -268,14 +278,28 @@ func run(args []string) (result error) {
 		if err := warnLimits(context.Background(), proj); err != nil {
 			return err
 		}
-		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings()) {
+		settings, err := proj.SettingWarnings()
+		if err != nil {
+			return err
+		}
+		for _, w := range slices.Concat(doubts, proj.HookWarnings(), proj.ReviewWarnings(), proj.EnvWarnings(), settings, deliverWarnings(context.Background(), proj)) {
 			fmt.Fprintln(os.Stderr, "warning: "+displayName(w))
+		}
+		lines, err := readAutonomy(context.Background(), proj)
+		if err != nil {
+			return err
 		}
 		if *verbose {
 			printHooks(proj, scan, os.Stdout)
 		}
+		for _, l := range lines {
+			fmt.Println(displayName(l))
+		}
 		fmt.Printf("ok: %s, %s\n", count(len(proj.Agents), "agent"), count(len(proj.Flows), "flow"))
 		return nil
+	}
+	if cmd == "settings" {
+		return cmdSettings(context.Background(), proj, cargs, os.Stdout)
 	}
 	if cmd == "flows" {
 		if _, err := plainArgs(cargs, 0, 0, "flows"); err != nil {
@@ -345,7 +369,7 @@ func run(args []string) (result error) {
 	defer st.Close()
 	st.Secrets = scan
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl, ReplaceAttr: redactLog(st.Secrets)}))
-	eng := &engine.Engine{Project: proj, Store: st, Log: log}
+	eng := &engine.Engine{Project: proj, Store: st, Log: log, Settler: &server.Settler{Project: proj, Store: st, Log: log}}
 	srv := &server.Server{Engine: eng, Log: log}
 
 	ctx, stop := commandContext(cmd)
@@ -690,6 +714,11 @@ func cmdShow(ctx context.Context, st *store.Store, id string, w io.Writer) error
 	if err != nil {
 		return err
 	}
+	if a, err := st.Acceptance(ctx, r.ID); err != nil {
+		return err
+	} else if a != nil && a.Merged != "" && r.Status != store.StatusSucceeded && a.State != store.AcceptanceDone {
+		fmt.Fprintf(w, "note     it may have merged its work into %s on origin as %.12s: look there before the work is done again\n", displayName(a.Base), a.Merged)
+	}
 	showSteps(st, steps, bySeq, w)
 	return nil
 }
@@ -729,8 +758,8 @@ func showStep(st *store.Store, s store.StepRecord, did work, w io.Writer) {
 	if s.Judgment != "" {
 		fmt.Fprintln(w, "judge: "+displayName(truncate(oneLine(s.Judgment), 2000)))
 	}
-	// The output of a review is JSON with what was just printed.
-	if out := strings.TrimSpace(s.Output); out != "" && len(did.reports) == 0 {
+	// The output of a review or an accept step is JSON with what was just printed.
+	if out := strings.TrimSpace(s.Output); out != "" && len(did.reports) == 0 && did.accepted == nil {
 		fmt.Fprintln(w, indent(displayText(truncate(out, 4000))))
 	}
 }

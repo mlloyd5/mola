@@ -21,7 +21,7 @@ type pick struct {
 }
 
 func pickOf(p *site, eng *engine.Engine, r routeRow) pick {
-	return pick{p, eng, r.Ticket, r.eid, r.approvable(eng.Project.Tickets.ApproveLabel)}
+	return pick{p, eng, r.Ticket, r.eid, r.approvable(eng.Project)}
 }
 
 // startTicket approves a ticket if it needs that and starts a worker for it

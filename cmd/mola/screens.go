@@ -60,6 +60,9 @@ func (s *snapshot) read(ctx context.Context, e *engine.Engine) error {
 				if len(edges) == 0 {
 					edges = []string{"done"}
 				}
+				if st.Fix != "" { // if the settings allow it
+					edges = append(edges, "fix "+st.Fix)
+				}
 				marker := "  ├"
 				for _, a := range active {
 					if a.Flow == name && a.Step == st.ID {

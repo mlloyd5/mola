@@ -361,13 +361,13 @@ A failed run says how it ended if that isn't an ordinary error: `stopped by you`
 
 | Kind | What happened | Decisions |
 |---|---|---|
-| `broken` | A project, its local state or its tickets can't be read, or a running `mola serve` can't run a flow, for example because its files changed since `serve` started. The detail line says why, and so do the flow's queued and routed tickets. | None |
+| `broken` | A project, its local state or its tickets can't be read, or a running `mola serve` can't run a flow, for example because its files changed since `serve` started, or because the [daily cap](settings.md#the-daily-cap) leaves no room today. The detail line says why, and so do the flow's queued and routed tickets. | None |
 | `interrupted` | A worker stopped reporting after its run started. Mola won't retry it by itself. | For a ticket: `r` release, `m` mark failed. For another delivery: `r` retry, `a` ack |
 | `quarantined` | A delivery's payload can't be used safely | `a` ack |
 | `stale` | An unfinished run hasn't sent a heartbeat for more than 30 seconds | `m` mark failed, a minute after the last heartbeat; for a triggered run also `r` retry |
 | `failed` | A run failed or hit a limit in the last seven days | `x` dismiss. For a ticket, as for `review` |
 | `winner` | The best candidate that could replace an experiment's baseline | `p` promote, `x` dismiss, `d` [patch](#verified-patch) |
-| `review` | A run finished a ticket and its result needs checking | `a` advance, `c` complete, `r` release, `f` close filed, `x` close |
+| `review` | A run finished a ticket and its result needs checking. After an [accept step](autonomy.md#the-accept-step), its verdict and the reasons are there too | `a` advance, `c` complete, `r` release, `f` close filed, `x` close |
 | `unrouted` | An approved ticket that no route matches | `h` hold, `x` close |
 | `council` | A ticket whose [council](councils.md) gave no verdict, and that Mola stopped trying. The detail line says why and what to do: `mola triage`, or `n` on the council's flow in [Flows](#5-flows), tries again, unless the ticket is at the council's run limit. | `h` hold if approved, `x` close |
 | `approval` | How many tickets are waiting for approval | `Enter` opens Work |
@@ -627,7 +627,7 @@ While a run is in progress, `●` replaces `├` on its current step:
  n run   enter read   space/* mark   o next project   / filter   ↑↓ select   ←→ tabs   q qu…  ? keys
 ```
 
-**Flow row:** name, trigger type (`manual`, `cron`, `github_pr`, `ticket`, `council` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step. `done` and `fail` end the run.
+**Flow row:** name, trigger type (`manual`, `cron`, `github_pr`, `ticket`, `council` and so on) and first step. **Step row:** step ID, kind and possible next steps. A plain name is the normal next step. `then` and `else` are the two results of a gate or goal; `regress` and `plateau` are the extra exits of a score step, and `fix` is the step for [what a review found](settings.md#fix-rounds-after-a-review). `done` and `fail` end the run.
 
 **Detail line:** the description for a flow row; the flow name and agent for a step row. The agent is blank for steps without one and for parallel steps.
 
@@ -950,7 +950,7 @@ This one is still running, so its times keep increasing:
 
 Line 3 shows the project and run ID. **Step rows** have a `#` and show the step name and kind. **Call rows** (`└`) show the agent, with `bN` for a branch or `judge`. **Hook rows** say `hook`, whether it ran before or after the call, and its name, and are above or below the call they belong to.
 
-**Columns:** start time, status, step, call or hook, notes, duration and cost. The notes are `★ winner` for the winning branch, tool calls that were refused, `score`, turns, and why a hook refused. A step's status is `active`, `ok` or `error`; calls use the same outcomes as [Live](#4-live), and hooks `pass`, `refused` or `broken`. `ok` on a gate means it ran, not that it passed, so a run that ends through `else: fail` has no failed row. Check its status in Runs.
+**Columns:** start time, status, step, call or hook, notes, duration and cost. The notes are `★ winner` for the winning branch, tool calls that were refused, `score`, turns, and why a hook refused. A step's status is `active`, `ok`, `error`, or `refused` if the step ran again; calls use the same outcomes as [Live](#4-live), and hooks `pass`, `refused` or `broken`. `ok` on a gate means it ran, not that it passed, so a run that ends through `else: fail` has no failed row. Check its status in Runs.
 
 **Detail line:** the notes again, then why a call failed, or the run ID and the model for a call that set one.
 

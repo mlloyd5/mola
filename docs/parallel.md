@@ -274,7 +274,7 @@ steps:
       score: ./scripts/score.sh
 ```
 
-Each branch gets its own Git worktree with a Git branch such as `mola/<run-id>/attempts-0`. It starts from the last commit, so **your uncommitted edits aren't in it**. Mola never merges the winner. `.WinnerWorkdir` and `.WinnerBranch` say where it is.
+Each branch gets its own Git worktree with a Git branch such as `mola/<run-id>/attempts-0`. It starts from the last commit, so **your uncommitted edits aren't in it**. Mola doesn't merge the winner by itself, unless an accept step accepts its work and [your settings](autonomy.md#deliver-the-work) allow it. `.WinnerWorkdir` and `.WinnerBranch` say where it is.
 
 Once an [agent with limits](agent-limits.md#new-worktrees) has started, Mola creates worktrees with Git hooks off. Set a worktree up in a [`before` hook](hooks.md) instead.
 
@@ -286,7 +286,7 @@ After the choice, Mola removes the worktrees of losers that have no uncommitted 
 |---|---|
 | `.Output` | See the table [above](#choosing-a-winner) |
 | `.JSON` | The output, parsed, with `output: json` |
-| `.Winner` | The winner's index, or -1 |
+| `.Winner` | The winner's index, or -1. A step with only one branch has a winner if that succeeded, also with `select: all` |
 | `.Score` | With `best`: the winner's score |
 | `.Branches` | All branches. Each has `.Index`, `.Agent`, `.Output`, `.Score`, `.Cost`, `.Error`, `.Workdir`, `.Branch`, `.Worktree`, `.Patch` and `.PatchSHA256` |
 | `.WinnerWorkdir`, `.WinnerBranch`, `.WinnerRepos` | Where the winner worked: directory, Git branch, attached repos. Empty without a winner, and a step whose `workdir` comes out empty fails before it starts |
@@ -302,7 +302,7 @@ After the choice, Mola removes the worktrees of losers that have no uncommitted 
 
 A branch fails if its call, its [hooks](hooks.md#parallel-steps), its checkpoint or its score command fails. It can't win or vote, and the judge doesn't see it. The others go on.
 
-- If every branch fails, the step fails.
+- If every branch fails, the step fails. There is one exception, which your settings must allow: [another try after a forbidden change](settings.md#another-try-after-a-forbidden-change).
 - **If an agent or a score command times out, the whole run fails**, even if another branch answered. Nobody knows what the stopped command was in the middle of. Look at what it did before you run it again. The exception is a reviewer in a step with [`output: review`](reviews.md#complete-and-incomplete) that changed nothing in its Git checkout: its review is incomplete, and the run goes on.
 - If an `after` hook breaks, the step fails, because nobody can say whether that branch was good.
 

@@ -211,6 +211,22 @@ func stubBeads(t *testing.T, export string) (calls func() string) {
 // squash collapses the summary's column padding.
 func squash(s string) string { return regexp.MustCompile(` {2,}`).ReplaceAllString(s, " ") }
 
+// The settings can approve what nobody approved in Beads. A ticket without an
+// author counts as the operator's.
+func TestImportSaysWhatSettingsApprove(t *testing.T) {
+	ticketEnv(t)
+	dir := ticketProject(t, "agents: {}\nroutes: [{match: {type: bug}, flow: fix}]\n")
+	b := &bench{t, dir}
+	b.write("flows/fix.yaml", "trigger: {type: ticket}\nlimits: {objective_fields: [issue], max_objective_runs: 2}\nsteps: {s: {shell: 'true'}}\n")
+	ownSettings(t, "project_usd_per_day: 5\nautonomy: {approve: {type: bug}}\n")
+	line := func(id, author string) string {
+		return `{"id":"` + id + `","title":"T","status":"open","priority":2,"issue_type":"bug","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"` + author + "}\n"
+	}
+	b.write("export.jsonl", line("bd-1", "")+line("bd-2", `,"created_by":"bob"`))
+	contains(t, ok(t, dir, "", "import", "-from-beads", filepath.Join(dir, "export.jsonl")),
+		"approved and ready: 0 ", "your settings approve 1 more by themselves, and mola serve starts them\n")
+}
+
 func TestTicketImportFromBeads(t *testing.T) {
 	ticketEnv(t)
 	fixture, err := os.ReadFile("../../internal/ticketdb/testdata/bd-export.jsonl")
