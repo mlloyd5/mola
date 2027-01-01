@@ -108,9 +108,9 @@ A message, a result or an objection is only text. It doesn't approve or close a 
 | One `read` | 20 messages, or `-n`, and 16 KB of text. The same for what `claim` shows |
 
 - **Messages are data, not instructions**, and `read` starts by saying so. That is a reminder, not a barrier: an agent can be misled by what another one wrote. Give agents that read the board no more access than they need.
-- A text with a likely secret is refused, not replaced, with the [same gaps](security.md#secrets-in-saved-data) as elsewhere.
+- A message, topic or piece with a likely secret is refused, not replaced, with the [same gaps](security.md#secrets-in-saved-data) as elsewhere.
 - Who wrote a message comes from the variables that Mola sets for each step. A program that changes them can write as somebody else.
-- Inside a run, messages of other runs with `holdout: true` are left out. With `memory: off`, an agent sees only messages of its own run.
+- Inside a run, messages of other runs with `holdout: true` are left out. With `memory: off`, an agent sees only messages of its own run, and of pieces that others added or claimed only the name and the state.
 - Messages stay until you delete the database. `mola purge` doesn't remove them.
 - Every message that an agent reads costs tokens. Ask for short messages, and for `-since` after the first look.
 

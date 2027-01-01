@@ -74,6 +74,8 @@ type Author struct {
 	Branch int    `json:"branch"`
 	Step   string `json:"step,omitempty"`
 	Agent  string `json:"agent,omitempty"`
+	// OwnOnly is for who writes now, and isn't stored: as in Reader.
+	OwnOnly bool `json:"-"`
 }
 
 type Message struct {
@@ -123,6 +125,14 @@ func checkTopic(topic string) error {
 		return fmt.Errorf("invalid topic %q: want up to 100 letters, digits and _ . : / -", topic)
 	}
 	return nil
+}
+
+// checkNewTopic is for calls that store the topic, which every reader sees.
+func (s *Store) checkNewTopic(topic string) error {
+	if err := checkTopic(topic); err != nil {
+		return err
+	}
+	return s.checkText(topic)
 }
 
 func (s *Store) checkKey(key string) error {
@@ -182,11 +192,17 @@ func (s *Store) boardWrite(ctx context.Context, by Author, fn func(*sql.Tx) erro
 
 // addMessage writes m. Without a ticket of its own, m is about that of the
 // message it answers, or else the one its run was started for, so that messages
-// can be found by ticket although nobody named it.
+// can be found by ticket although nobody named it. The ticket of a message that
+// by may not read stays unknown to it.
 func addMessage(ctx context.Context, tx *sql.Tx, by Author, m Message) (int64, error) {
 	res, err := tx.ExecContext(ctx, `INSERT INTO messages(topic,kind,piece,ticket,reply_to,body,run_id,seq,branch,step,agent,at)
- VALUES(?1,?2,?3,coalesce(nullif(?4,''),(SELECT nullif(ticket,'') FROM messages WHERE id=?5),(SELECT `+issueOf("event")+` FROM runs WHERE id=?7),''),?5,?6,?7,?8,?9,?10,?11,?12)`,
-		m.Topic, m.Kind, m.Piece, m.Ticket, m.ReplyTo, m.Body, by.RunID, by.Seq, by.Branch, by.Step, by.Agent, now())
+ VALUES(?,?,?,coalesce(nullif(?,''),(SELECT nullif(ticket,'') FROM messages x WHERE id=? AND`+readable+`),(SELECT `+issueOf("event")+` FROM runs WHERE id=?),''),?,?,?,?,?,?,?,?)`,
+		slices.Concat([]any{m.Topic, m.Kind, m.Piece, m.Ticket, m.ReplyTo}, Reader{RunID: by.RunID, OwnOnly: by.OwnOnly}.args(),
+			[]any{by.RunID, m.ReplyTo, m.Body, by.RunID, by.Seq, by.Branch, by.Step, by.Agent, now()})...)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
 	if err != nil {
 		return 0, err
 	}
@@ -199,19 +215,19 @@ func addMessage(ctx context.Context, tx *sql.Tx, by Author, m Message) (int64, e
 	}
 	if m.ReplyTo != 0 {
 		var there bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND topic=?)", m.ReplyTo, m.Topic).Scan(&there); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages WHERE id=? AND id!=? AND topic=?)", m.ReplyTo, id, m.Topic).Scan(&there); err != nil {
 			return 0, err
 		}
 		if !there {
 			return 0, fmt.Errorf("topic %s has no message %d to reply to", m.Topic, m.ReplyTo)
 		}
 	}
-	return res.LastInsertId()
+	return id, nil
 }
 
 // Post adds a message to its topic and returns its ID.
 func (s *Store) Post(ctx context.Context, by Author, m Message) (id int64, err error) {
-	if err := checkTopic(m.Topic); err != nil {
+	if err := s.checkNewTopic(m.Topic); err != nil {
 		return 0, err
 	}
 	if !slices.Contains(MessageKinds, m.Kind) {
@@ -235,7 +251,7 @@ func (s *Store) Post(ctx context.Context, by Author, m Message) (id int64, err e
 // AddPieces names pieces of the topic that agents can claim. Those that are
 // there already stay as they are. It returns how many are new.
 func (s *Store) AddPieces(ctx context.Context, by Author, topic string, keys []string) (added int, err error) {
-	if err := checkTopic(topic); err != nil {
+	if err := s.checkNewTopic(topic); err != nil {
 		return 0, err
 	}
 	for _, k := range keys {
@@ -275,13 +291,14 @@ func checkPieceCount(ctx context.Context, tx *sql.Tx, topic string) error {
 	return nil
 }
 
-// ClaimPiece gives by the piece for as long as its step runs, but at most for d.
+// ClaimPiece gives by the piece for as long as its step runs, but at most for d,
+// rounded up by less than two seconds.
 // Claiming one's own piece again sets a new time. It returns ErrTaken or
 // ErrDone if there is nothing to claim, and ErrHolding if by has an unfinished
 // piece of the topic: an agent that took all of them would leave the others
 // without work. The operator can have several, since anyone may be behind it.
 func (s *Store) ClaimPiece(ctx context.Context, by Author, topic, key string, d time.Duration) error {
-	if err := checkTopic(topic); err != nil {
+	if err := s.checkNewTopic(topic); err != nil {
 		return err
 	}
 	if err := s.checkKey(key); err != nil {
@@ -290,12 +307,15 @@ func (s *Store) ClaimPiece(ctx context.Context, by Author, topic, key string, d 
 	if d < time.Second || d > MaxClaim {
 		return fmt.Errorf("a claim lasts from 1s to %s", MaxClaim)
 	}
+	// SQLite adds the time when it writes, which can be long after this if others
+	// are writing. Its clock has whole seconds, and the one going on doesn't count.
+	seconds := int64((d+time.Second-1)/time.Second) + 1
 	return s.boardWrite(ctx, by, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO board_claims AS x(topic,key,run_id,seq,branch,step,agent,at,expires) VALUES(?,?,?,?,?,?,?,?,?)
+		res, err := tx.ExecContext(ctx, `INSERT INTO board_claims AS x(topic,key,run_id,seq,branch,step,agent,at,expires) VALUES(?,?,?,?,?,?,?,?,unixepoch()+?)
  ON CONFLICT(topic,key) DO UPDATE SET run_id=excluded.run_id,seq=excluded.seq,branch=excluded.branch,
  step=excluded.step,agent=excluded.agent,at=excluded.at,expires=excluded.expires
  WHERE x.done=0 AND ((x.run_id=excluded.run_id AND x.seq=excluded.seq AND x.branch=excluded.branch) OR `+abandoned+`)`,
-			topic, key, by.RunID, by.Seq, by.Branch, by.Step, by.Agent, now(), time.Now().Add(d).Unix())
+			topic, key, by.RunID, by.Seq, by.Branch, by.Step, by.Agent, now(), seconds)
 		if err != nil {
 			return err
 		}
@@ -378,7 +398,7 @@ func (s *Store) heldBy(ctx context.Context, tx *sql.Tx, topic, key string) error
 // does neither. If the time was up but nobody else took the piece, it is still
 // by's to finish.
 func (s *Store) FinishPiece(ctx context.Context, by Author, topic, key, result string) (id int64, err error) {
-	if err := checkTopic(topic); err != nil {
+	if err := s.checkNewTopic(topic); err != nil {
 		return 0, err
 	}
 	if err := s.checkKey(key); err != nil {
@@ -412,7 +432,7 @@ func (s *Store) FinishPiece(ctx context.Context, by Author, topic, key, result s
 // ReopenPiece posts why a finished piece isn't good enough, as a reply to its
 // result, and lets others claim it again.
 func (s *Store) ReopenPiece(ctx context.Context, by Author, topic, key, why string) (id int64, err error) {
-	if err := checkTopic(topic); err != nil {
+	if err := s.checkNewTopic(topic); err != nil {
 		return 0, err
 	}
 	if err := s.checkKey(key); err != nil {
@@ -535,13 +555,15 @@ func (s *Store) Messages(ctx context.Context, r Reader, f MessageFilter) (list [
 }
 
 // Pieces lists the pieces of a topic that anyone has added or claimed, by key.
+// With OwnOnly, r learns of those of others only the key and the state: it has
+// to know what it can claim.
 func (s *Store) Pieces(ctx context.Context, r Reader, topic string) ([]PieceClaim, error) {
 	if err := checkTopic(topic); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT key,CASE WHEN done!=0 THEN 'done' WHEN `+abandoned+` THEN 'free' ELSE 'claimed' END,
  done,run_id,seq,branch,step,agent,at,expires FROM board_claims x WHERE topic=? AND`+readable+`ORDER BY key`,
-		append([]any{topic}, r.args()...)...)
+		append([]any{topic}, Reader{RunID: r.RunID}.args()...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -552,6 +574,9 @@ func (s *Store) Pieces(ctx context.Context, r Reader, topic string) ([]PieceClai
 		var expires int64
 		if err := rows.Scan(&c.Key, &c.State, &c.Done, &c.RunID, &c.Seq, &c.Branch, &c.Step, &c.Agent, &c.At, &expires); err != nil {
 			return nil, err
+		}
+		if r.OwnOnly && c.RunID != r.RunID {
+			c = PieceClaim{Key: c.Key, State: c.State, Author: Author{Branch: -1}}
 		}
 		c.Expires = time.Unix(expires, 0).UTC().Format(time.RFC3339)
 		out = append(out, c)

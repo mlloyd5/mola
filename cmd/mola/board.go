@@ -89,8 +89,8 @@ func cmdBoard(ctx context.Context, p *config.Project, scan *secret.Scanner, args
 	if err != nil {
 		return err
 	}
-	c := &boardCmd{p: p, secrets: scan, by: by, in: in, out: out,
-		reader: store.Reader{RunID: by.RunID, OwnOnly: by.RunID != "" && os.Getenv("MOLA_MEMORY") == "off"}}
+	by.OwnOnly = by.RunID != "" && os.Getenv("MOLA_MEMORY") == "off"
+	c := &boardCmd{p: p, secrets: scan, by: by, in: in, out: out, reader: store.Reader{RunID: by.RunID, OwnOnly: by.OwnOnly}}
 	cmds := map[string]func(context.Context, []string) error{
 		"post": c.post, "read": c.read, "add": c.add, "claim": c.claim, "release": c.release, "done": c.done, "reopen": c.reopen, "claims": c.claims, "topics": c.topics,
 	}
@@ -265,10 +265,16 @@ func (c *boardCmd) news(ctx context.Context, st *store.Store, topic string) erro
 	}
 	list, cut := fitMessages(list, any)
 	if len(list) == 0 {
-		return nil
+		if any {
+			return nil
+		}
+		// From now on, all messages are new.
+		return st.SetSeen(ctx, c.by, topic, 0)
 	}
 	last := list[len(list)-1].ID
-	list = slices.DeleteFunc(list, func(m store.Message) bool { return m.Author == c.by })
+	own := c.by
+	own.OwnOnly = false // as in messages
+	list = slices.DeleteFunc(list, func(m store.Message) bool { return m.Author == own })
 	var b strings.Builder
 	if len(list) > 0 {
 		b.WriteString("\n" + boardNotice + "\n")
@@ -404,12 +410,18 @@ func (c *boardCmd) read(ctx context.Context, args []string) error {
 	if len(list) > 0 {
 		next = list[len(list)-1].ID
 	}
-	if st != nil && c.by.RunID != "" && f.Topic != "" && f.Ticket == "" && f.Kind == "" {
-		if err := st.SetSeen(ctx, c.by, f.Topic, next); err != nil {
-			return err
-		}
+	if err := c.writeRead(list, next, more, f, *asJSON); err != nil {
+		return err // the agent hasn't seen them
 	}
-	if *asJSON {
+	if st != nil && c.by.RunID != "" && f.Topic != "" && f.Ticket == "" && f.Kind == "" {
+		return st.SetSeen(ctx, c.by, f.Topic, next)
+	}
+	return nil
+}
+
+// writeRead prints what read found. next is where the next read goes on.
+func (c *boardCmd) writeRead(list []store.Message, next int64, more bool, f store.MessageFilter, asJSON bool) error {
+	if asJSON {
 		for i := range list {
 			list[i].Body = c.secrets.Redact(list[i].Body)
 		}
@@ -434,7 +446,7 @@ func (c *boardCmd) read(ctx context.Context, args []string) error {
 	default:
 		fmt.Fprintf(&b, "\nnew ones later: -since %d\n", next)
 	}
-	_, err = io.WriteString(c.out, b.String())
+	_, err := io.WriteString(c.out, b.String())
 	return err
 }
 

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mlloyd5/mola/internal/config"
+	"github.com/mlloyd5/mola/internal/secret"
 	"github.com/mlloyd5/mola/internal/store"
 )
 
@@ -173,6 +175,57 @@ func TestClaimPagesManyNews(t *testing.T) {
 	}
 }
 
+// An agent that began with an empty topic gets every message after that.
+func TestNewsAfterAnEmptyTopic(t *testing.T) {
+	dir, board := boardProject(t)
+	boardRun(t, dir, "r1")
+	claim := func() string {
+		t.Helper()
+		inStep(t, "r1", "1", "0")
+		out, err := board("claim", "r1", "x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	claim()
+	inStep(t, "r1", "1", "1")
+	for range 23 {
+		if _, err := board("post", "r1", "news"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if first, rest := claim(), claim(); strings.Count(first, "\n#") != 20 || strings.Count(rest, "\n#") != 3 {
+		t.Fatal(first, rest)
+	}
+}
+
+type brokenPipe struct{}
+
+func (brokenPipe) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// Messages that read couldn't print are still new.
+func TestFailedReadCountsAsUnread(t *testing.T) {
+	dir, board := boardProject(t)
+	boardRun(t, dir, "r1")
+	if _, err := board("post", "r1", "important"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := config.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inStep(t, "r1", "1", "0")
+	for _, args := range [][]string{{"read", "r1"}, {"read", "r1", "-json"}} {
+		if err := cmdBoard(t.Context(), p, secret.New(nil, nil), args, nil, brokenPipe{}); err == nil {
+			t.Fatal(args, "worked")
+		}
+	}
+	if out, err := board("claim", "r1", "x"); err != nil || !strings.Contains(out, "important") {
+		t.Fatal(out, err)
+	}
+}
+
 // A worktree has a copy of mola.yaml, but the board is the project's.
 func TestBoardOfTheProjectFromAWorktree(t *testing.T) {
 	dir, board := boardProject(t)
@@ -295,5 +348,19 @@ func TestBoardWithoutMemory(t *testing.T) {
 	t.Setenv("MOLA_MEMORY", "off")
 	if out, err := board("read", "t"); err != nil || strings.Contains(out, "from r1") || !strings.Contains(out, "from r2") {
 		t.Fatal(out, err)
+	}
+	// It doesn't get its own messages as news, but learns what it can claim.
+	if out, err := board("claim", "t", "mine"); err != nil || out != "mine is yours for 30m0s\n" {
+		t.Fatal(out, err)
+	}
+	inStep(t, "r1", "1", "")
+	for _, args := range [][]string{{"add", "t", "k"}, {"claim", "t", "taken"}} {
+		if _, err := board(args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inStep(t, "r2", "1", "")
+	if _, err := board("claim", "t", "taken"); err == nil || !strings.HasSuffix(err.Error(), "; free: k") {
+		t.Fatal(err)
 	}
 }
