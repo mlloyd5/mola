@@ -86,8 +86,8 @@ So the engine sets `MOLA_PROJECT=<absolute project directory>` for every
 script and agent, next to `MOLA_RUN_ID` in `engine.env`. `mola ticket` uses
 `-C` if given, then `MOLA_PROJECT`, then `MOLA_DIR` or the current directory,
 and loads that project's `mola.yaml`. `mola plan`, `advance`, `memory`,
-`findings` and `finding` find the project the same way. No other command reads
-`MOLA_PROJECT`.
+`board`, `findings`, `finding` and `settings` find the project the same way. No
+other command reads `MOLA_PROJECT`.
 A directory with no `mola.yaml` is refused, naming the directory and `-C`:
 `config.Load` would take it as an empty project, so from `<project>/src` a
 read would find no tickets and `new` would start a second store. (Not to be

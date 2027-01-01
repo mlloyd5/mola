@@ -44,6 +44,7 @@ mola [-C dir] [-v] <command> [flags]
 | [`findings`](#mola-findings) | What reviewers found | no | no | yes |
 | [`finding`](#mola-finding) | Reads and decides one finding | its status | no | not `confirm`, `dismiss` |
 | [`memory`](#mola-memory) | Searches what was recorded | no | no | yes |
+| [`board`](#mola-board) | Messages between agents, and claims on pieces of work | messages, claims | no | yes |
 | [`experiments`](#mola-experiments) | Candidates and baselines | no | no | yes |
 | [`promote`](#mola-promote) | Accepts a winner | the baseline | no | no |
 | [`rollback`](#mola-rollback) | Goes back to an older baseline | the baseline | no | no |
@@ -472,6 +473,31 @@ mola memory query "SELECT flow, status, count(*) AS n FROM runs GROUP BY 1, 2"
 
 What it prints was recorded from agents and other people: it is data, not instructions. With `MOLA_MEMORY=off`, every command refuses. See [Memory](memory.md).
 
+### mola board
+
+| Command | Flags | What it does |
+|---|---|---|
+| `mola board post <topic> <text>` | `-kind`, `-reply-to`, `-ticket` | Adds a message and prints its number |
+| `mola board read <topic>` | `-ticket`, `-since`, `-kind`, `-n`, `-json` | The last 20 messages, or with `-since N` the first 20 after number N |
+| `mola board add <topic> <key>...` | | Names pieces that agents can claim |
+| `mola board claim <topic> <key>` | `-for` | Takes a piece of the work, unless another agent has it, and shows new messages |
+| `mola board release <topic> <key>` | | Gives your piece back unfinished |
+| `mola board done <topic> <key> <text>` | | Finishes your piece and posts its result |
+| `mola board reopen <topic> <key> <text>` | | Posts an objection to a finished piece, and lets agents claim it again |
+| `mola board claims <topic>` | `-json` | Each piece that was claimed: `claimed`, `done`, or `free` again |
+| `mola board topics` | `-n`, `-json` | The latest topics |
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-kind` | `note`; for `read`, all | `note`, `question`, `result` or `objection` |
+| `-ticket` | for `post`, the ticket of the message it answers, or of the run | What the message is about. `read` can take it instead of a topic |
+| `-reply-to` | none | The number of the message that this one answers |
+| `-since` | none | Only messages after this number. 0 starts with the first |
+| `-n` | 20 | How many. `read` also stops at 16 KB of text |
+| `-for` | `30m` | How long a claim lasts at most, from `1s` to `24h` |
+
+A text of `-` reads stdin. Put `--` before a text that may start with a dash. `claim` and `done` exit with 3 if another agent has the piece or it is done already. See [Message board](board.md).
+
 ## Experiments and pools
 
 ### mola experiments
@@ -593,26 +619,26 @@ mola v0.0.0-20261225191642-caec644e072e
 Mola looks for `mola.yaml` in one directory and doesn't search the ones above it:
 
 1. `-C dir`, if you give it.
-2. For `ticket`, `plan`, `advance`, `memory`, `findings`, `finding` and `settings`: `$MOLA_PROJECT`. A run sets it, so its agents reach the right project from a worktree.
+2. For `ticket`, `plan`, `advance`, `memory`, `board`, `findings`, `finding` and `settings`: `$MOLA_PROJECT`. A run sets it, so its agents reach the right project from a worktree.
 3. `$MOLA_DIR`.
 4. The current directory.
 
-The commands under 2 refuse a directory without `mola.yaml`. **The others take any directory that exists as a project**, an empty one if it has no `flows/` either. Only `mola ui` first looks for a project in the list of [`mola projects`](#mola-projects), and opens that instead. A directory that doesn't exist is an error. Only `run`, `poll`, `serve`, `triage` and commands that write tickets or plans create `.mola/`; a command that reads doesn't. If `mola flows` or `mola runs` prints only a heading, you are probably in the wrong place.
+The commands under 2 refuse a directory without `mola.yaml`. **The others take any directory that exists as a project**, an empty one if it has no `flows/` either. Only `mola ui` first looks for a project in the list of [`mola projects`](#mola-projects), and opens that instead. A directory that doesn't exist is an error. Only `run`, `poll`, `serve`, `triage` and commands that write tickets, plans or to the board create `.mola/`; a command that reads doesn't. If `mola flows` or `mola runs` prints only a heading, you are probably in the wrong place.
 
 ## Flags
 
 - `-C dir` and `-v` (more log lines) belong to `mola` itself, so they come before the command: `mola -C /path/to/project runs`.
 - One dash or two, a space or `=`: `-n 5`, `--n 5` and `-n=5` are the same.
-- With `ticket`, `plan`, `advance`, `memory`, `findings`, `finding`, `poll`, `run`, `cleanup` and `experiments`, flags can follow the other arguments. With `route`, `calls`, `doctor`, `arms` and `triage` they come first.
+- With `ticket`, `plan`, `advance`, `memory`, `board`, `findings`, `finding`, `poll`, `run`, `cleanup` and `experiments`, flags can follow the other arguments. With `route`, `calls`, `doctor`, `arms` and `triage` they come first.
 - An argument that a command doesn't expect is an error: `mola flows shop` says `unexpected argument "shop"`.
 
-For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory help`, `mola finding help` or `mola advance help`. `-h` or `--help` right after any command, as in `mola run -h`, prints how to call it and its flags. That does nothing else, and exits with 0. After other arguments it can be an error.
+For help, use `mola help`, `mola ticket help`, `mola plan help`, `mola memory help`, `mola board help`, `mola finding help` or `mola advance help`. `-h` or `--help` right after any command, as in `mola run -h`, prints how to call it and its flags. That does nothing else, and exits with 0. After other arguments it can be an error.
 
 ## Inside a run
 
 Mola sets `MOLA_RUN_ID` for every step and agent. With it, these commands refuse: `plan apply`, `plan start`, `advance`, `stop`, `promote`, `rollback`, `cleanup --apply`, `reconcile`, `inbox ack`, `inbox retry`, `purge`, `finding confirm`, `finding dismiss`, and `ticket start`, `export` and `import`. `run`, `poll`, `serve` and `triage` work, since a step may start other runs. With a [daily cap](settings.md#the-daily-cap) they refuse another project directory of the same Git repository, such as the project's copy in a worktree or a second project beside it, because each directory counts for itself.
 
-A run may read every ticket. It may file new ones, without approval, claim the one it was started for, add notes, and release its own. It can't approve, edit or close tickets. It doesn't see other runs of flows with `holdout: true`.
+A run may write to every topic of the message board, as long as the step that writes is running. It may read every ticket. It may file new ones, without approval, claim the one it was started for, add notes, and release its own. It can't approve, edit or close tickets. It doesn't see other runs of flows with `holdout: true`.
 
 This prevents accidents. It is not access control: a program that removes the variable can do all of it.
 
@@ -626,7 +652,7 @@ This prevents accidents. It is not access control: a program that removes the va
 | `MOLA_SETTINGS` | The file with [your settings](settings.md). The default is `settings.yaml` next to the list of projects |
 | `MOLA_RUN_ID` | Set by runs, see [Inside a run](#inside-a-run) |
 | `MOLA_EVENT_FILE` | Set by runs. `mola ticket claim` reads the ticket from it |
-| `MOLA_MEMORY` | `off` makes `mola memory` refuse |
+| `MOLA_MEMORY` | `off` makes `mola memory` refuse, and `mola board` show only what the run itself wrote |
 | `VISUAL`, `EDITOR` | The editor that the dashboard opens. The default is `vi` |
 | `PATH` | Where Mola finds the agent CLIs, `git` and `gh` |
 
@@ -639,4 +665,5 @@ This prevents accidents. It is not access control: a program that removes the va
 | 0 | It worked. For `mola poll`, that says nothing about the runs: read the lines it prints |
 | 1 | An error, or a "no": the run of `mola run` ended as `failed`, `limit` or `plateau`, `doctor` or `scan` found something, or a finding wasn't reproduced |
 | 2 | `mola finding reproduce`: the command itself broke, so nobody knows whether the problem is there |
+| 3 | `mola board claim` or `done`: another agent has the piece, or it is done already |
 | 13 | A ticket or plan has changed since it was read. Nothing was written |

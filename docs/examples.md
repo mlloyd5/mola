@@ -36,6 +36,7 @@ Check the project with `mola validate`. If it warns that an agent works outside 
 | [hands-off](#hands-off) | A plan that is built, reviewed, fixed, merged and closed while nobody looks | Git |
 | [accept](#accept) | Bugs that Mola approves, checks and closes by itself | Git |
 | [cross-review](#cross-review) | Another vendor's model reviews, and one round of fixes | Git |
+| [swarm](#swarm) | Workers that share out a job on a message board, and a council that accepts it | Git |
 | [review](#review) | Three reviewers, and proof for what they find | Git |
 | [ticket-council](#ticket-council) | Agents that vote on where a ticket goes | nothing |
 | [tickets](#tickets) | Routing, approval and claims | nothing |
@@ -141,6 +142,18 @@ mola finding show 1
 ```
 
 [Files and full walk-through](https://github.com/mlloyd5/mola/tree/main/examples/review) · Guide: [Reviews](reviews.md)
+
+## swarm
+
+Three workers write a page for each of three functions. Nobody assigns the pages: each worker claims the next free one on the message board. A council of three then votes. It objects to one page, any worker takes that one again, and the second vote accepts.
+
+```bash
+id=$(mola run swarm | cut -d' ' -f1)
+mola board read "$id"
+mola board claims "$id"
+```
+
+[Files and full walk-through](https://github.com/mlloyd5/mola/tree/main/examples/swarm) · Guide: [Message board](board.md)
 
 ## ticket-council
 

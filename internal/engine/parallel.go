@@ -223,7 +223,7 @@ func (e *Engine) execParallel(ctx context.Context, st *config.Step, rs *runState
 		}
 	}
 	if len(ok) == 0 {
-		if why := e.redo(st, rs, results); why != "" {
+		if why := e.redo(ctx, st, rs, results); why != "" {
 			state.Branches, res.next, res.refused = results, st.ID, why
 			return res, nil
 		}

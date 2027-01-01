@@ -93,6 +93,15 @@ var views = []view{
  LEFT JOIN {runs}.run_profiles p ON p.run_id=f.run_id WHERE {holdout}`,
 	},
 	{
+		name: "messages", time: "at",
+		about:   "what agents told each other on the message board. kind: note, question, result, objection. piece is what a result finished or an objection reopened. ticket_id is the ticket it is about, or ''. reply_to is a message_id or 0; branch is -1 outside a parallel step; run_id is '' for the operator",
+		columns: "message_id,topic,kind,piece,ticket_id,reply_to,body,run_id,seq,branch,flow,step,agent,at,holdout,writer",
+		query: `SELECT m.id,m.topic,m.kind,m.piece,m.ticket,m.reply_to,m.body,m.run_id,m.seq,m.branch,coalesce(r.flow,''),m.step,m.agent,m.at,coalesce(p.holdout,0),
+ CASE m.run_id WHEN '' THEN 'operator' ELSE 'run' END
+ FROM {runs}.messages m LEFT JOIN {runs}.runs r ON r.id=m.run_id
+ LEFT JOIN {runs}.run_profiles p ON p.run_id=m.run_id WHERE {holdout}`,
+	},
+	{
 		name: "prompts", time: "at",
 		about:   "each different prompt once, with the first call that used it and how many did. Join calls on prompt_sha256 for the rest",
 		columns: "prompt_sha256,text,run_id,seq,step,at,calls,writer",

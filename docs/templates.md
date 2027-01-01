@@ -254,7 +254,7 @@ Every step and agent gets these:
 
 | Variable | What it is |
 |---|---|
-| `MOLA_PROJECT` | The project directory. `mola ticket` and `mola memory` find the project with it |
+| `MOLA_PROJECT` | The project directory. `mola ticket`, `mola memory` and `mola board` find the project with it |
 | `MOLA_BIN` | The path of the `mola` that runs this |
 | `MOLA_FLOW`, `MOLA_STEP` | The names of the flow and the step |
 | `MOLA_RUN_ID` | The run's ID. With it set, some commands refuse, see [Command line](cli.md#inside-a-run) |

@@ -78,7 +78,7 @@ The second command calls a real model and costs money.
 
 | By job | |
 |---|---|
-| Write flows | [Flows and steps](docs/flows.md), [agents and harnesses](docs/agents.md), [parallel steps and votes](docs/parallel.md) |
+| Write flows | [Flows and steps](docs/flows.md), [agents and harnesses](docs/agents.md), [parallel steps and votes](docs/parallel.md), [message board](docs/board.md) |
 | Control agents | [Agent limits](docs/agent-limits.md), [hooks and checks](docs/hooks.md), [reviews](docs/reviews.md), [vendors and prices](docs/vendors.md) |
 | Plan work | [Plans](docs/plans.md), [tickets and routing](docs/tickets.md), [routing by council](docs/councils.md), [moving from Beads](docs/moving-from-beads.md) |
 | Compare agents | [Agent pools](docs/pools.md), [experiments and promotion](docs/experiments.md), [memory](docs/memory.md) |

@@ -25,6 +25,7 @@ var migrations = []string{
 	capMigration,
 	acceptanceMigration,
 	mergedMigration,
+	boardMigration,
 }
 
 // migrate applies the steps db lacks, all or none. Another process may be

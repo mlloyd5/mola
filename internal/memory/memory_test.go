@@ -69,6 +69,9 @@ func populated(t *testing.T) project {
 		check(t, st.EndInvocation(ctx, call))
 		_, err := st.AddReports(ctx, r.id, 1, "work", []store.Report{{Branch: -1, Agent: "a", Findings: []store.Finding{{Severity: "high", Title: "loses " + strings.Fields(r.output)[0], File: "lex.go", Body: "overflows " + r.id}}}})
 		check(t, err)
+		check(t, st.StartStep(ctx, r.id, 1, "work", "prompt", 1, at))
+		_, err = st.Post(ctx, store.Author{RunID: r.id, Seq: 1, Branch: -1, Step: "work", Agent: "a"}, store.Message{Topic: "t", Kind: "note", Body: "hello from " + r.id})
+		check(t, err)
 		check(t, st.AddStep(ctx, &store.StepRecord{RunID: r.id, Seq: 1, Step: "work", Kind: "prompt", Status: "ok", Output: r.output, StartedAt: at, FinishedAt: at}))
 	}
 	return p
@@ -107,6 +110,7 @@ func TestQueryReadsTheViews(t *testing.T) {
 		"SELECT output FROM calls WHERE run_id='r1'":                                                    "fixed the parser\nwith a guard",
 		"SELECT p.text FROM calls JOIN prompts p USING(prompt_sha256) WHERE calls.run_id='r1'":          "please repair r1",
 		"SELECT writer FROM tickets WHERE ticket_id='" + p.bug + "'":                                    "operator", // though a run claimed and noted it
+		"SELECT body||flow||writer FROM messages WHERE run_id='r1'":                                     "hello from r1fixrun",
 		"SELECT writer||run_id FROM notes":                                                              "runr1",
 		"SELECT group_concat(kind) FROM events WHERE ticket_id='" + p.bug + "'":                         "create,claim,note",
 		"SELECT value FROM tickets, json_each(labels)":                                                  "approved",
@@ -130,7 +134,7 @@ func TestHoldoutRunsAreHiddenFromRuns(t *testing.T) {
 	p := populated(t)
 	p.InRun = true
 	m := open(t, p.Options)
-	for _, v := range []string{"runs", "steps", "calls", "findings", "prompts"} {
+	for _, v := range []string{"runs", "steps", "calls", "findings", "prompts", "messages"} {
 		if n := one(t, m, "SELECT count(*) FROM "+v); n != int64(1) {
 			t.Errorf("%s has %v rows", v, n)
 		}
@@ -400,7 +404,7 @@ func TestDescribeMatchesTheTables(t *testing.T) {
 	m := open(t, p.Options)
 	tables, err := m.Describe(t.Context())
 	check(t, err)
-	if len(tables) != 10 {
+	if len(tables) != 11 {
 		t.Fatal(tables)
 	}
 	for _, x := range tables {
