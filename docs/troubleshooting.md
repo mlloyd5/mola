@@ -39,7 +39,7 @@ These commands change nothing in your project and call no model:
 mola: "/path/to/directory" has no mola.yaml; run this in the project directory or pass -C <project dir>
 ```
 
-You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `findings` and `finding` say so. **The other commands take such a directory as an empty project**, without an error, since a project can also have only `flows/`:
+You are in the wrong directory. Only `ticket`, `plan`, `advance`, `memory`, `board`, `findings` and `finding` say so. **The other commands take such a directory as an empty project**, without an error, since a project can also have only `flows/`:
 
 | What you see | Command |
 |---|---|

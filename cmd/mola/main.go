@@ -83,7 +83,8 @@ Commands:
   memory <command>       search and query what was recorded: describe, search,
                          query (mola memory help)
   board <command>        messages between agents, and who works on what: post,
-                         read, claim, done, reopen, claims, topics (mola board help)
+                         read, add, claim, done, release, reopen, claims, topics
+                         (mola board help)
   findings [-run ID] [-status S] [-n N] [-json]  what reviewers found
   finding <command>      show, reproduce, confirm or dismiss one (mola finding help)
   purge -prompts [-before YYYY-MM-DD] [-yes]  delete saved prompt text, keep hashes
