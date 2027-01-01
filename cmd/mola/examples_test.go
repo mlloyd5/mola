@@ -241,3 +241,34 @@ func TestExampleReadmes(t *testing.T) {
 		})
 	}
 }
+
+// The swarm takes only pages that a worker of this run finished without failing.
+func TestSwarmTakesOnlyGoodPages(t *testing.T) {
+	for _, c := range []struct{ name, worker, status string }{
+		// In the first round, two of three write bad pages, call them done, and fail.
+		{"failed workers", `test "$MOLA_ITERATION$MOLA_BRANCH_INDEX" != 12 || sleep 2
+sh scripts/good.sh || exit 1
+test "$MOLA_ITERATION" != 1 || test "$MOLA_BRANCH_INDEX" = 2 || { for p in out/*.md; do echo BAD >"$p"; done; exit 1; }
+`, "succeeded"},
+		{"no pages", "sh scripts/good.sh && rm -f out/*.md\n", "limit"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := exampleCopy(t, "swarm")
+			err := os.Rename(filepath.Join(dir, "scripts/worker.sh"), filepath.Join(dir, "scripts/good.sh"))
+			if err == nil {
+				err = os.WriteFile(filepath.Join(dir, "scripts/worker.sh"), []byte("set -eu\n"+c.worker), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := exampleShell(t)(dir, commitAll+`mkdir docs && for n in clamp repeat slug; do echo "OLD → 1" >docs/$n.md; done
+mola run swarm; echo; mola runs; cat docs/*.md; mola board topics | while read -r topic _; do mola board read "$topic" -kind objection; done 2>&1`)
+			old := strings.Count(out, "OLD")
+			if !strings.Contains(out, " "+c.status+" ") || !strings.Contains(out, "No page of it was left") || strings.Contains(out, "BAD") ||
+				c.status == "succeeded" && old != 0 || c.status == "limit" && old != 3 {
+				t.Fatal(out)
+			}
+		})
+	}
+}
