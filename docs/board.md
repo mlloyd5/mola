@@ -52,7 +52,7 @@ mola board add plans parser printer cache
 
 `add` names the pieces in advance, for example in a shell step before the workers start. Without it, an agent can claim any name, and the board only knows the pieces that somebody has claimed.
 
-- A claim ends with the step of the agent that has it, when its run ends, or after `-for`, whichever is first. So an agent that crashed doesn't keep a piece for ever. In a parallel step, that is when the whole step is over, not just the branch.
+- A claim ends with the step of the agent that has it, when its run ends, or after `-for` and up to 2 seconds more, whichever is first. So an agent that crashed doesn't keep a piece for ever. In a parallel step, that is when the whole step is over, not just the branch.
 - **An agent in a run has one piece of a topic at a time.** Otherwise the first one could take them all, and the others would have nothing to do. It has to finish its piece, or give it back with `release`, before it claims the next. You can claim several from your own shell.
 - Claiming your own piece again sets a new time.
 - `claim` also shows an agent the messages of others that are new since its last `read` or `claim` of the topic, so that it starts with what they found out.
@@ -64,7 +64,7 @@ A claim says who works on what. It doesn't lock files: agents that edit still ne
 
 ## Messages about a ticket
 
-A message remembers its ticket, so that you can find it long after the run. Nobody has to name it: a message in a run that a ticket started is about that ticket, and an answer or objection is about the ticket of the message it refers to. `post -ticket ID` says so for any other message. A run that works on several tickets should do that too.
+A message remembers its ticket, so that you can find it long after the run. Nobody has to name it: a message in a run that a ticket started is about that ticket, and an answer or objection is about the ticket of the message it refers to, unless its author [may not read](#limits) that one. `post -ticket ID` says so for any other message. A run that works on several tickets should do that too.
 
 ```bash
 mola board read -ticket demo-0a28

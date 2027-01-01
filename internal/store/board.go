@@ -111,6 +111,8 @@ type Reader struct {
 // readable selects the rows x that the reader (run, own only) may see.
 const readable = ` (?='' OR x.run_id=? OR (NOT ? AND NOT EXISTS(SELECT 1 FROM run_profiles p WHERE p.run_id=x.run_id AND p.holdout))) `
 
+func (a Author) reader() Reader { return Reader{RunID: a.RunID, OwnOnly: a.OwnOnly} }
+
 func (r Reader) args() []any { return []any{r.RunID, r.RunID, r.OwnOnly} }
 
 // abandoned is whether nobody works on the claim x any more: its time is up,
@@ -197,7 +199,7 @@ func (s *Store) boardWrite(ctx context.Context, by Author, fn func(*sql.Tx) erro
 func addMessage(ctx context.Context, tx *sql.Tx, by Author, m Message) (int64, error) {
 	res, err := tx.ExecContext(ctx, `INSERT INTO messages(topic,kind,piece,ticket,reply_to,body,run_id,seq,branch,step,agent,at)
  VALUES(?,?,?,coalesce(nullif(?,''),(SELECT nullif(ticket,'') FROM messages x WHERE id=? AND`+readable+`),(SELECT `+issueOf("event")+` FROM runs WHERE id=?),''),?,?,?,?,?,?,?,?)`,
-		slices.Concat([]any{m.Topic, m.Kind, m.Piece, m.Ticket, m.ReplyTo}, Reader{RunID: by.RunID, OwnOnly: by.OwnOnly}.args(),
+		slices.Concat([]any{m.Topic, m.Kind, m.Piece, m.Ticket, m.ReplyTo}, by.reader().args(),
 			[]any{by.RunID, m.ReplyTo, m.Body, by.RunID, by.Seq, by.Branch, by.Step, by.Agent, now()})...)
 	if err != nil {
 		return 0, err
@@ -291,9 +293,8 @@ func checkPieceCount(ctx context.Context, tx *sql.Tx, topic string) error {
 	return nil
 }
 
-// ClaimPiece gives by the piece for as long as its step runs, but at most for d,
-// rounded up by less than two seconds.
-// Claiming one's own piece again sets a new time. It returns ErrTaken or
+// ClaimPiece gives by the piece for as long as its step runs, but at most for d
+// and less than two seconds more. Claiming one's own piece again sets a new time. It returns ErrTaken or
 // ErrDone if there is nothing to claim, and ErrHolding if by has an unfinished
 // piece of the topic: an agent that took all of them would leave the others
 // without work. The operator can have several, since anyone may be behind it.
@@ -322,7 +323,7 @@ func (s *Store) ClaimPiece(ctx context.Context, by Author, topic, key string, d 
 		if n, err := res.RowsAffected(); err != nil {
 			return err
 		} else if n == 0 {
-			return s.heldBy(ctx, tx, topic, key)
+			return s.heldBy(ctx, tx, by, topic, key)
 		}
 		if by.RunID != "" {
 			var other string
@@ -353,7 +354,7 @@ func (s *Store) ReleasePiece(ctx context.Context, by Author, topic, key string) 
 		if n, err := res.RowsAffected(); err != nil {
 			return err
 		} else if n == 0 {
-			return s.heldBy(ctx, tx, topic, key)
+			return s.heldBy(ctx, tx, by, topic, key)
 		}
 		return nil
 	})
@@ -370,23 +371,33 @@ func (s *Store) Seen(ctx context.Context, by Author, topic string) (last int64, 
 	return last, err == nil, err
 }
 
-// SetSeen remembers that by has read the topic up to the message last.
+// SetSeen remembers that by has read the topic up to the message last. It keeps
+// no name that a message couldn't have as its topic.
 func (s *Store) SetSeen(ctx context.Context, by Author, topic string, last int64) error {
+	if s.checkNewTopic(topic) != nil {
+		return nil
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO board_seen(topic,run_id,seq,branch,last) VALUES(?,?,?,?,?)
  ON CONFLICT(topic,run_id,seq,branch) DO UPDATE SET last=max(last,excluded.last)`, topic, by.RunID, by.Seq, by.Branch, last)
 	return err
 }
 
-// heldBy is the error for a piece that by can't have.
-func (s *Store) heldBy(ctx context.Context, tx *sql.Tx, topic, key string) error {
+// heldBy is the error for a piece that by can't have. It names the message with
+// the result only if by may read it.
+func (s *Store) heldBy(ctx context.Context, tx *sql.Tx, by Author, topic, key string) error {
 	var done int64
 	var at string
-	err := tx.QueryRowContext(ctx, "SELECT done,at FROM board_claims WHERE topic=? AND key=?", topic, key).Scan(&done, &at)
+	var visible bool
+	err := tx.QueryRowContext(ctx, "SELECT done,at,"+readable+"FROM board_claims x WHERE topic=? AND key=?",
+		append(by.reader().args(), topic, key)...).Scan(&done, &at, &visible)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && at == "" {
 		return fmt.Errorf("nobody has claimed %q in topic %s", key, topic)
 	}
 	if err != nil {
 		return err
+	}
+	if done != 0 && !visible {
+		return fmt.Errorf("%q is %w", key, ErrDone)
 	}
 	if done != 0 {
 		return fmt.Errorf("%q is %w: message %d", key, ErrDone, done)
@@ -419,7 +430,7 @@ func (s *Store) FinishPiece(ctx context.Context, by Author, topic, key, result s
 		if n, err := res.RowsAffected(); err != nil {
 			return err
 		} else if n == 0 {
-			return s.heldBy(ctx, tx, topic, key)
+			return s.heldBy(ctx, tx, by, topic, key)
 		}
 		return nil
 	})
@@ -577,8 +588,9 @@ func (s *Store) Pieces(ctx context.Context, r Reader, topic string) ([]PieceClai
 		}
 		if r.OwnOnly && c.RunID != r.RunID {
 			c = PieceClaim{Key: c.Key, State: c.State, Author: Author{Branch: -1}}
+		} else {
+			c.Expires = time.Unix(expires, 0).UTC().Format(time.RFC3339)
 		}
-		c.Expires = time.Unix(expires, 0).UTC().Format(time.RFC3339)
 		out = append(out, c)
 	}
 	return out, rows.Err()

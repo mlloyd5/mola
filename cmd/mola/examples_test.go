@@ -242,15 +242,24 @@ func TestExampleReadmes(t *testing.T) {
 	}
 }
 
-// The swarm takes only pages that a worker of this run finished without failing.
+// The swarm takes only pages that a worker of this run finished without failing,
+// and keeps the last one that the council didn't reject.
 func TestSwarmTakesOnlyGoodPages(t *testing.T) {
-	for _, c := range []struct{ name, worker, status string }{
-		// In the first round, two of three write bad pages, call them done, and fail.
-		{"failed workers", `test "$MOLA_ITERATION$MOLA_BRANCH_INDEX" != 12 || sleep 2
+	const noPage = "No page of it was left"
+	for _, c := range []struct{ name, worker, council, status, board string }{
+		{"failed workers", `# In the first round, two of three write bad pages, call them done, and fail.
+test "$MOLA_ITERATION$MOLA_BRANCH_INDEX" != 12 || sleep 2
 sh scripts/good.sh || exit 1
 test "$MOLA_ITERATION" != 1 || test "$MOLA_BRANCH_INDEX" = 2 || { for p in out/*.md; do echo BAD >"$p"; done; exit 1; }
-`, "succeeded"},
-		{"no pages", "sh scripts/good.sh && rm -f out/*.md\n", "limit"},
+`, "", "succeeded", noPage},
+		{"no pages", "sh scripts/good.sh && rm -f out/*.md\n", "", "limit", noPage},
+		// The council rejects a page, and the next worker leaves none.
+		{"rejected page", "sh scripts/good.sh\ntest $MOLA_ITERATION != 8 || rm -f out/*.md\n", "", "succeeded", noPage},
+		// Accepted in the third round. Nobody asked for the other file.
+		{"two objections", "sh scripts/good.sh && echo STRAY >out/README.md\n",
+			`if test $MOLA_ITERATION -lt 19; then echo '{"verdict": "object", "piece": "clamp", "reason": "Not yet."}'
+else echo '{"verdict": "accept", "piece": "none", "reason": "Fine."}'; fi
+`, "succeeded", "Not yet."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -259,14 +268,20 @@ test "$MOLA_ITERATION" != 1 || test "$MOLA_BRANCH_INDEX" = 2 || { for p in out/*
 			if err == nil {
 				err = os.WriteFile(filepath.Join(dir, "scripts/worker.sh"), []byte("set -eu\n"+c.worker), 0o600)
 			}
+			if err == nil && c.council != "" {
+				err = os.WriteFile(filepath.Join(dir, "scripts/council.sh"), []byte(c.council), 0o600)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			out := exampleShell(t)(dir, commitAll+`mkdir docs && for n in clamp repeat slug; do echo "OLD → 1" >docs/$n.md; done
+			out := exampleShell(t)(dir, commitAll+`mkdir docs && echo KEEP >docs/README.md && for n in clamp repeat slug; do echo "OLD → 1" >docs/$n.md; done
 mola run swarm; echo; mola runs; cat docs/*.md; mola board topics | while read -r topic _; do mola board read "$topic" -kind objection; done 2>&1`)
-			old := strings.Count(out, "OLD")
-			if !strings.Contains(out, " "+c.status+" ") || !strings.Contains(out, "No page of it was left") || strings.Contains(out, "BAD") ||
-				c.status == "succeeded" && old != 0 || c.status == "limit" && old != 3 {
+			old := 0
+			if c.status == "limit" {
+				old = 3
+			}
+			if !strings.Contains(out, " "+c.status+" ") || !strings.Contains(out, c.board) || strings.Count(out, "OLD") != old ||
+				strings.Contains(out, "BAD") || strings.Contains(out, "STRAY") || !strings.Contains(out, "KEEP") {
 				t.Fatal(out)
 			}
 		})

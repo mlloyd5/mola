@@ -322,6 +322,10 @@ func TestBoardRefuses(t *testing.T) {
 	if _, err := s.AddPieces(ctx, boardOperator, key, []string{"k"}); err == nil || s.ClaimPiece(ctx, boardOperator, key, "k", time.Hour) == nil {
 		t.Error("a secret is the name of a topic")
 	}
+	wantErr(t, s.SetSeen(ctx, worker("r1", 1, 0), key, 0), nil)
+	if _, any, err := s.Seen(ctx, worker("r1", 1, 0), key); any || err != nil {
+		t.Error("reading a topic stored its name", err)
+	}
 	for _, d := range []time.Duration{0, MaxClaim + time.Second} {
 		if s.ClaimPiece(ctx, boardOperator, "t", "k", d) == nil {
 			t.Error("claimed for", d)
@@ -429,8 +433,20 @@ func TestPiecesOfOthersWithoutMemory(t *testing.T) {
 	wantErr(t, s.ClaimPiece(ctx, worker("r2", 1, 0), "t", "own", time.Hour), nil)
 	list, err := s.Pieces(ctx, Reader{RunID: "r2", OwnOnly: true}, "t")
 	wantErr(t, err, nil)
-	if len(list) != 3 || list[0].State != "free" || list[1].RunID != "r2" || list[2].State != "claimed" || list[2].Author != (Author{Branch: -1}) || list[2].At != "" {
+	if len(list) != 3 || list[0].State != "free" || list[1].RunID != "r2" || list[2].State != "claimed" || list[2].Author != (Author{Branch: -1}) || list[2].At != "" || list[2].Expires != "" || list[1].Expires == "" {
 		t.Fatalf("%+v", list)
+	}
+
+	// Nor does a refusal tell which message has the result.
+	id, err := s.FinishPiece(ctx, worker("r1", 1, 0), "t", "taken", "result")
+	wantErr(t, err, nil)
+	for off, want := range map[bool]bool{true: false, false: true} {
+		by := worker("r2", 1, 1)
+		by.OwnOnly = off
+		err = s.ClaimPiece(ctx, by, "t", "taken", time.Hour)
+		if wantErr(t, err, ErrDone); strings.Contains(err.Error(), fmt.Sprint("message ", id)) != want {
+			t.Error(off, err)
+		}
 	}
 }
 

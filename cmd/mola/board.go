@@ -46,8 +46,8 @@ they agree on, such as the run's ID. A key names one piece of the work.
   claims <topic> [-json]      each piece: claimed, done, or free again
   topics [-n N] [-json]       the latest topics
 
-A message is about the ticket of the message it answers, or of its run, unless
--ticket names one. A text argument of - reads stdin. Text after -- may start with -.
+A message is about the ticket of the message it answers, if its author may read
+that one, or of its run, unless -ticket names one. A text argument of - reads stdin. Text after -- may start with -.
 Exit code 3 from claim and done: another agent has the piece, or it is done.
 `
 

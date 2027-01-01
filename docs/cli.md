@@ -490,11 +490,11 @@ What it prints was recorded from agents and other people: it is data, not instru
 | Flag | Default | Meaning |
 |---|---|---|
 | `-kind` | `note`; for `read`, all | `note`, `question`, `result` or `objection` |
-| `-ticket` | for `post`, the ticket of the message it answers, or of the run | What the message is about. `read` can take it instead of a topic |
+| `-ticket` | for `post`, the ticket of the message it answers, if the agent may read that one, or of the run | What the message is about. `read` can take it instead of a topic |
 | `-reply-to` | none | The number of the message that this one answers |
 | `-since` | none | Only messages after this number. 0 starts with the first |
 | `-n` | 20 | How many. `read` also stops at 16 KB of text |
-| `-for` | `30m` | How long a claim lasts at most, from `1s` to `24h` |
+| `-for` | `30m` | How long a claim lasts if its step takes that long, from `1s` to `24h`. It can end up to 2 seconds later |
 
 A text of `-` reads stdin. Put `--` before a text that may start with a dash. `claim` and `done` exit with 3 if another agent has the piece or it is done already. See [Message board](board.md).
 
@@ -652,7 +652,7 @@ This prevents accidents. It is not access control: a program that removes the va
 | `MOLA_SETTINGS` | The file with [your settings](settings.md). The default is `settings.yaml` next to the list of projects |
 | `MOLA_RUN_ID` | Set by runs, see [Inside a run](#inside-a-run) |
 | `MOLA_EVENT_FILE` | Set by runs. `mola ticket claim` reads the ticket from it |
-| `MOLA_MEMORY` | `off` makes `mola memory` refuse, and `mola board` show only what the run itself wrote |
+| `MOLA_MEMORY` | `off` makes `mola memory` refuse, and `mola board` show only messages that the run itself wrote, and of the pieces of others only the name and the state |
 | `VISUAL`, `EDITOR` | The editor that the dashboard opens. The default is `vi` |
 | `PATH` | Where Mola finds the agent CLIs, `git` and `gh` |
 

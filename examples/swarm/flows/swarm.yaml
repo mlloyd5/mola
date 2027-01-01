@@ -1,5 +1,5 @@
 description: Workers divide the work among themselves, and a council accepts or reopens it
-limits: {max_steps: 20}
+limits: {max_steps: 30}
 steps:
   work:
     # Nobody assigns anything. Each worker takes pieces from the board until
@@ -41,9 +41,10 @@ steps:
       pages=$MOLA_RUN_DIR/pages
       mkdir -p "$pages"
       {{ range .Steps.work.Branches }}
-      for page in {{ quote .Workdir }}/out/*.md; do
-        test -f "$page" || continue
-        {{ if .Error }}rm -f "$pages/$(basename "$page")"{{ else }}cp "$page" "$pages/"{{ end }}
+      for file in lib/*.sh; do
+        page=$(basename "$file" .sh).md
+        test -f {{ quote .Workdir }}/out/"$page" || continue
+        {{ if .Error }}rm -f "$pages/$page"{{ else }}cp {{ quote .Workdir }}/out/"$page" "$pages/"{{ end }}
       done
       {{ end }}
     next: complete
@@ -90,11 +91,16 @@ steps:
     next: done
   reopen:
     # `reopen` refuses a piece that isn't there or isn't done, so a council
-    # that makes up a name ends the run.
+    # that makes up a name ends the run. The rejected page goes, so that it can't
+    # pass for the next one.
     shell: |
       {
         {{ range .Steps.council.Branches }}
         printf '%s: %s\n' {{ quote .Agent }} {{ quote (truncate 300 (trim .Output)) }}
         {{ end }}
-      } | "$MOLA_BIN" board reopen "$MOLA_RUN_ID" {{ quote .Steps.council.JSON.piece }} -
+      } | "$MOLA_BIN" board reopen "$MOLA_RUN_ID" {{ quote .Steps.council.JSON.piece }} - || exit 1
+      for file in lib/*.sh; do
+        name=$(basename "$file" .sh)
+        test "$name" != {{ quote .Steps.council.JSON.piece }} || rm -f "$MOLA_RUN_DIR/pages/$name.md"
+      done
     next: work

@@ -350,6 +350,9 @@ func TestBoardWithoutMemory(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	// It doesn't get its own messages as news, but learns what it can claim.
+	if _, err := board("post", "t", "of its own"); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := board("claim", "t", "mine"); err != nil || out != "mine is yours for 30m0s\n" {
 		t.Fatal(out, err)
 	}
