@@ -199,7 +199,7 @@ func TestAttention(t *testing.T) {
 	c.check(db.StartRun(ctx, run, claim.Token))
 	fin := time.Now()
 	run.Status, run.Error, run.FinishedAt = store.StatusFailed, "timed out", &fin
-	c.check(db.Finalize(ctx, run, nil, true))
+	c.check(db.Finalize(ctx, run, nil, true, nil))
 
 	c.create("web", ticketdb.New{Title: "Odd type", Type: "chore", Labels: []string{"approved"}})
 	c.create("web", ticketdb.New{Title: "Draft", Type: "task"})

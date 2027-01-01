@@ -188,8 +188,9 @@ func TestExampleReadmes(t *testing.T) {
 	for _, name := range exampleNames(t) {
 		b, err := os.ReadFile(filepath.Join(examplesDir, name, "README.md"))
 		readme, _, _ := strings.Cut(string(b), realAgents)
-		// The older READMEs have only commands to pick from.
-		if err != nil || !strings.Contains(readme, "$(mktemp -d)") {
+		// The older READMEs have only commands to pick from. That of accept waits
+		// for two minutes, and TestAcceptExample doesn't.
+		if err != nil || !strings.Contains(readme, "$(mktemp -d)") || name == "accept" {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {

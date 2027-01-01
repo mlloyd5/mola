@@ -46,6 +46,7 @@ type Run struct {
 	Flow       string
 	EventID    string
 	Event      string // JSON
+	Outer      string // the run that a step of started this one, or ""
 	Status     string
 	Error      string
 	CostUSD    float64
@@ -243,8 +244,8 @@ func (s *Store) StartRun(ctx context.Context, r *Run, token string) error {
 			return errors.New("delivery lease lost before start")
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO runs(id, flow, event_id, event, status, started_at) VALUES(?,?,?,?,?,?)`,
-		r.ID, r.Flow, r.EventID, s.Secrets.RedactJSON(r.Event), r.Status, r.StartedAt.UTC().Format(ts))
+	_, err = tx.ExecContext(ctx, `INSERT INTO runs(id, flow, event_id, event, outer_run, status, started_at) VALUES(?,?,?,?,?,?,?)`,
+		r.ID, r.Flow, r.EventID, s.Secrets.RedactJSON(r.Event), r.Outer, r.Status, r.StartedAt.UTC().Format(ts))
 	if err != nil {
 		return err
 	}
@@ -270,11 +271,11 @@ func (s *Store) StartRun(ctx context.Context, r *Run, token string) error {
 }
 
 func (s *Store) FinishRun(ctx context.Context, r *Run) error {
-	return s.Finalize(ctx, r, nil, false)
+	return s.Finalize(ctx, r, nil, false, nil)
 }
 
 // Finalize commits status, settlement and delivery outcome together.
-func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64, interrupted bool) error {
+func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64, interrupted bool, accepted *Acceptance) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -308,6 +309,11 @@ func (s *Store) Finalize(ctx context.Context, r *Run, rewards map[int64]float64,
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE inbox SET state=?,deadline=0,token='' WHERE run_id=? AND state='running'", outcome, r.ID); err != nil {
 		return err
+	}
+	if accepted != nil {
+		if err := addAcceptance(ctx, tx, *accepted); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -453,14 +459,14 @@ func (s *Store) GetRun(ctx context.Context, id string) (*Run, []StepRecord, erro
 type scanner interface{ Scan(...any) error }
 
 // runColumns are what scanRun reads from runs r.
-const runColumns = `r.id,r.flow,r.event_id,r.event,r.status,r.error,r.cost_usd,r.steps,r.started_at,r.finished_at,
+const runColumns = `r.id,r.flow,r.event_id,r.event,r.outer_run,r.status,r.error,r.cost_usd,r.steps,r.started_at,r.finished_at,
  NOT EXISTS(SELECT 1 FROM invocations i WHERE i.run_id=r.id AND NOT i.cost_known)`
 
 func scanRun(sc scanner) (*Run, error) {
 	var r Run
 	var start string
 	var fin sql.NullString
-	if err := sc.Scan(&r.ID, &r.Flow, &r.EventID, &r.Event, &r.Status, &r.Error, &r.CostUSD, &r.Steps, &start, &fin, &r.CostKnown); err != nil {
+	if err := sc.Scan(&r.ID, &r.Flow, &r.EventID, &r.Event, &r.Outer, &r.Status, &r.Error, &r.CostUSD, &r.Steps, &start, &fin, &r.CostKnown); err != nil {
 		return nil, err
 	}
 	r.StartedAt, _ = time.Parse(ts, start)

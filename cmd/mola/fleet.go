@@ -302,7 +302,7 @@ func (s *site) addEnds(ctx context.Context, st *store.Store, rows []routeRow) er
 		if err != nil {
 			return err
 		}
-		rows[i].ended = ending(r.run, seen)
+		rows[i].ended, rows[i].accepted = ending(r.run, seen), seen.accept
 	}
 	return nil
 }
@@ -484,6 +484,9 @@ func (r routeRow) reason() string {
 	case workCut:
 		return "run " + r.run.ID + " lost its worker; make sure that it stopped and check what it did"
 	case workReview:
+		if r.accepted != "" {
+			return "run " + r.run.ID + " finished; " + r.accepted
+		}
 		return r.finished() + "; check its work"
 	case workFailed:
 		return whyEnded(r.run)

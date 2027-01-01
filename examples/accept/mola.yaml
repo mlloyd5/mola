@@ -1,0 +1,21 @@
+# Small bugs that Mola approves, fixes, checks and closes without asking. No API
+# key or model calls: scripts stand in for the agents.
+#
+# What it may decide by itself isn't here but in settings.yaml. Without that
+# file you approve and close every ticket yourself.
+agents:
+  author:   {harness: author}
+  reviewer: {harness: reviewer}
+
+harnesses:
+  author:   {command: [sh, scripts/author.sh]}
+  reviewer: {command: [sh, scripts/reviewer.sh]}
+
+checks:
+  tests: {run: 'for t in tests/*.sh; do sh "$t" || { echo "$t failed"; exit 1; }; done', timeout: 1m}
+
+tickets: {prefix: demo}
+
+routes:
+  - match: {type: bug}
+    flow: fix

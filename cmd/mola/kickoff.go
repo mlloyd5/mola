@@ -144,9 +144,9 @@ func (r routeRow) startable() bool {
 
 // approvable reports whether r is unapproved for the flow it goes to, which
 // for a blocked ticket its state doesn't say.
-func (r routeRow) approvable(label string) bool {
+func (r routeRow) approvable(p *config.Project) bool {
 	return r.t.Status == ticketdb.StatusOpen && r.t.Assignee == "" && r.Decision.Flow != "" && r.Decision.State != ticket.Triaging &&
-		(!slices.Contains(r.t.Labels, label) || r.t.ApprovedFlow != r.Decision.Flow)
+		!r.t.Approved(p, r.Decision.Flow)
 }
 
 // held says why r can't start and what to do about it, or "" if it can.
@@ -237,7 +237,11 @@ func (o operator) advances(r routeRow) bool {
 	if len(o.p.Tickets.Stages) == 0 || r.t.Status != ticketdb.StatusInProgress {
 		return false
 	}
-	_, _, _, err := nextStage(o.p, r.t, r.run)
+	flow := ""
+	if r.run != nil {
+		flow = r.run.Flow
+	}
+	_, _, _, err := ticket.NextStage(o.p, r.t, flow)
 	return err == nil
 }
 
@@ -270,7 +274,7 @@ func (o operator) begin(ctx context.Context, now, later []routeRow) (jobs []*job
 	}
 	defer src.Close()
 	approve := func(r routeRow) bool {
-		if !r.approvable(o.p.Tickets.ApproveLabel) {
+		if !r.approvable(o.p) {
 			return true
 		}
 		// The guard is the revision and the flow that were shown.
@@ -371,7 +375,7 @@ func (o operator) startQuestion(now, later []routeRow) string {
 // unapproved counts the rows that a start would approve.
 func (o operator) unapproved(rows []routeRow) (n int) {
 	for _, r := range rows {
-		if r.approvable(o.p.Tickets.ApproveLabel) {
+		if r.approvable(o.p) {
 			n++
 		}
 	}
@@ -445,7 +449,7 @@ func (c *ticketCmd) start(ctx context.Context, args []string) error {
 		o.printf("filed by %s; read it with mola ticket show %s\n", displayName(t.CreatedBy), id)
 	}
 	one := []routeRow{r}
-	return o.launchShown(ctx, one, nil, *dry, *yes || !r.approvable(c.p.Tickets.ApproveLabel))
+	return o.launchShown(ctx, one, nil, *dry, *yes || !r.approvable(c.p))
 }
 
 // introduce prints which ticket would start, and the flow its route picks.

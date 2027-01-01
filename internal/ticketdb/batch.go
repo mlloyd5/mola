@@ -12,12 +12,13 @@ import (
 	"github.com/mlloyd5/mola/internal/ticket"
 )
 
-// Batch is several of the operator's changes, written together or not at all.
+// Batch is several changes by one actor, written together or not at all.
 // Each method keeps the rules of the Store method with its name: it moves the
 // ticket's revision, records one event and scans the text it stores. An error
 // from any of them ends the batch.
 type Batch struct {
 	s    *Store
+	by   Actor
 	tx   *sql.Tx
 	mark map[string]any
 	err  error
@@ -31,12 +32,16 @@ func (s *Store) Batch(ctx context.Context, by Actor, mark map[string]any, fn fun
 	if err := operatorOnly(by, "change several"); err != nil {
 		return err
 	}
+	return s.batch(ctx, by, mark, fn)
+}
+
+func (s *Store) batch(ctx context.Context, by Actor, mark map[string]any, fn func(*Batch) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return dbError(err)
 	}
 	defer tx.Rollback()
-	b := &Batch{s: s, tx: tx, mark: mark}
+	b := &Batch{s: s, by: by, tx: tx, mark: mark}
 	// A failed change may have written part of itself.
 	if err := fn(b); err != nil {
 		return err
@@ -62,7 +67,7 @@ func (b *Batch) tryChange(ctx context.Context, id string, g ticket.Guard, kind s
 	if _, err := b.tx.ExecContext(ctx, "SAVEPOINT one"); err != nil {
 		return err
 	}
-	_, err := b.s.changeIn(ctx, b.tx, id, g, Operator, kind, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
+	_, err := b.s.changeIn(ctx, b.tx, id, g, b.by, kind, func(tx *sql.Tx, t *Ticket) (map[string]any, error) {
 		data, err := fn(tx, t)
 		if data == nil {
 			data = map[string]any{}
@@ -86,9 +91,9 @@ func (b *Batch) Create(ctx context.Context, n New) (Ticket, error) {
 	if b.err != nil {
 		return Ticket{}, b.err
 	}
-	t, err := b.s.prepare(Operator, n)
+	t, err := b.s.prepare(b.by, n)
 	if err == nil {
-		t, err = b.s.create(ctx, b.tx, Operator, t, n.Blocks)
+		t, err = b.s.create(ctx, b.tx, b.by, t, n.Blocks)
 	}
 	b.err = err
 	return t, err
@@ -102,7 +107,7 @@ func (b *Batch) AddLabel(ctx context.Context, id, label string) error {
 	if label == "" {
 		b.err = errors.New("a label can't be empty")
 	}
-	return b.change(ctx, id, ticket.Guard{}, "label", []string{label}, b.s.label(ctx, label, b.s.flowNow))
+	return b.change(ctx, id, ticket.Guard{}, "label", []string{label}, b.s.label(ctx, b.by, label, b.s.flowNow))
 }
 
 func (b *Batch) RemoveLabel(ctx context.Context, id, label string) error {
@@ -110,12 +115,12 @@ func (b *Batch) RemoveLabel(ctx context.Context, id, label string) error {
 }
 
 func (b *Batch) Link(ctx context.Context, id, kind, other string) error {
-	if err := b.s.checkLinkKind(Operator, kind); err != nil {
+	if err := b.s.checkLinkKind(b.by, kind); err != nil {
 		b.err = err
 	} else if id == other {
 		b.err = errors.New("a ticket can't link to itself")
 	}
-	return b.change(ctx, id, ticket.Guard{}, "link", nil, b.s.link(ctx, Operator, id, kind, other))
+	return b.change(ctx, id, ticket.Guard{}, "link", nil, b.s.link(ctx, b.by, id, kind, other))
 }
 
 func (b *Batch) Unlink(ctx context.Context, id, kind, other string) error {
@@ -182,7 +187,7 @@ func (s *Store) Advance(ctx context.Context, by Actor, id string, g ticket.Guard
 		return Ticket{}, err
 	}
 	var out Ticket
-	err := s.Batch(ctx, by, nil, func(b *Batch) error {
+	err := s.batch(ctx, by, nil, func(b *Batch) error {
 		err := b.change(ctx, id, g, "release", []string{to}, func(_ *sql.Tx, t *Ticket) (map[string]any, error) {
 			return s.advance(t, from, to)
 		})
@@ -195,7 +200,7 @@ func (s *Store) Advance(ctx context.Context, by Actor, id string, g ticket.Guard
 		if err := s.approvable(ctx, out, flow); err != nil {
 			return err
 		}
-		err = b.change(ctx, id, ticket.Guard{}, "label", nil, s.label(ctx, s.approveLabel,
+		err = b.change(ctx, id, ticket.Guard{}, "label", nil, s.label(ctx, by, s.approveLabel,
 			func(context.Context, Ticket) (string, error) { return flow, nil }))
 		if err != nil {
 			return err

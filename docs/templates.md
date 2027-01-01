@@ -31,8 +31,8 @@ The step prints `Ada is run 20261225-093203-76b1a0`.
 | `prompt`, and the file of `prompt_file` | `run` of a hook or check |
 | `shell`, `gate` and `score` | `verify` of an experiment |
 | `judge_prompt` and `score` of a parallel step | `command` of a trigger |
-| `workdir` of an agent, step or branch | `args` and `env` of an agent |
-| `review_input` | paths in `repos` |
+| `workdir` of an agent, step, branch or accept step | `args` and `env` of an agent |
+| `review_input` and `review_base` | paths in `repos` |
 | `check` of a hook | everything else in `mola.yaml` |
 
 The `command` of a [harness](configuration.md#harnesses) is a template with fields of its own.

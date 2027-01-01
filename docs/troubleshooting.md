@@ -274,7 +274,7 @@ The score didn't get better for as many visits in a row as the step's `patience`
 
 | ROUTE | Why it doesn't run | What to do |
 |---|---|---|
-| `unapproved (fix)` | You haven't approved it for this flow | `mola ticket start <ticket>`, or add the approval label |
+| `unapproved (fix)` | You haven't approved it for this flow, or your settings [no longer approve it](#your-settings-no-longer-approve-it) | `mola ticket start <ticket>`, or add the approval label |
 | `waiting (fix)` | It waits for another ticket, is deferred or is assigned | `mola ticket show <ticket>` names what it waits for. Close that first |
 | `waiting` | It is an epic, which never runs | Start the tickets in it |
 | `unrouted` | No rule matches | Add a route, or change the ticket's type or labels |
@@ -295,6 +295,30 @@ demo-cau2  task   2  unapproved (plan)  approved to run fix, but now goes to pla
 An approval is for one flow. The edit, or a changed rule or verdict, sends the ticket to another. Look at it, then add the label again or run `mola ticket start`.
 
 **An edit that doesn't change the flow keeps the approval.** The new text can then run without another question. To hold a ticket back, remove the label: `mola ticket label <ticket> approved -remove`. `mola plan apply` is stricter: it takes the approval from every ticket it changes.
+
+### `your settings no longer approve it`
+
+Your [settings](autonomy.md#approve-tickets) had approved the ticket, and don't any more: they or the ticket's type or labels changed, or `mola.yaml` did since `mola serve` started. Add the approval label to approve it yourself.
+
+### `needs a daily cap`
+
+```text
+mola: /home/me/.config/mola/settings.yaml: autonomy.approve needs a daily cap: set project_usd_per_day as well, or write autonomy.approve: never
+```
+
+Nobody looks at tickets that your settings approve before they cost money. Set [`project_usd_per_day`](settings.md#keys) next to it.
+
+### My settings don't approve a ticket
+
+Look at `mola settings` first. Then go through [the conditions](autonomy.md#approve-tickets). The usual ones: the ticket was changed less than two minutes ago, a run filed it, you took its approval away once, or the flow has no `max_objective_runs`.
+
+### `not accepted`
+
+An [accept step](autonomy.md#the-accept-step) didn't accept the work. `mola show <run-id>` has the reasons. The run is over: accept the work yourself with `mola ticket close`, or let it run again with `mola ticket release`.
+
+### Accepted, and the ticket is still open
+
+The project's checkout doesn't have the commit yet, so merge it. Or `autonomy.close` isn't `accepted`: see `mola settings`. If `mola show <run-id>` says that Mola leaves the ticket to you, it says why.
 
 ### `at limit`
 

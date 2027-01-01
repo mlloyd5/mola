@@ -156,6 +156,8 @@ type Ticket struct {
 	// event that recorded it: "" if there was no route then, or if nothing
 	// was recorded. An export has it in that event.
 	ApprovedFlow string `json:"-"`
+	// ApprovedBy is the actor of that event.
+	ApprovedBy string `json:"-"`
 }
 
 // Link is one of a ticket's links to another ticket.
@@ -176,14 +178,24 @@ type Event struct {
 }
 
 // Actor is who writes. Run is MOLA_RUN_ID, or "" for the operator.
-type Actor struct{ Run string }
+type Actor struct {
+	Run      string
+	settings bool
+}
 
 // Operator is anyone not started by a run: a terminal, the dashboard, or an
 // agent the operator started by hand.
 var Operator = Actor{}
 
+// Settings is Mola itself, when it does what the owner's settings.yaml allows.
+// It is neither a run nor the operator, so a ticket's history can tell.
+var Settings = Actor{settings: true}
+
 func (a Actor) String() string {
-	if a.Run == "" {
+	switch {
+	case a.settings:
+		return "settings"
+	case a.Run == "":
 		return "operator"
 	}
 	return ticket.ClaimPrefix + a.Run
@@ -395,8 +407,11 @@ const columns = `t.id, t.title, t.description, t.acceptance, t.type, t.priority,
 		(SELECT label FROM ticket_labels WHERE ticket_id = t.id ORDER BY label)),
 	(SELECT json_group_array(json_object('kind', kind, 'other', other_id)) FROM
 		(SELECT kind, other_id FROM ticket_links WHERE ticket_id = t.id ORDER BY kind, other_id)),
-	coalesce((SELECT json_extract(data, '$.approved_flow') FROM ticket_events
-		WHERE ticket_id = t.id AND json_type(data, '$.approved_flow') = 'text' ORDER BY revision DESC LIMIT 1), '')`
+	coalesce((SELECT json_extract(data, '$.approved_flow')` + lastApproval + `), ''),
+	coalesce((SELECT actor` + lastApproval + `), '')`
+
+const lastApproval = ` FROM ticket_events
+		WHERE ticket_id = t.id AND json_type(data, '$.approved_flow') = 'text' ORDER BY revision DESC LIMIT 1`
 
 // scanTicket reads the columns, then any extra ones the query added.
 func scanTicket(row interface{ Scan(...any) error }, extra ...any) (Ticket, error) {
@@ -404,7 +419,7 @@ func scanTicket(row interface{ Scan(...any) error }, extra ...any) (Ticket, erro
 	var labels, links string
 	err := row.Scan(append([]any{&t.ID, &t.Title, &t.Description, &t.Acceptance, &t.Type, &t.Priority, &t.Status,
 		&t.Assignee, &t.DeferUntil, &t.Revision, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt, &t.ClosedAt,
-		&labels, &links, &t.ApprovedFlow}, extra...)...)
+		&labels, &links, &t.ApprovedFlow, &t.ApprovedBy}, extra...)...)
 	if err != nil {
 		return Ticket{}, err
 	}

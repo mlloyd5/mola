@@ -33,6 +33,7 @@ Check the project with `mola validate`. If it warns that an agent works outside 
 |---|---|---|
 | [feature-delivery](#feature-delivery) | A plan, from tickets to reviewed commits | Git |
 | [guarded-change](#guarded-change) | Tests that send an agent back, and protected files | Git |
+| [accept](#accept) | Bugs that Mola approves, checks and closes by itself | Git |
 | [cross-review](#cross-review) | Another vendor's model reviews, and one round of fixes | Git |
 | [review](#review) | Three reviewers, and proof for what they find | Git |
 | [ticket-council](#ticket-council) | Agents that vote on where a ticket goes | nothing |
@@ -78,6 +79,26 @@ mola run shortcut
 ```
 
 [Files and full walk-through](https://github.com/mlloyd5/mola/tree/main/examples/guarded-change) · Guides: [Hooks and checks](hooks.md), [Agent limits](agent-limits.md)
+
+## accept
+
+Bugs with the label `auto-ok` need no word from you: Mola approves them, a script fixes them, another reviews the commit, the tests run, and the ticket closes. For the second bug the review finds a problem, so its ticket waits for you.
+
+```bash
+export MOLA_SETTINGS="$PWD/settings.yaml"
+mola ticket new "Greet people by their whole name" -type bug -label auto-ok
+mola ticket new "Say something without a name" -type bug -label auto-ok
+mola settings
+```
+
+Mola leaves a new ticket alone for two minutes, since its author may still be writing. After that:
+
+```bash
+mola poll fix
+mola ticket list -all
+```
+
+[Files and full walk-through](https://github.com/mlloyd5/mola/tree/main/examples/accept) · Guides: [Let Mola decide](autonomy.md), [Your settings](settings.md)
 
 ## cross-review
 

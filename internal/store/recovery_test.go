@@ -28,7 +28,7 @@ func TestReconcileAndAtomicSettlement(t *testing.T) {
 	pull, err := db.RecordPull(ctx, ArmPull{RunID: "r", Pool: "p", Arm: "a"})
 	check(err)
 	r.Status, r.FinishedAt = StatusSucceeded, &stamp
-	if err = db.Finalize(ctx, r, map[int64]float64{pull: 1, 999: 1}, false); err == nil {
+	if err = db.Finalize(ctx, r, map[int64]float64{pull: 1, 999: 1}, false, nil); err == nil {
 		t.Fatal("unknown pull settlement")
 	}
 	stored, err := db.LookupRun(ctx, "r")

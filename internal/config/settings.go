@@ -30,8 +30,11 @@ type OwnerSettings struct {
 	Autonomy  Autonomy `yaml:"autonomy"`
 }
 
-// Autonomy is what Mola may decide in the owner's place. It has no keys yet.
-type Autonomy struct{}
+// Autonomy is what Mola may decide in the owner's place.
+type Autonomy struct {
+	Approve *Approve `yaml:"approve"`
+	Close   *string  `yaml:"close"`
+}
 
 const capKey = "project_usd_per_day"
 
@@ -48,6 +51,19 @@ var ownerKeys = []ownerKey{
 			}
 			return fmt.Sprintf("$%.2f", *usd)
 		}),
+	newOwnerKey(approveKey, "never, or which tickets, such as {type: [bug], labels: [auto-ok]}",
+		func(s *OwnerSettings) **Approve { return &s.Autonomy.Approve }, &Approve{},
+		func(Approve) bool { return true }, both, (*Approve).String),
+	newOwnerKey(closeKey, "never or accepted",
+		func(s *OwnerSettings) **string { return &s.Autonomy.Close }, new(Never),
+		func(v string) bool { return v == Never || v == CloseAccepted },
+		func(a, b string) string {
+			if a == b {
+				return a
+			}
+			return Never
+		},
+		func(v *string) string { return *v }),
 }
 
 // ownerKey is one key, whatever the type of its value.
@@ -380,6 +396,10 @@ func (p *Project) resolve() (s, owner OwnerSettings, from []string, err error) {
 			from[i] = fromProject
 		}
 	}
+	// A cap in mola.yaml isn't enough: the project would decide what it may cost.
+	if err := owner.needsCap(); err != nil && s.Autonomy.Approve.Any() {
+		return Stricter(allOff(), p.Settings.Asks), allOff(), nil, fmt.Errorf("%s: %w", p.SettingsFile(), err)
+	}
 	return s, owner, from, nil
 }
 
@@ -412,9 +432,10 @@ func (p *Project) SettingsFile() string {
 	return p.owner.path
 }
 
-// CheckSettings reads settings.yaml and returns what is wrong with it.
+// CheckSettings reads settings.yaml and returns what is wrong with it, or with
+// what it says about p.
 func (p *Project) CheckSettings() error {
-	_, err := readOwnerFile(p.SettingsFile())
+	_, _, _, err := p.resolve()
 	return err
 }
 
@@ -513,6 +534,7 @@ func (p *Project) SettingWarnings() ([]string, error) {
 	for _, e := range unused {
 		out = append(out, fmt.Sprintf("%s:%d: projects: %s has no mola.yaml and no project of `mola projects` is below it; is the path right?", p.SettingsFile(), e.line, e.name))
 	}
+	out = append(out, p.approveWarnings(s.Autonomy.Approve)...)
 	if s.USDPerDay != nil {
 		out = append(append(out, p.hungryFlows(*s.USDPerDay)...), p.unlimitedAgents()...)
 	}

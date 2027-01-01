@@ -13,6 +13,7 @@ import (
 
 	"github.com/mlloyd5/mola/internal/config"
 	"github.com/mlloyd5/mola/internal/secret"
+	"github.com/mlloyd5/mola/internal/server"
 	"github.com/mlloyd5/mola/internal/store"
 	"github.com/mlloyd5/mola/internal/workspace"
 )
@@ -89,6 +90,10 @@ type settingsShown struct {
 		Left *float64 `json:"left_usd"` // null without a cap
 	} `json:"today"`
 	Listed listedCaps `json:"listed_projects"`
+	// Approves are the tickets that the settings approve now, and Alone says what
+	// Mola does with tickets without asking.
+	Approves []string `json:"would_approve"`
+	Alone    []string `json:"alone"`
 }
 
 // listedCaps adds up what the projects of mola projects may spend in a day.
@@ -134,6 +139,14 @@ func readSettings(ctx context.Context, p *config.Project) (settingsShown, error)
 			return s, err
 		}
 	}
+	if s.Approves, err = approvable(ctx, p, st); err != nil {
+		return s, err
+	}
+	accepted, err := server.Accepted(ctx, p, st)
+	if err != nil {
+		return s, err
+	}
+	s.Alone = append([]string{}, autonomyLines(p, s.Approves, len(accepted))...)
 	now, _ := p.SettingsNow()
 	if now.USDPerDay != nil {
 		left := max(0, *now.USDPerDay-s.Today.Counted())
@@ -187,6 +200,9 @@ func (s settingsShown) print(w io.Writer) error {
 		fmt.Fprintf(w, ", $%.2f left", *s.Today.Left)
 	}
 	_, err := fmt.Fprintln(w)
+	for _, l := range s.Alone {
+		fmt.Fprintln(w, displayName(l))
+	}
 	if l := s.Listed; l.Capped > 0 {
 		fmt.Fprintf(w, "%s may spend up to $%.2f a day together\n", count(l.Capped, "listed project"), l.USD)
 		if len(l.Open) > 0 {

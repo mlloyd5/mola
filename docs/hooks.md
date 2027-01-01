@@ -106,7 +106,7 @@ steps:
 
 `match: {agent: builder}` covers a pool named `builder` with all its members, and an agent of that name in any pool. `match: {access: [edit, full]}` doesn't cover an agent without `access`, whatever it can do. `mola validate -v` shows such a call with "no hooks".
 
-Hooks wrap agent calls only: prompt steps, the branches of a parallel step, and judges. A judge gets the project's hooks. A parallel step's own `before` and `after` are for its branches. For shell, gate and score steps, put the command in a step.
+Hooks wrap agent calls only: prompt steps, the branches of a parallel step, and judges. A judge gets the project's hooks. A parallel step's own `before` and `after` are for its branches. For shell, gate and score steps, put the command in a step. An [accept step](autonomy.md#the-accept-step) runs checks by name, without an agent: `$MOLA_AGENT` and `$MOLA_OUTPUT_FILE` are empty there.
 
 ## Results
 

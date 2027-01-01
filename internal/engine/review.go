@@ -42,6 +42,8 @@ type ReviewState struct {
 // review is one visit of a step with output: review.
 type review struct {
 	input  string // the file to review, as the flow names it
+	base   string // with review_base, the commit that the reviewed ones follow
+	head   string // and the last of those
 	text   string // what is in it, with secrets replaced and marker as its last line
 	marker string
 	lines  int            // of input
@@ -63,27 +65,42 @@ type reviewCall struct {
 // newReview reads the file to review once, so that every reviewer gets the same
 // text whatever happens to the file, and adds a last line that nobody can know
 // without having read that far.
-func (e *Engine) newReview(st *config.Step, rs *runState) (*review, error) {
-	name, err := render(st.ID+".review_input", st.ReviewInput, rs.ctx)
+func (e *Engine) newReview(ctx context.Context, st *config.Step, rs *runState) (*review, error) {
+	path, base, head, err := e.reviewInput(ctx, st, rs)
 	if err != nil {
-		return nil, fmt.Errorf("review_input: %w", err)
-	}
-	if name = strings.TrimSpace(name); name == "" {
-		return nil, errors.New("review_input is empty")
-	}
-	path := expandHome(name)
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(e.Project.Dir, path)
+		return nil, err
 	}
 	text, err := readInput(path)
 	if err != nil {
-		return nil, fmt.Errorf("review_input: %w", err)
+		key := "review_input"
+		if base != "" {
+			key = "review_base"
+		}
+		return nil, fmt.Errorf("%s: %w", key, err)
 	}
-	v := &review{input: path, files: diffFiles(text), marker: "end-" + strings.ToLower(rand.Text()), redact: e.Store.Secrets.Redact, reports: map[int]store.Report{}}
+	v := &review{input: path, base: base, head: head, files: diffFiles(text), marker: "end-" + strings.ToLower(rand.Text()), redact: e.Store.Secrets.Redact, reports: map[int]store.Report{}}
 	text = strings.TrimSuffix(v.redact(text), "\n") + "\n"
 	v.text, v.lines = text+v.marker+"\n", strings.Count(text, "\n")
 	v.dir = filepath.Join(rs.ctx.RunDir, fmt.Sprintf("%03d-%s.review", rs.ctx.Iteration, st.ID))
 	return v, os.Mkdir(v.dir, 0o700)
+}
+
+// reviewInput is the file to review. base and head are set if Mola wrote it.
+func (e *Engine) reviewInput(ctx context.Context, st *config.Step, rs *runState) (path, base, head string, err error) {
+	if st.ReviewBase != "" {
+		return e.writeReviewDiff(ctx, st, rs)
+	}
+	name, err := render(st.ID+".review_input", st.ReviewInput, rs.ctx)
+	if err != nil {
+		return "", "", "", fmt.Errorf("review_input: %w", err)
+	}
+	if name = strings.TrimSpace(name); name == "" {
+		return "", "", "", errors.New("review_input is empty")
+	}
+	if path = expandHome(name); !filepath.IsAbs(path) {
+		path = filepath.Join(e.Project.Dir, path)
+	}
+	return path, "", "", nil
 }
 
 // call writes the copy for one reviewer. If they shared one, the first could
@@ -167,14 +184,27 @@ func (c *reviewCall) request(req *harness.Request) {
 	req.Env = append(req.Env[:len(req.Env):len(req.Env)], "MOLA_REVIEW_INPUT="+c.copy)
 }
 
-// startReport notes what the reviewer looks at, before its call.
-func (e *Engine) startReport(ctx context.Context, branch int, agent, workdir string) store.Report {
-	r := store.Report{Branch: branch, Agent: agent, Workdir: workdir}
+// startReport notes what the reviewer looks at, before its call. With
+// review_base that must be what Mola wrote for it: a before hook, or someone
+// else, can have committed since.
+func (e *Engine) startReport(ctx context.Context, c *reviewCall, branch int, agent, workdir string) error {
+	r := store.Report{Branch: branch, Agent: agent, Workdir: workdir, Base: c.base}
 	var err error
 	if r.Head, r.Dirty, err = workspace.Revision(ctx, workdir, e.Project.Settings.StateDir); err != nil {
 		e.Log.Warn("review: find the commit", "workdir", workdir, "err", err)
 	}
-	return r
+	c.report = r
+	switch {
+	case c.base == "":
+		return nil
+	case err != nil:
+		return err
+	case r.Head != c.head:
+		return fmt.Errorf("the checkout went from commit %.12s to %.12s after Mola wrote the diff, so the reviewer would not see all of it; commit in an earlier step, not in a before hook", c.head, r.Head)
+	case r.Dirty:
+		return errors.New("the checkout got changes that aren't committed after Mola wrote the diff, so the reviewer would not see them; a before hook of a review must change nothing")
+	}
+	return nil
 }
 
 // check decides whether the reply is a whole review. If it isn't, the call is
@@ -337,7 +367,7 @@ func (v *review) find(ctx context.Context, name string, dirs []string) (path str
 func (e *Engine) execReview(ctx context.Context, st *config.Step, rs *runState, timeout time.Duration) (stepResult, error) {
 	state := rs.ctx.Steps[st.ID]
 	state.ReviewState = ReviewState{}
-	v, err := e.newReview(st, rs)
+	v, err := e.newReview(ctx, st, rs)
 	if err != nil {
 		return stepResult{}, fmt.Errorf("step %s: %w", st.ID, err)
 	}
@@ -376,7 +406,7 @@ func (v *review) results(st *config.Step, state *StepState, err error) []store.R
 		if r.Complete && problem == "" {
 			return r
 		}
-		return store.Report{Branch: branch, Agent: r.Agent, Workdir: r.Workdir, Head: r.Head, Dirty: r.Dirty, Detail: cmp.Or(r.Detail, problem)}
+		return store.Report{Branch: branch, Agent: r.Agent, Workdir: r.Workdir, Base: r.Base, Head: r.Head, Dirty: r.Dirty, Detail: cmp.Or(r.Detail, problem)}
 	}
 	if st.Kind == config.KindParallel {
 		var out []store.Report
