@@ -184,7 +184,7 @@ An agent with `access` doesn't inherit other vendors' API keys from Mola. For `c
 
 ## Memory
 
-`memory: off` on an agent or a flow sets `MOLA_MEMORY=off` for it and turns off Claude Code's own auto memory. Mola doesn't change Codex's memories, which are off unless you turned them on, or anything that Antigravity keeps. On a flow it covers every agent, and its scripts get `MOLA_MEMORY=off` too. If either says `off`, memory is off. On the [message board](board.md) such an agent sees only messages of its own run. Use it where an earlier answer would spoil a comparison.
+`memory: off` on an agent or a flow sets `MOLA_MEMORY=off` for it and turns off Claude Code's own auto memory. Mola doesn't change Codex's memories, which are off unless you turned them on, or anything that Antigravity keeps. On a flow it covers every agent, and its scripts get `MOLA_MEMORY=off` too. If either says `off`, memory is off. On the [message board](board.md) such an agent sees only messages of its own run, and which pieces are free, claimed or done. Use it where an earlier answer would spoil a comparison.
 
 ## Special cases in Git
 

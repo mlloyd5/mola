@@ -305,6 +305,8 @@ func TestBoardRefuses(t *testing.T) {
 		"topic":  {Topic: "a b", Kind: "note", Body: "x"},
 		"ticket": {Topic: "t", Kind: "note", Body: "x", Ticket: "a\nb"},
 		"reply":  {Topic: "t", Kind: "note", Body: "x", ReplyTo: 7},
+		"itself": {Topic: "t", Kind: "note", Body: "x", ReplyTo: 1},
+		"hidden": {Topic: key, Kind: "note", Body: "x"},
 	} {
 		if _, err := s.Post(ctx, boardOperator, m); err == nil {
 			t.Error("posted:", name)
@@ -316,6 +318,13 @@ func TestBoardRefuses(t *testing.T) {
 		if s.ClaimPiece(ctx, boardOperator, "t", k, time.Hour) == nil {
 			t.Errorf("claimed %q", k)
 		}
+	}
+	if _, err := s.AddPieces(ctx, boardOperator, key, []string{"k"}); err == nil || s.ClaimPiece(ctx, boardOperator, key, "k", time.Hour) == nil {
+		t.Error("a secret is the name of a topic")
+	}
+	wantErr(t, s.SetSeen(ctx, worker("r1", 1, 0), key, 0), nil)
+	if _, any, err := s.Seen(ctx, worker("r1", 1, 0), key); any || err != nil {
+		t.Error("reading a topic stored its name", err)
 	}
 	for _, d := range []time.Duration{0, MaxClaim + time.Second} {
 		if s.ClaimPiece(ctx, boardOperator, "t", "k", d) == nil {
@@ -364,7 +373,7 @@ func TestWhoSeesWhichMessages(t *testing.T) {
 		{Reader{}, "r1,r2,hold,op", 3},
 		{Reader{RunID: "r1"}, "r1,r2,op", 2},
 		{Reader{RunID: "hold"}, "r1,r2,hold,op", 3},
-		{Reader{RunID: "r1", OwnOnly: true}, "r1", 1},
+		{Reader{RunID: "r1", OwnOnly: true}, "r1", 2},
 	} {
 		if got, _ := bodies(t, s, c.r, MessageFilter{Topic: "t", Limit: 9}); got != c.want {
 			t.Errorf("%+v sees %s", c.r, got)
@@ -376,5 +385,110 @@ func TestWhoSeesWhichMessages(t *testing.T) {
 		if len(p) != c.pieces || len(topics) != 1 || topics[0].Messages != strings.Count(c.want, ",")+1 {
 			t.Errorf("%+v: %+v %+v", c.r, p, topics)
 		}
+	}
+}
+
+// An agent that may not read a message doesn't learn its ticket by answering it.
+func TestReplyKeepsATicketHidden(t *testing.T) {
+	ctx := t.Context()
+	s, _ := openT(t)
+	for _, id := range []string{"r1", "hold"} {
+		wantErr(t, s.CreateRun(ctx, &Run{ID: id, Flow: "f", Status: StatusRunning, StartedAt: time.Now(), Profile: Profile{Holdout: id == "hold"}}), nil)
+		wantErr(t, s.StartStep(ctx, id, 1, "s", "prompt", 1, time.Now()), nil)
+	}
+	reader, alone := worker("r1", 1, 0), worker("r1", 1, 0)
+	alone.OwnOnly = true
+	for _, c := range []struct {
+		name     string
+		from, by Author
+		want     string
+	}{
+		{"seen", boardOperator, reader, "demo-1"},
+		{"memory off", boardOperator, alone, ""},
+		{"its own", reader, alone, "demo-1"},
+		{"holdout", worker("hold", 1, 0), reader, ""},
+		{"operator", worker("hold", 1, 0), boardOperator, "demo-1"},
+	} {
+		id, err := s.Post(ctx, c.from, Message{Topic: "t", Kind: "note", Body: "x", Ticket: "demo-1"})
+		wantErr(t, err, nil)
+		_, err = s.Post(ctx, c.by, Message{Topic: "t", Kind: "note", Body: "re", ReplyTo: id})
+		wantErr(t, err, nil)
+		list, _, err := s.Messages(ctx, Reader{}, MessageFilter{Topic: "t", Limit: 1})
+		wantErr(t, err, nil)
+		if list[0].ReplyTo != id || list[0].Ticket != c.want {
+			t.Errorf("%s: %+v", c.name, list[0])
+		}
+	}
+}
+
+// With memory off, an agent still finds the pieces that others named.
+func TestPiecesOfOthersWithoutMemory(t *testing.T) {
+	ctx := t.Context()
+	s, _ := openT(t)
+	started(t, s, "r1")
+	started(t, s, "r2")
+	_, err := s.AddPieces(ctx, boardOperator, "t", []string{"free", "taken"})
+	wantErr(t, err, nil)
+	wantErr(t, s.ClaimPiece(ctx, worker("r1", 1, 0), "t", "taken", time.Hour), nil)
+	wantErr(t, s.ClaimPiece(ctx, worker("r2", 1, 0), "t", "own", time.Hour), nil)
+	list, err := s.Pieces(ctx, Reader{RunID: "r2", OwnOnly: true}, "t")
+	wantErr(t, err, nil)
+	if len(list) != 3 || list[0].State != "free" || list[1].RunID != "r2" || list[2].State != "claimed" || list[2].Author != (Author{Branch: -1}) || list[2].At != "" || list[2].Expires != "" || list[1].Expires == "" {
+		t.Fatalf("%+v", list)
+	}
+
+	// Nor does a refusal tell which message has the result.
+	id, err := s.FinishPiece(ctx, worker("r1", 1, 0), "t", "taken", "result")
+	wantErr(t, err, nil)
+	for off, want := range map[bool]bool{true: false, false: true} {
+		by := worker("r2", 1, 1)
+		by.OwnOnly = off
+		err = s.ClaimPiece(ctx, by, "t", "taken", time.Hour)
+		if wantErr(t, err, ErrDone); strings.Contains(err.Error(), fmt.Sprint("message ", id)) != want {
+			t.Error(off, err)
+		}
+	}
+
+	// Nor does the agent's own objection to it.
+	by := worker("r2", 1, 1)
+	by.OwnOnly = true
+	_, err = s.ReopenPiece(ctx, by, "t", "taken", "why")
+	wantErr(t, err, nil)
+	for off, want := range map[bool]int64{true: 0, false: id} {
+		list, _, err := s.Messages(ctx, Reader{RunID: "r2", OwnOnly: off}, MessageFilter{Topic: "t", Kind: "objection", Limit: 9})
+		if wantErr(t, err, nil); len(list) != 1 || list[0].ReplyTo != want {
+			t.Errorf("%v: want a reply to %d: %+v", off, want, list)
+		}
+	}
+}
+
+// A claim lasts its whole time from when it is written.
+func TestClaimLastsItsTime(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, path := openT(t)
+	for time.Now().Nanosecond() < 850e6 { // the second is nearly over
+		time.Sleep(10 * time.Millisecond)
+	}
+	wantErr(t, s.ClaimPiece(ctx, boardOperator, "t", "late", time.Second), nil)
+	time.Sleep(300 * time.Millisecond)
+	if got := state(t, s, "t", "late"); got != "claimed" {
+		t.Error("after 0.3 of 1 second:", got)
+	}
+
+	other, err := Open(path)
+	wantErr(t, err, nil)
+	defer other.Close()
+	tx, err := other.db.Begin()
+	wantErr(t, err, nil)
+	_, err = tx.Exec("DELETE FROM messages")
+	wantErr(t, err, nil)
+	claimed := make(chan error, 1)
+	go func() { claimed <- s.ClaimPiece(ctx, boardOperator, "t", "waited", time.Second) }()
+	time.Sleep(2500 * time.Millisecond)
+	wantErr(t, tx.Commit(), nil)
+	wantErr(t, <-claimed, nil)
+	if got := state(t, s, "t", "waited"); got != "claimed" {
+		t.Error("after waiting for another writer:", got)
 	}
 }

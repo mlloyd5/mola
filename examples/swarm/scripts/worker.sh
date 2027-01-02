@@ -17,9 +17,9 @@ for file in lib/*.sh; do
 	sleep 1 # writing takes time, so the others get pieces too
 
 	# The first draft goes by the comment in the file, and one of them has no
-	# example. If the board has an objection to this page, make one up.
+	# example. If the board has an objection to that page, make one up.
 	example=$(sed -n 's/^# Example: //p' "$file")
-	if "$MOLA_BIN" board read "$MOLA_RUN_ID" -kind objection | grep -q "^#.* on $name by"; then
+	if [ -z "$example" ] && "$MOLA_BIN" board read "$MOLA_RUN_ID" -kind objection | grep -q "^#.* on $name by"; then
 		example="$name 12 0 10"
 	fi
 	{

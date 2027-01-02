@@ -29,7 +29,7 @@ mola runs
 
 ```text
 RUN                     FLOW   STATUS     STEPS  COST     STARTED       EVENT
-20261231-060645-7a02ee  swarm  succeeded  13     $0.0000  Dec 30 23:06  manual:...
+20261231-060645-7a02ee  swarm  succeeded  14     $0.0000  Dec 30 23:06  manual:...
 ```
 
 The run's ID is also the name of its topic on the board. See who took what:
@@ -96,8 +96,8 @@ A message doesn't interrupt anyone. An agent that never looks at the board never
 
 - [flows/swarm.yaml](flows/swarm.yaml): `work` starts three workers with the same prompt. Change `count` and nothing else has to change. `complete` sends them back if a piece is left, `council` votes, and `reopen` puts the objection on the board.
 - [scripts/worker.sh](scripts/worker.sh): the loop of a worker. `mola board claim` exits with 3 if another worker has the piece.
-- **Each worker has its own Git worktree**, and `collect` copies the pages together. Since a piece belongs to one worker at a time, no two of them write the same page. Work whose pieces touch the same files needs a real merge step instead.
-- `max_visits: 4` on `work` and `max_steps` end a run whose council is never content. It then ends as `limit`.
+- **Each worker has its own Git worktree**, and [`collect`](scripts/collect.sh) puts the pages together in the run's directory. It takes a page only from the worker that finished the piece, and only if that worker didn't fail. The pages get to `docs/` when the council has accepted them. Since a piece belongs to one worker at a time, no two of them write the same page. Work whose pieces touch the same files needs a real merge step instead.
+- `max_visits: 4` on `work` and `max_steps` end a run whose council is never content. It then ends as `limit`. `max_steps` has room for four rounds: each has seven steps.
 
 ## With real agents
 
@@ -120,7 +120,7 @@ agents:
 ```
 
 - `mola` has to be on the `PATH` of the workers, since `commands` allows only commands that start with `mola board`.
-- Add `max_cost_usd` to `limits` in `flows/swarm.yaml`, so that one run can't cost more than you want.
+- Add `max_cost_usd` to `limits` in `flows/swarm.yaml`. It ends a run that has cost more, but Mola only looks between steps, so [a run can go over it](../../docs/cost.md#limits-for-a-run) by what one round of workers costs. The `usd` limit of each agent keeps that small, though a call can also end a little above its own limit.
 - These settings load, but nobody has run this flow with real models yet. Whether a board helps depends on the work: compare it with the same workers without one before you rely on it.
 
 More: `mola board help`, and in the documentation [Message board](../../docs/board.md) and [Parallel steps and votes](../../docs/parallel.md).

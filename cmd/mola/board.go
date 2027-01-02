@@ -35,8 +35,9 @@ they agree on, such as the run's ID. A key names one piece of the work.
   claim <topic> <key> [-for 30m]
                               take a piece, if no other agent has it, and see
                               the messages since you last looked. The claim
-                              ends with the step, or after -for. An agent in a
-                              run has one piece of a topic at a time
+                              ends with the step, or after -for and up to 2
+                              seconds more. An agent in a run has one piece of
+                              a topic at a time
   done <topic> <key> [--] <text>
                               finish your piece and post its result
   release <topic> <key>       give your piece back unfinished
@@ -46,8 +47,8 @@ they agree on, such as the run's ID. A key names one piece of the work.
   claims <topic> [-json]      each piece: claimed, done, or free again
   topics [-n N] [-json]       the latest topics
 
-A message is about the ticket of the message it answers, or of its run, unless
--ticket names one. A text argument of - reads stdin. Text after -- may start with -.
+A message is about the ticket of the message it answers, if its author may read
+that one, or of its run, unless -ticket names one. A text argument of - reads stdin. Text after -- may start with -.
 Exit code 3 from claim and done: another agent has the piece, or it is done.
 `
 
@@ -89,8 +90,8 @@ func cmdBoard(ctx context.Context, p *config.Project, scan *secret.Scanner, args
 	if err != nil {
 		return err
 	}
-	c := &boardCmd{p: p, secrets: scan, by: by, in: in, out: out,
-		reader: store.Reader{RunID: by.RunID, OwnOnly: by.RunID != "" && os.Getenv("MOLA_MEMORY") == "off"}}
+	by.OwnOnly = by.RunID != "" && os.Getenv("MOLA_MEMORY") == "off"
+	c := &boardCmd{p: p, secrets: scan, by: by, in: in, out: out, reader: store.Reader{RunID: by.RunID, OwnOnly: by.OwnOnly}}
 	cmds := map[string]func(context.Context, []string) error{
 		"post": c.post, "read": c.read, "add": c.add, "claim": c.claim, "release": c.release, "done": c.done, "reopen": c.reopen, "claims": c.claims, "topics": c.topics,
 	}
@@ -193,7 +194,7 @@ func (c *boardCmd) write(fn func(*store.Store) (int64, error)) error {
 
 func (c *boardCmd) claim(ctx context.Context, args []string) error {
 	fs := newFlags("board claim")
-	d := fs.Duration("for", 30*time.Minute, "how long, at most")
+	d := fs.Duration("for", 30*time.Minute, "how long, if the step takes that long; it can end up to 2s later")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err
@@ -265,10 +266,16 @@ func (c *boardCmd) news(ctx context.Context, st *store.Store, topic string) erro
 	}
 	list, cut := fitMessages(list, any)
 	if len(list) == 0 {
-		return nil
+		if any {
+			return nil
+		}
+		// From now on, all messages are new.
+		return st.SetSeen(ctx, c.by, topic, 0)
 	}
 	last := list[len(list)-1].ID
-	list = slices.DeleteFunc(list, func(m store.Message) bool { return m.Author == c.by })
+	own := c.by
+	own.OwnOnly = false // as in messages
+	list = slices.DeleteFunc(list, func(m store.Message) bool { return m.Author == own })
 	var b strings.Builder
 	if len(list) > 0 {
 		b.WriteString("\n" + boardNotice + "\n")
@@ -404,12 +411,18 @@ func (c *boardCmd) read(ctx context.Context, args []string) error {
 	if len(list) > 0 {
 		next = list[len(list)-1].ID
 	}
-	if st != nil && c.by.RunID != "" && f.Topic != "" && f.Ticket == "" && f.Kind == "" {
-		if err := st.SetSeen(ctx, c.by, f.Topic, next); err != nil {
-			return err
-		}
+	if err := c.writeRead(list, next, more, f, *asJSON); err != nil {
+		return err // the agent hasn't seen them
 	}
-	if *asJSON {
+	if st != nil && c.by.RunID != "" && f.Topic != "" && f.Ticket == "" && f.Kind == "" {
+		return st.SetSeen(ctx, c.by, f.Topic, next)
+	}
+	return nil
+}
+
+// writeRead prints what read found. next is where the next read goes on.
+func (c *boardCmd) writeRead(list []store.Message, next int64, more bool, f store.MessageFilter, asJSON bool) error {
+	if asJSON {
 		for i := range list {
 			list[i].Body = c.secrets.Redact(list[i].Body)
 		}
@@ -434,7 +447,7 @@ func (c *boardCmd) read(ctx context.Context, args []string) error {
 	default:
 		fmt.Fprintf(&b, "\nnew ones later: -since %d\n", next)
 	}
-	_, err = io.WriteString(c.out, b.String())
+	_, err := io.WriteString(c.out, b.String())
 	return err
 }
 

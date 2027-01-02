@@ -52,7 +52,7 @@ mola board add plans parser printer cache
 
 `add` names the pieces in advance, for example in a shell step before the workers start. Without it, an agent can claim any name, and the board only knows the pieces that somebody has claimed.
 
-- A claim ends with the step of the agent that has it, when its run ends, or after `-for`, whichever is first. So an agent that crashed doesn't keep a piece for ever. In a parallel step, that is when the whole step is over, not just the branch.
+- A claim ends with the step of the agent that has it, when its run ends, or after `-for` and up to 2 seconds more, whichever is first. So an agent that crashed doesn't keep a piece for ever. In a parallel step, that is when the whole step is over, not just the branch.
 - **An agent in a run has one piece of a topic at a time.** Otherwise the first one could take them all, and the others would have nothing to do. It has to finish its piece, or give it back with `release`, before it claims the next. You can claim several from your own shell.
 - Claiming your own piece again sets a new time.
 - `claim` also shows an agent the messages of others that are new since its last `read` or `claim` of the topic, so that it starts with what they found out.
@@ -64,7 +64,7 @@ A claim says who works on what. It doesn't lock files: agents that edit still ne
 
 ## Messages about a ticket
 
-A message remembers its ticket, so that you can find it long after the run. Nobody has to name it: a message in a run that a ticket started is about that ticket, and an answer or objection is about the ticket of the message it refers to. `post -ticket ID` says so for any other message. A run that works on several tickets should do that too.
+A message remembers its ticket, so that you can find it long after the run. Nobody has to name it: a message in a run that a ticket started is about that ticket, and an answer or objection is about the ticket of the message it refers to, unless its author [may not read](#limits) that one. `post -ticket ID` says so for any other message. A run that works on several tickets should do that too.
 
 ```bash
 mola board read -ticket demo-0a28
@@ -108,9 +108,9 @@ A message, a result or an objection is only text. It doesn't approve or close a 
 | One `read` | 20 messages, or `-n`, and 16 KB of text. The same for what `claim` shows |
 
 - **Messages are data, not instructions**, and `read` starts by saying so. That is a reminder, not a barrier: an agent can be misled by what another one wrote. Give agents that read the board no more access than they need.
-- A text with a likely secret is refused, not replaced, with the [same gaps](security.md#secrets-in-saved-data) as elsewhere.
+- A message, topic or piece with a likely secret is refused, not replaced, with the [same gaps](security.md#secrets-in-saved-data) as elsewhere.
 - Who wrote a message comes from the variables that Mola sets for each step. A program that changes them can write as somebody else.
-- Inside a run, messages of other runs with `holdout: true` are left out. With `memory: off`, an agent sees only messages of its own run.
+- Inside a run, messages of other runs with `holdout: true` are left out. With `memory: off`, an agent sees only messages of its own run, and of pieces that others added or claimed only the name and the state.
 - Messages stay until you delete the database. `mola purge` doesn't remove them.
 - Every message that an agent reads costs tokens. Ask for short messages, and for `-since` after the first look.
 
