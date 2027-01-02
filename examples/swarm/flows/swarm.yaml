@@ -35,18 +35,9 @@ steps:
     next: collect
   collect:
     # The pages of this run are in its own directory, so that no page in docs/ of
-    # an earlier run can pass for a new one. What a failed worker wrote doesn't
-    # count, nor does an older page of the same piece.
-    shell: |
-      pages=$MOLA_RUN_DIR/pages
-      mkdir -p "$pages"
-      {{ range .Steps.work.Branches }}
-      for file in lib/*.sh; do
-        page=$(basename "$file" .sh).md
-        test -f {{ quote .Workdir }}/out/"$page" || continue
-        {{ if .Error }}rm -f "$pages/$page"{{ else }}cp {{ quote .Workdir }}/out/"$page" "$pages/"{{ end }}
-      done
-      {{ end }}
+    # an earlier run can pass for a new one. Only the page of the worker that
+    # finished the piece counts: not a draft, nor what a failed worker wrote.
+    shell: sh scripts/collect.sh{{ range .Steps.work.Branches }} {{ if .Error }}''{{ else }}{{ quote .Workdir }}{{ end }}{{ end }}
     next: complete
   complete:
     # A worker can fail or stop early. Then the others finish its pieces. One that
@@ -91,16 +82,11 @@ steps:
     next: done
   reopen:
     # `reopen` refuses a piece that isn't there or isn't done, so a council
-    # that makes up a name ends the run. The rejected page goes, so that it can't
-    # pass for the next one.
+    # that makes up a name ends the run.
     shell: |
       {
         {{ range .Steps.council.Branches }}
         printf '%s: %s\n' {{ quote .Agent }} {{ quote (truncate 300 (trim .Output)) }}
         {{ end }}
-      } | "$MOLA_BIN" board reopen "$MOLA_RUN_ID" {{ quote .Steps.council.JSON.piece }} - || exit 1
-      for file in lib/*.sh; do
-        name=$(basename "$file" .sh)
-        test "$name" != {{ quote .Steps.council.JSON.piece }} || rm -f "$MOLA_RUN_DIR/pages/$name.md"
-      done
+      } | "$MOLA_BIN" board reopen "$MOLA_RUN_ID" {{ quote .Steps.council.JSON.piece }} -
     next: work

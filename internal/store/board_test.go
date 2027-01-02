@@ -448,6 +448,18 @@ func TestPiecesOfOthersWithoutMemory(t *testing.T) {
 			t.Error(off, err)
 		}
 	}
+
+	// Nor does the agent's own objection to it.
+	by := worker("r2", 1, 1)
+	by.OwnOnly = true
+	_, err = s.ReopenPiece(ctx, by, "t", "taken", "why")
+	wantErr(t, err, nil)
+	for off, want := range map[bool]int64{true: 0, false: id} {
+		list, _, err := s.Messages(ctx, Reader{RunID: "r2", OwnOnly: off}, MessageFilter{Topic: "t", Kind: "objection", Limit: 9})
+		if wantErr(t, err, nil); len(list) != 1 || list[0].ReplyTo != want {
+			t.Errorf("%v: want a reply to %d: %+v", off, want, list)
+		}
+	}
 }
 
 // A claim lasts its whole time from when it is written.

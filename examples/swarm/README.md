@@ -96,7 +96,7 @@ A message doesn't interrupt anyone. An agent that never looks at the board never
 
 - [flows/swarm.yaml](flows/swarm.yaml): `work` starts three workers with the same prompt. Change `count` and nothing else has to change. `complete` sends them back if a piece is left, `council` votes, and `reopen` puts the objection on the board.
 - [scripts/worker.sh](scripts/worker.sh): the loop of a worker. `mola board claim` exits with 3 if another worker has the piece.
-- **Each worker has its own Git worktree**, and `collect` puts the pages together in the run's directory, without those of a worker that failed. They get to `docs/` when the council has accepted them. Only a page for a file in `lib/` counts. Since a piece belongs to one worker at a time, no two of them write the same page. Work whose pieces touch the same files needs a real merge step instead.
+- **Each worker has its own Git worktree**, and [`collect`](scripts/collect.sh) puts the pages together in the run's directory. It takes a page only from the worker that finished the piece, and only if that worker didn't fail. The pages get to `docs/` when the council has accepted them. Since a piece belongs to one worker at a time, no two of them write the same page. Work whose pieces touch the same files needs a real merge step instead.
 - `max_visits: 4` on `work` and `max_steps` end a run whose council is never content. It then ends as `limit`. `max_steps` has room for four rounds: each has seven steps.
 
 ## With real agents

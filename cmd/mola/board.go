@@ -35,8 +35,9 @@ they agree on, such as the run's ID. A key names one piece of the work.
   claim <topic> <key> [-for 30m]
                               take a piece, if no other agent has it, and see
                               the messages since you last looked. The claim
-                              ends with the step, or after -for. An agent in a
-                              run has one piece of a topic at a time
+                              ends with the step, or after -for and up to 2
+                              seconds more. An agent in a run has one piece of
+                              a topic at a time
   done <topic> <key> [--] <text>
                               finish your piece and post its result
   release <topic> <key>       give your piece back unfinished
@@ -193,7 +194,7 @@ func (c *boardCmd) write(fn func(*store.Store) (int64, error)) error {
 
 func (c *boardCmd) claim(ctx context.Context, args []string) error {
 	fs := newFlags("board claim")
-	d := fs.Duration("for", 30*time.Minute, "how long, at most")
+	d := fs.Duration("for", 30*time.Minute, "how long, if the step takes that long; it can end up to 2s later")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err

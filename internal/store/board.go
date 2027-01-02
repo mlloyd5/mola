@@ -294,10 +294,11 @@ func checkPieceCount(ctx context.Context, tx *sql.Tx, topic string) error {
 }
 
 // ClaimPiece gives by the piece for as long as its step runs, but at most for d
-// and less than two seconds more. Claiming one's own piece again sets a new time. It returns ErrTaken or
-// ErrDone if there is nothing to claim, and ErrHolding if by has an unfinished
-// piece of the topic: an agent that took all of them would leave the others
-// without work. The operator can have several, since anyone may be behind it.
+// and less than two seconds more. Claiming one's own piece again sets a new
+// time. It returns ErrTaken or ErrDone if there is nothing to claim, and
+// ErrHolding if by has an unfinished piece of the topic: an agent that took all
+// of them would leave the others without work. The operator can have several,
+// since anyone may be behind it.
 func (s *Store) ClaimPiece(ctx context.Context, by Author, topic, key string, d time.Duration) error {
 	if err := s.checkNewTopic(topic); err != nil {
 		return err
@@ -522,7 +523,7 @@ type MessageFilter struct {
 }
 
 // Messages returns the messages in the order they were posted, and whether
-// Limit left any out.
+// Limit left any out. ReplyTo is 0 if r may not read the message it names.
 func (s *Store) Messages(ctx context.Context, r Reader, f MessageFilter) (list []Message, more bool, err error) {
 	if f.Topic != "" || f.Ticket == "" {
 		if err := checkTopic(f.Topic); err != nil {
@@ -541,9 +542,11 @@ func (s *Store) Messages(ctx context.Context, r Reader, f MessageFilter) (list [
 	case f.Ticket != "":
 		where, of = "topic=? AND ticket=?", []any{f.Topic, f.Ticket}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,topic,kind,piece,ticket,reply_to,body,run_id,seq,branch,step,agent,at FROM messages x
- WHERE `+where+` AND id>? AND (?='' OR kind=?) AND`+readable+`ORDER BY id `+order+` LIMIT ?`,
-		slices.Concat(of, []any{since, f.Kind, f.Kind}, r.args(), []any{f.Limit + 1})...)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,topic,kind,piece,ticket,
+ CASE WHEN EXISTS(SELECT 1 FROM messages x WHERE x.id=m.reply_to AND NOT`+readable+`) THEN 0 ELSE reply_to END,
+ body,run_id,seq,branch,step,agent,at FROM (SELECT * FROM messages x
+ WHERE `+where+` AND id>? AND (?='' OR kind=?) AND`+readable+`ORDER BY id `+order+` LIMIT ?) m ORDER BY id `+order,
+		slices.Concat(r.args(), of, []any{since, f.Kind, f.Kind}, r.args(), []any{f.Limit + 1})...)
 	if err != nil {
 		return nil, false, err
 	}
